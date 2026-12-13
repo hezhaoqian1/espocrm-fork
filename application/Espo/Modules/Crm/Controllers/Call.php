@@ -41,6 +41,7 @@ use Espo\Core\Utils\Json;
 use Espo\Modules\Crm\Entities\Call as CallEntity;
 use Espo\Modules\Crm\Tools\Meeting\InvitationService;
 use Espo\Modules\Crm\Tools\Meeting\Invitation\Invitee;
+use Espo\Modules\Crm\Tools\Meeting\Invitation\Sender;
 use Espo\Modules\Crm\Tools\Meeting\Service;
 use stdClass;
 
@@ -55,11 +56,7 @@ class Call extends Record
      */
     public function postActionSendInvitations(Request $request): stdClass
     {
-        $id = $request->getParsedBody()->id ?? null;
-
-        if (!$id) {
-            throw new BadRequest();
-        }
+        $id = $this->fetchRequiredBodyString($request, 'id', "No id.");
 
         $invitees = $this->fetchInvitees($request);
 
@@ -81,11 +78,7 @@ class Call extends Record
      */
     public function postActionSendCancellation(Request $request): stdClass
     {
-        $id = $request->getParsedBody()->id ?? null;
-
-        if (!$id) {
-            throw new BadRequest("No id.");
-        }
+        $id = $this->fetchRequiredBodyString($request, 'id', "No id.");
 
         $invitees = $this->fetchInvitees($request);
 
@@ -111,8 +104,12 @@ class Call extends Record
             return null;
         }
 
-        if (!is_array($targets)) {
+        if (!is_array($targets) || !array_is_list($targets)) {
             throw new BadRequest("No targets.");
+        }
+
+        if (count($targets) > Sender::MAX_TARGETS_COUNT) {
+            throw new BadRequest("Too many targets.");
         }
 
         $invitees = [];
@@ -129,6 +126,13 @@ class Call extends Record
                 throw new BadRequest("No entityType or id.");
             }
 
+            $targetEntityType = trim($targetEntityType);
+            $targetId = trim($targetId);
+
+            if ($targetEntityType === '' || $targetId === '') {
+                throw new BadRequest("No entityType or id.");
+            }
+
             $invitees[] = new Invitee($targetEntityType, $targetId);
         }
 
@@ -141,11 +145,7 @@ class Call extends Record
      */
     public function postActionMassSetHeld(Request $request): bool
     {
-        $ids = $request->getParsedBody()->ids ?? null;
-
-        if (!is_array($ids)) {
-            throw new BadRequest("No `ids`.");
-        }
+        $ids = $this->fetchMassIds($request);
 
         $this->injectableFactory
             ->create(Service::class)
@@ -160,11 +160,7 @@ class Call extends Record
      */
     public function postActionMassSetNotHeld(Request $request): bool
     {
-        $ids = $request->getParsedBody()->ids ?? null;
-
-        if (!is_array($ids)) {
-            throw new BadRequest("No `ids`.");
-        }
+        $ids = $this->fetchMassIds($request);
 
         $this->injectableFactory
             ->create(Service::class)
@@ -180,15 +176,12 @@ class Call extends Record
      */
     public function postActionSetAcceptanceStatus(Request $request): bool
     {
-        $data = $request->getParsedBody();
-
-        if (empty($data->id) || empty($data->status)) {
-            throw new BadRequest("No id or status.");
-        }
+        $id = $this->fetchRequiredBodyString($request, 'id', "No id or status.");
+        $status = $this->fetchRequiredBodyString($request, 'status', "No id or status.");
 
         $this->injectableFactory
             ->create(Service::class)
-            ->setAcceptance(CallEntity::ENTITY_TYPE, $data->id, $data->status);
+            ->setAcceptance(CallEntity::ENTITY_TYPE, $id, $status);
 
         return true;
     }
@@ -202,7 +195,13 @@ class Call extends Record
     {
         $id = $request->getRouteParam('id');
 
-        if (!$id) {
+        if ($id === null) {
+            throw new BadRequest("No id.");
+        }
+
+        $id = trim($id);
+
+        if ($id === '') {
             throw new BadRequest("No id.");
         }
 
@@ -213,5 +212,60 @@ class Call extends Record
         $response->writeBody(
             Json::encode(['list' => $collection->getValueMapList()])
         );
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function fetchRequiredBodyString(Request $request, string $field, string $errorMessage): string
+    {
+        $value = $request->getParsedBody()->$field ?? null;
+
+        if (!is_string($value)) {
+            throw new BadRequest($errorMessage);
+        }
+
+        $value = trim($value);
+
+        if ($value === '') {
+            throw new BadRequest($errorMessage);
+        }
+
+        return $value;
+    }
+
+    /**
+     * @return list<string>
+     * @throws BadRequest
+     */
+    private function fetchMassIds(Request $request): array
+    {
+        $ids = $request->getParsedBody()->ids ?? null;
+
+        if (!is_array($ids) || !array_is_list($ids)) {
+            throw new BadRequest("No `ids`.");
+        }
+
+        if (count($ids) > Service::MASS_SET_MAX_COUNT) {
+            throw new BadRequest("Too many `ids`.");
+        }
+
+        $result = [];
+
+        foreach ($ids as $id) {
+            if (!is_string($id)) {
+                throw new BadRequest("Invalid `ids` item.");
+            }
+
+            $id = trim($id);
+
+            if ($id === '') {
+                throw new BadRequest("Empty `ids` item.");
+            }
+
+            $result[] = $id;
+        }
+
+        return $result;
     }
 }

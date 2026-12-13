@@ -30,6 +30,7 @@
 namespace Espo\Modules\Crm\Tools\Meeting;
 
 use Espo\Core\Acl;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
@@ -59,6 +60,7 @@ class InvitationService
      * @return Entity[] Entities an invitation was sent to.
      * @throws NotFound
      * @throws Forbidden
+     * @throws BadRequest
      * @throws Error
      * @throws SendingError
      */
@@ -74,6 +76,7 @@ class InvitationService
      * @return Entity[] Entities a cancellation was sent to.
      * @throws NotFound
      * @throws Forbidden
+     * @throws BadRequest
      * @throws Error
      * @throws SendingError
      */
@@ -87,6 +90,7 @@ class InvitationService
      * @return Entity[]
      * @throws NotFound
      * @throws Forbidden
+     * @throws BadRequest
      * @throws Error
      * @throws SendingError
      */

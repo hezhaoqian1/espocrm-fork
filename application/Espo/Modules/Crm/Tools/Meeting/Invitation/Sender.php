@@ -29,11 +29,16 @@
 
 namespace Espo\Modules\Crm\Tools\Meeting\Invitation;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Mail\Exceptions\SendingError;
 use Espo\Core\Mail\SmtpParams;
+use Espo\Core\Name\Field;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
@@ -54,6 +59,8 @@ use LogicException;
  */
 class Sender
 {
+    public const int MAX_TARGETS_COUNT = 200;
+
     private const string TYPE_INVITATION = 'invitation';
     private const string TYPE_CANCELLATION = 'cancellation';
 
@@ -65,6 +72,7 @@ class Sender
         private Config $config,
         private Metadata $metadata,
         private Log $log,
+        private ?Acl $acl = null,
     ) {}
 
     /**
@@ -73,6 +81,7 @@ class Sender
      * @return Entity[] Entities an invitation was sent to.
      * @throws SendingError
      * @throws Forbidden
+     * @throws BadRequest
      */
     public function sendInvitation(Meeting|Call $entity, ?array $targets = null): array
     {
@@ -85,52 +94,126 @@ class Sender
      * @return Entity[] Entities an invitation was sent to.
      * @throws SendingError
      * @throws Forbidden
+     * @throws BadRequest
      */
     public function sendCancellation(Meeting|Call $entity, ?array $targets = null): array
     {
         return $this->sendInternal($entity, self::TYPE_CANCELLATION, $targets);
     }
 
+    private function shouldCheckAcl(): bool
+    {
+        return $this->acl !== null && !$this->user->isSystem();
+    }
+
     /**
-     * @param ?Invitee[] $targets
+     * @param ?array<string, Invitee> $targetMap
      * @return (User|Contact|Lead)[]
      */
-    private function getRecipients(Meeting|Call $entity, string $type, ?array $targets): array
+    private function getRecipients(Meeting|Call $entity, string $type, ?array $targetMap): array
     {
-        $linkList = [
-            Meeting::LINK_USERS,
-            Meeting::LINK_CONTACTS,
-            Meeting::LINK_LEADS,
+        if ($targetMap !== null && $targetMap === []) {
+            return [];
+        }
+
+        $linkEntityTypeMap = [
+            Meeting::LINK_USERS => User::ENTITY_TYPE,
+            Meeting::LINK_CONTACTS => Contact::ENTITY_TYPE,
+            Meeting::LINK_LEADS => Lead::ENTITY_TYPE,
         ];
+
+        $acl = $this->shouldCheckAcl() ? $this->acl : null;
+        $entityType = $entity->getEntityType();
+
+        $forbiddenFields = $acl !== null ?
+            $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ) :
+            [];
+        $forbiddenLinks = $acl !== null ?
+            $acl->getScopeForbiddenLinkList($entityType, Table::ACTION_READ) :
+            [];
+        $forbiddenAttributes = $acl !== null ?
+            $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ) :
+            [];
 
         $output = [];
 
-        foreach ($linkList as $link) {
+        foreach ($linkEntityTypeMap as $link => $foreignEntityType) {
+            if ($acl !== null) {
+                try {
+                    $canReadForeignScope = $acl->checkScope($foreignEntityType, Table::ACTION_READ);
+                } catch (NotImplemented) {
+                    $canReadForeignScope = false;
+                }
+
+                if (
+                    !$acl->checkField($entityType, $link, Table::ACTION_READ) ||
+                    in_array($link, $forbiddenFields, true) ||
+                    in_array($link, $forbiddenLinks, true) ||
+                    in_array($link, $forbiddenAttributes, true) ||
+                    in_array($link . 'Ids', $forbiddenAttributes, true) ||
+                    in_array($link . 'Names', $forbiddenAttributes, true) ||
+                    in_array($link . 'Columns', $forbiddenAttributes, true) ||
+                    !$canReadForeignScope
+                ) {
+                    continue;
+                }
+
+                $foreignForbiddenFields = $acl->getScopeForbiddenFieldList($foreignEntityType, Table::ACTION_READ);
+                $foreignForbiddenAttributes = $acl->getScopeForbiddenAttributeList(
+                    $foreignEntityType,
+                    Table::ACTION_READ
+                );
+                $foreignForbiddenLinks = $acl->getScopeForbiddenLinkList($foreignEntityType, Table::ACTION_READ);
+
+                if (
+                    !$acl->checkField($foreignEntityType, Field::EMAIL_ADDRESS, Table::ACTION_READ) ||
+                    in_array(Field::EMAIL_ADDRESS, $foreignForbiddenFields, true) ||
+                    in_array(Field::EMAIL_ADDRESS, $foreignForbiddenAttributes, true) ||
+                    in_array('emailAddressData', $foreignForbiddenAttributes, true) ||
+                    in_array('emailAddresses', $foreignForbiddenFields, true) ||
+                    in_array('emailAddresses', $foreignForbiddenLinks, true)
+                ) {
+                    continue;
+                }
+            }
+
             /** @var RDBRelation<User>|RDBRelation<Contact>|RDBRelation<Lead> $builder */
             $builder = $this->entityManager->getRelation($entity, $link);
 
-            if ($targets === null && $type === self::TYPE_INVITATION) {
+            if ($targetMap === null && $type === self::TYPE_INVITATION) {
                 $builder->where(['@relation.status=' => Meeting::ATTENDEE_STATUS_NONE]);
             }
 
             $collection = $builder->find();
 
             foreach ($collection as $attendee) {
+                if ($acl !== null) {
+                    try {
+                        $canReadAttendee = $acl->checkEntityRead($attendee);
+                    } catch (NotImplemented) {
+                        $canReadAttendee = false;
+                    }
+
+                    if (!$canReadAttendee) {
+                        continue;
+                    }
+                }
+
                 $emailAddress = $attendee->getEmailAddress();
 
-                if ($targets) {
-                    $target = self::findTarget($attendee, $targets);
+                if ($targetMap !== null) {
+                    $target = $targetMap[self::targetKey($attendee->getEntityType(), $attendee->getId())] ?? null;
 
                     if (!$target) {
                         continue;
                     }
 
-                    if ($target->getEmailAddress()) {
+                    if ($target->getEmailAddress() !== null && trim($target->getEmailAddress()) !== '') {
                         $emailAddress = $target->getEmailAddress();
                     }
                 }
 
-                if (!$emailAddress) {
+                if ($emailAddress === null || trim($emailAddress) === '') {
                     continue;
                 }
 
@@ -146,40 +229,65 @@ class Sender
      * @return Entity[]
      * @throws SendingError
      * @throws Forbidden
+     * @throws BadRequest
      */
     private function sendInternal(Meeting|Call $entity, string $type, ?array $targets): array
     {
+        if ($this->shouldCheckAcl() && !$this->acl?->checkEntityEdit($entity)) {
+            throw new Forbidden("No edit access.");
+        }
+
         $this->checkStatus($entity, $type);
+
+        if ($targets !== null) {
+            if (count($targets) > self::MAX_TARGETS_COUNT) {
+                throw new BadRequest("Too many targets.");
+            }
+
+            if ($targets === []) {
+                return [];
+            }
+        }
+
+        $targetMap = $targets !== null ? self::buildTargetMap($targets) : null;
+
+        $recipients = $this->getRecipients($entity, $type, $targetMap);
+
+        if ($recipients === []) {
+            return [];
+        }
 
         $sender = $this->getSender();
 
         $sentAddressList = [];
         $resultEntityList = [];
 
-        $recipients = $this->getRecipients($entity, $type, $targets);
-
-        foreach ($recipients as $recipient) {
-            $link = $this->getLinkName($recipient);
-
-            $this->entityManager
-                ->getRelation($entity, $link)
-                ->updateColumns($recipient, ['status' => Meeting::ATTENDEE_STATUS_NONE]);
-        }
-
         foreach ($recipients as $attendee) {
             $emailAddress = $attendee->getEmailAddress();
 
             $link = $this->getLinkName($attendee);
 
-            if ($targets) {
-                $target = self::findTarget($attendee, $targets);
+            if ($targetMap !== null) {
+                $target = $targetMap[self::targetKey($attendee->getEntityType(), $attendee->getId())] ?? null;
 
-                if ($target?->getEmailAddress()) {
+                if ($target?->getEmailAddress() !== null && trim($target->getEmailAddress()) !== '') {
                     $emailAddress = $target->getEmailAddress();
                 }
             }
 
-            if (!$emailAddress || in_array($emailAddress, $sentAddressList)) {
+            if ($emailAddress === null) {
+                continue;
+            }
+
+            $emailAddress = trim($emailAddress);
+
+            if ($emailAddress === '') {
+                continue;
+            }
+
+            $normalizedAddress = strtolower($emailAddress);
+
+            if (in_array($normalizedAddress, $sentAddressList, true)) {
                 continue;
             }
 
@@ -201,7 +309,11 @@ class Sender
                 continue;
             }
 
-            $sentAddressList[] = $emailAddress;
+            $this->entityManager
+                ->getRelation($entity, $link)
+                ->updateColumns($attendee, ['status' => Meeting::ATTENDEE_STATUS_NONE]);
+
+            $sentAddressList[] = $normalizedAddress;
             $resultEntityList[] = $attendee;
         }
 
@@ -210,19 +322,26 @@ class Sender
 
     /**
      * @param Invitee[] $targets
+     * @return array<string, Invitee>
      */
-    private static function findTarget(Entity $entity, array $targets): ?Invitee
+    private static function buildTargetMap(array $targets): array
     {
+        $map = [];
+
         foreach ($targets as $target) {
-            if (
-                $entity->getEntityType() === $target->getEntityType() &&
-                $entity->getId() === $target->getId()
-            ) {
-                return $target;
+            $key = self::targetKey($target->getEntityType(), $target->getId());
+
+            if (!isset($map[$key])) {
+                $map[$key] = $target;
             }
         }
 
-        return null;
+        return $map;
+    }
+
+    private static function targetKey(string $entityType, string $id): string
+    {
+        return "\0" . $entityType . "\0" . $id;
     }
 
     private function getSender(): Invitations
@@ -235,6 +354,14 @@ class Sender
 
         if ($smtpParams) {
             $builder->bindInstance(SmtpParams::class, $smtpParams);
+        }
+
+        $builder
+            ->bindInstance(User::class, $this->user)
+            ->bindInstance(Metadata::class, $this->metadata);
+
+        if ($this->shouldCheckAcl() && $this->acl !== null) {
+            $builder->bindInstance(Acl::class, $this->acl);
         }
 
         return $this->injectableFactory->createWithBinding(Invitations::class, $builder->build());

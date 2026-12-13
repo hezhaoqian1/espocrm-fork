@@ -29,12 +29,17 @@
 
 namespace Espo\Modules\Crm\Business\Event;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\Field\DateTime as DateTimeField;
 use Espo\Core\Field\LinkParent;
 use Espo\Core\Mail\Exceptions\SendingError;
 use Espo\Core\Mail\Sender\AttachmentContainer;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\Config\ApplicationConfig;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\Preferences;
@@ -78,6 +83,9 @@ class Invitations
         private HtmlizerFactory $htmlizerFactory,
         private ApplicationConfig $applicationConfig,
         private DateTimeUtil $dateTime,
+        private ?Acl $acl = null,
+        private ?User $user = null,
+        private ?Metadata $metadata = null,
     ) {}
 
     /**
@@ -219,10 +227,21 @@ class Invitations
 
     protected function getIcsContents(Entity $entity, string $type): string
     {
-        /** @var ?User $user */
-        $user = $this->entityManager
-            ->getRelation($entity, Field::ASSIGNED_USER)
-            ->findOne();
+        $acl = $this->getEffectiveAcl();
+        $entityType = $entity->getEntityType();
+
+        $user = null;
+
+        if ($acl === null || $this->canReadRelationLink($acl, $entityType, Field::ASSIGNED_USER, User::ENTITY_TYPE)) {
+            /** @var ?User $fetchedUser */
+            $fetchedUser = $this->entityManager
+                ->getRelation($entity, Field::ASSIGNED_USER)
+                ->findOne();
+
+            if ($fetchedUser !== null && ($acl === null || $this->canReadEntity($acl, $fetchedUser))) {
+                $user = $fetchedUser;
+            }
+        }
 
         $addressList = [];
 
@@ -230,8 +249,15 @@ class Invitations
         $organizerAddress = null;
 
         if ($user) {
-            $organizerName = $user->getName();
-            $organizerAddress = $user->getEmailAddress();
+            if ($acl === null || $this->canReadEmailAddress($acl, User::ENTITY_TYPE)) {
+                $organizerAddress = $user->getEmailAddress();
+            }
+
+            if ($acl === null) {
+                $organizerName = $user->getName();
+            } elseif ($this->canReadAttendeeName($acl, User::ENTITY_TYPE)) {
+                $organizerName = $this->resolveAuthorizedName($acl, $user);
+            }
 
             /*if ($organizerAddress) {
                 $addressList[] = $organizerAddress;
@@ -256,16 +282,23 @@ class Invitations
             $uid = $entity->getUid() ?? $uid;
         }
 
+        $summary = ($acl === null || $this->canReadSimpleField($acl, $entityType, Field::NAME))
+            ? $entity->get(Field::NAME)
+            : null;
+        $description = ($acl === null || $this->canReadSimpleField($acl, $entityType, 'description'))
+            ? $entity->get('description')
+            : null;
+
         $ics = new Ics('//EspoCRM//EspoCRM Calendar//EN', [
             'method' => $method,
             'status' => $status,
             'startDate' => strtotime($entity->get('dateStart')),
             'endDate' => strtotime($entity->get('dateEnd')),
             'uid' => $uid,
-            'summary' => $entity->get(Field::NAME),
+            'summary' => $summary,
             'organizer' => $organizerAddress ? [$organizerAddress, $organizerName] : null,
             'attendees' => $attendees,
-            'description' => $entity->get('description'),
+            'description' => $description,
         ]);
 
         return $ics->get();
@@ -294,7 +327,15 @@ class Invitations
             $data['isUser'] = true;
         }
 
-        $data['inviteeName'] = $invitee->get(Field::NAME);
+        $acl = $this->getEffectiveAcl();
+
+        if ($acl === null) {
+            $data['inviteeName'] = $invitee->get(Field::NAME);
+        } elseif ($this->canReadAttendeeName($acl, $invitee->getEntityType())) {
+            $data['inviteeName'] = $this->resolveAuthorizedName($acl, $invitee);
+        } else {
+            $data['inviteeName'] = null;
+        }
         $data['entityType'] = $this->language->translateLabel($entity->getEntityType(), 'scopeNames');
         $data['entityTypeLowerFirst'] = Util::mbLowerCaseFirst($data['entityType']);
 
@@ -312,51 +353,240 @@ class Invitations
      */
     private function getAttendees(Meeting|Call $entity, array $addressList): array
     {
+        $acl = $this->getEffectiveAcl();
+        $entityType = $entity->getEntityType();
         $attendees = [];
 
-        /** @var iterable<User> $users */
-        $users = $this->entityManager
-            ->getRelation($entity, Meeting::LINK_USERS)
-            ->find();
+        $linkEntityTypeMap = [
+            Meeting::LINK_USERS => User::ENTITY_TYPE,
+            Meeting::LINK_CONTACTS => Contact::ENTITY_TYPE,
+            Meeting::LINK_LEADS => Lead::ENTITY_TYPE,
+        ];
 
-        foreach ($users as $it) {
-            $address = $it->getEmailAddress();
-
-            if ($address && !in_array($address, $addressList)) {
-                $addressList[] = $address;
-                $attendees[] = [$address, $it->getName(), $this->getStatus($it)];
+        foreach ($linkEntityTypeMap as $link => $foreignEntityType) {
+            if ($acl !== null) {
+                if (
+                    !$this->canReadRelationLink($acl, $entityType, $link, $foreignEntityType) ||
+                    !$this->canReadEmailAddress($acl, $foreignEntityType)
+                ) {
+                    continue;
+                }
             }
-        }
 
-        /** @var iterable<Contact> $contacts */
-        $contacts = $this->entityManager
-            ->getRelation($entity, Meeting::LINK_CONTACTS)
-            ->find();
+            $canReadName = $acl === null || $this->canReadAttendeeName($acl, $foreignEntityType);
 
-        foreach ($contacts as $it) {
-            $address = $it->getEmailAddress();
+            /** @var iterable<User|Contact|Lead> $items */
+            $items = $this->entityManager
+                ->getRelation($entity, $link)
+                ->find();
 
-            if ($address && !in_array($address, $addressList)) {
+            foreach ($items as $it) {
+                if ($acl !== null && !$this->canReadEntity($acl, $it)) {
+                    continue;
+                }
+
+                $address = $it->getEmailAddress();
+
+                if (!$address || in_array($address, $addressList, true)) {
+                    continue;
+                }
+
                 $addressList[] = $address;
-                $attendees[] = [$address, $it->getName(), $this->getStatus($it)];
-            }
-        }
+                $name = null;
 
-        /** @var iterable<Lead> $leads */
-        $leads = $this->entityManager
-            ->getRelation($entity, Meeting::LINK_LEADS)
-            ->find();
+                if ($canReadName) {
+                    $name = $acl === null
+                        ? $it->getName()
+                        : $this->resolveAuthorizedName($acl, $it);
+                }
 
-        foreach ($leads as $it) {
-            $address = $it->getEmailAddress();
-
-            if ($address && !in_array($address, $addressList)) {
-                $addressList[] = $address;
-                $attendees[] = [$address, $it->getName(), $this->getStatus($it)];
+                $attendees[] = [$address, $name, $this->getStatus($it)];
             }
         }
 
         return $attendees;
+    }
+
+    private function getEffectiveAcl(): ?Acl
+    {
+        if ($this->acl === null) {
+            return null;
+        }
+
+        if ($this->user !== null && $this->user->isSystem()) {
+            return null;
+        }
+
+        return $this->acl;
+    }
+
+    private function canReadRelationLink(Acl $acl, string $entityType, string $link, string $foreignEntityType): bool
+    {
+        $forbiddenFields = $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+        $forbiddenLinks = $acl->getScopeForbiddenLinkList($entityType, Table::ACTION_READ);
+        $forbiddenAttributes = $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+
+        try {
+            $canReadForeignScope = $acl->checkScope($foreignEntityType, Table::ACTION_READ);
+        } catch (NotImplemented) {
+            $canReadForeignScope = false;
+        }
+
+        return
+            $acl->checkField($entityType, $link, Table::ACTION_READ) &&
+            !in_array($link, $forbiddenFields, true) &&
+            !in_array($link, $forbiddenLinks, true) &&
+            !in_array($link, $forbiddenAttributes, true) &&
+            !in_array($link . 'Id', $forbiddenAttributes, true) &&
+            !in_array($link . 'Name', $forbiddenAttributes, true) &&
+            !in_array($link . 'Ids', $forbiddenAttributes, true) &&
+            !in_array($link . 'Names', $forbiddenAttributes, true) &&
+            !in_array($link . 'Columns', $forbiddenAttributes, true) &&
+            $canReadForeignScope;
+    }
+
+    private function canReadEntity(Acl $acl, Entity $entity): bool
+    {
+        try {
+            return $acl->checkEntityRead($entity);
+        } catch (NotImplemented) {
+            return false;
+        }
+    }
+
+    private function canReadEmailAddress(Acl $acl, string $entityType): bool
+    {
+        $forbiddenFields = $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+        $forbiddenAttributes = $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+        $forbiddenLinks = $acl->getScopeForbiddenLinkList($entityType, Table::ACTION_READ);
+
+        return
+            $acl->checkField($entityType, Field::EMAIL_ADDRESS, Table::ACTION_READ) &&
+            !in_array(Field::EMAIL_ADDRESS, $forbiddenFields, true) &&
+            !in_array(Field::EMAIL_ADDRESS, $forbiddenAttributes, true) &&
+            !in_array('emailAddressData', $forbiddenAttributes, true) &&
+            !in_array('emailAddresses', $forbiddenFields, true) &&
+            !in_array('emailAddresses', $forbiddenLinks, true);
+    }
+
+    private function canReadAttendeeName(Acl $acl, string $entityType): bool
+    {
+        $forbiddenFields = $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+        $forbiddenAttributes = $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+
+        if (
+            !$acl->checkField($entityType, Field::NAME, Table::ACTION_READ) ||
+            in_array(Field::NAME, $forbiddenFields, true) ||
+            in_array(Field::NAME, $forbiddenAttributes, true)
+        ) {
+            return false;
+        }
+
+        $isPersonName =
+            $this->metadata?->get(['entityDefs', $entityType, 'fields', Field::NAME, 'type']) === FieldType::PERSON_NAME ||
+            in_array($entityType, [User::ENTITY_TYPE, Contact::ENTITY_TYPE, Lead::ENTITY_TYPE], true);
+
+        if ($isPersonName) {
+            foreach (['firstName', 'middleName', 'lastName'] as $part) {
+                if (
+                    !$acl->checkField($entityType, $part, Table::ACTION_READ) ||
+                    in_array($part, $forbiddenFields, true) ||
+                    in_array($part, $forbiddenAttributes, true)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private function resolveAuthorizedName(Acl $acl, Entity $entity): ?string
+    {
+        $entityType = $entity->getEntityType();
+
+        if ($entity instanceof Lead || $entityType === Lead::ENTITY_TYPE) {
+            $clone = clone $entity;
+            $clone->clear('accountName');
+            $clone->clear('emailAddress');
+            $clone->clear('phoneNumber');
+            $rawName = $clone->get(Field::NAME);
+
+            if (is_string($rawName) && trim($rawName) !== '') {
+                return $rawName;
+            }
+
+            foreach (['accountName', 'emailAddress', 'phoneNumber'] as $fallbackField) {
+                if (!$this->canReadLeadFallbackField($acl, $entityType, $fallbackField)) {
+                    continue;
+                }
+
+                $val = $entity->get($fallbackField);
+
+                if (is_string($val) && $val !== '') {
+                    return $val;
+                }
+            }
+
+            return null;
+        }
+
+        if ($entity instanceof User || $entityType === User::ENTITY_TYPE) {
+            $clone = clone $entity;
+            $clone->clear('userName');
+            $rawName = $clone->get(Field::NAME);
+
+            if (is_string($rawName) && trim($rawName) !== '') {
+                return $rawName;
+            }
+
+            if ($this->canReadSimpleField($acl, $entityType, 'userName')) {
+                $val = $entity->get('userName');
+
+                return is_string($val) && $val !== '' ? $val : null;
+            }
+
+            return null;
+        }
+
+        $name = $entity->get(Field::NAME);
+
+        return is_string($name) && $name !== '' ? $name : null;
+    }
+
+    private function canReadLeadFallbackField(Acl $acl, string $entityType, string $field): bool
+    {
+        if ($field === Field::EMAIL_ADDRESS) {
+            return $this->canReadEmailAddress($acl, $entityType);
+        }
+
+        if (!$this->canReadSimpleField($acl, $entityType, $field)) {
+            return false;
+        }
+
+        if ($field === 'phoneNumber') {
+            $forbiddenFields = $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+            $forbiddenAttributes = $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+            $forbiddenLinks = $acl->getScopeForbiddenLinkList($entityType, Table::ACTION_READ);
+
+            return
+                !in_array('phoneNumberData', $forbiddenAttributes, true) &&
+                !in_array('phoneNumbers', $forbiddenFields, true) &&
+                !in_array('phoneNumbers', $forbiddenLinks, true);
+        }
+
+        return true;
+    }
+
+    private function canReadSimpleField(Acl $acl, string $entityType, string $field): bool
+    {
+        $forbiddenFields = $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+        $forbiddenAttributes = $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+
+        return
+            $acl->checkField($entityType, $field, Table::ACTION_READ) &&
+            !in_array($field, $forbiddenFields, true) &&
+            !in_array($field, $forbiddenAttributes, true);
     }
 
     /**
