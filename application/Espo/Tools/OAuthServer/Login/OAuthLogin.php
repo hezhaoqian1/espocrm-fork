@@ -36,6 +36,7 @@ use Espo\Core\Authentication\Repository\UserRepository;
 use Espo\Core\Authentication\Result;
 use Espo\Core\Field\DateTime;
 use Espo\Core\Utils\DateTime\Clock;
+use Espo\Entities\User;
 use Espo\Tools\OAuthServer\Repository\AccessTokenRepository;
 use Espo\Tools\OAuthServer\Utils\ErrorResponseComposer;
 
@@ -104,6 +105,18 @@ class OAuthLogin implements Login
             $response = ErrorResponseComposer::compose(
                 error: 'access_denied',
                 errorDescription: 'User not found.',
+            );
+
+            return Result::fail(Result\FailReason::DENIED, $response);
+        }
+
+        if (
+            !$user->isActive() ||
+            !($user->isRegular() || $user->getType() === User::TYPE_ADMIN)
+        ) {
+            $response = ErrorResponseComposer::compose(
+                error: 'access_denied',
+                errorDescription: 'User is not allowed.',
             );
 
             return Result::fail(Result\FailReason::DENIED, $response);

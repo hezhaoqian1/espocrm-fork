@@ -155,7 +155,7 @@ class Service
                     throw new NotFound("Password recovery: Request expired.");
                 }
 
-                $this->recovery->assertRecoveryAllowedForUser($lockedUser);
+                $this->recovery->assertRecoveryAllowedForUser($lockedUser, $request);
 
                 $this->changePassword($initialUserId, $password);
 
@@ -396,11 +396,35 @@ class Service
             throw new Error("Email sending error.");
         }
 
-        $this->savePassword($user, $password);
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($user, $id, $password): void {
+                $lockedUser = $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->select([Attribute::ID, Attribute::DELETED, User::ATTR_TYPE, User::FIELD_IS_ACTIVE])
+                    ->where([Attribute::ID => $id])
+                    ->forUpdate()
+                    ->findOne();
 
-        $this->recovery->removeRequestsForUser($user->getId());
+                if (!$lockedUser || (bool) $lockedUser->get(Attribute::DELETED)) {
+                    throw new NotFound();
+                }
 
-        $this->revokeAuthenticationTokensService->revokeAll($user->getId());
+                if (
+                    !$lockedUser->isActive() ||
+                    $lockedUser->isApi() ||
+                    $lockedUser->isSuperAdmin() ||
+                    $lockedUser->isSystem()
+                ) {
+                    throw new Forbidden("User is not active.");
+                }
+
+                $this->savePassword($user, $password);
+
+                $this->recovery->removeRequestsForUser($user->getId());
+
+                $this->revokeAuthenticationTokensService->revokeAll($user->getId());
+            }
+        );
     }
 
     private function savePassword(User $user, #[SensitiveParameter] string $password): void

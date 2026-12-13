@@ -331,8 +331,10 @@ class Wave190AuditFixesTest extends TestCase
         $refreshSb->method('join')->willReturnSelf();
         $refreshSb->method('order')->willReturnSelf();
         $refreshSb->method('limit')->willReturnSelf();
+        $refreshSb->method('forUpdate')->willReturnSelf();
         $refreshSb->method('find')->willReturn(new EntityCollection([], RefreshToken::ENTITY_TYPE));
         $refreshRepo = $this->createMock(RDBRepository::class);
+        $refreshRepo->method('select')->willReturn($refreshSb);
         $refreshRepo->method('where')->willReturn($refreshSb);
 
         $accessSb = $this->createMock(RDBSelectBuilder::class);
@@ -340,8 +342,10 @@ class Wave190AuditFixesTest extends TestCase
         $accessSb->method('join')->willReturnSelf();
         $accessSb->method('order')->willReturnSelf();
         $accessSb->method('limit')->willReturnSelf();
+        $accessSb->method('forUpdate')->willReturnSelf();
         $accessSb->method('find')->willReturn(new EntityCollection([], AccessToken::ENTITY_TYPE));
         $accessRepo = $this->createMock(RDBRepository::class);
+        $accessRepo->method('select')->willReturn($accessSb);
         $accessRepo->method('where')->willReturn($accessSb);
 
         $authCodeRevoked = false;
@@ -358,12 +362,18 @@ class Wave190AuditFixesTest extends TestCase
         $authCodeSb->method('join')->willReturnSelf();
         $authCodeSb->method('order')->willReturnSelf();
         $authCodeSb->method('limit')->willReturnSelf();
+        $authCodeSb->method('forUpdate')->willReturnSelf();
         $authCodeSb->method('find')->willReturn(new EntityCollection([$authCode], AuthorizationCode::ENTITY_TYPE));
         $authCodeRepo = $this->createMock(RDBRepository::class);
+        $authCodeRepo->method('select')->willReturn($authCodeSb);
         $authCodeRepo->method('where')->willReturn($authCodeSb);
+
+        $tm = $this->createMock(TransactionManager::class);
+        $tm->method('run')->willReturnCallback(static fn (callable $fn): mixed => $fn());
 
         $savedEntities = [];
         $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($tm);
         $em->method('getRDBRepositoryByClass')->willReturnMap([
             [RefreshToken::class, $refreshRepo],
             [AccessToken::class, $accessRepo],
@@ -489,12 +499,18 @@ class Wave190AuditFixesTest extends TestCase
         $pcrSb->method('where')->willReturnSelf();
         $pcrSb->method('order')->willReturnSelf();
         $pcrSb->method('limit')->willReturnSelf();
+        $pcrSb->method('forUpdate')->willReturnSelf();
         $pcrSb->method('find')->willReturn(new EntityCollection([$pcr], PasswordChangeRequest::ENTITY_TYPE));
         $pcrRepo = $this->createMock(RDBRepository::class);
         $pcrRepo->method('where')->willReturn($pcrSb);
 
+        $hookTm = $this->createMock(TransactionManager::class);
+        $hookTm->method('run')->willReturnCallback(static fn (callable $fn): mixed => $fn());
+        $hookTm->method('getLevel')->willReturn(1);
+
         $removedRequests = 0;
         $hookEm = $this->createMock(EntityManager::class);
+        $hookEm->method('getTransactionManager')->willReturn($hookTm);
         $hookEm->method('getRDBRepositoryByClass')->willReturnMap([
             [PasswordChangeRequest::class, $pcrRepo],
         ]);

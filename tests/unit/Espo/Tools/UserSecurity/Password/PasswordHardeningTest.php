@@ -195,10 +195,13 @@ class PasswordHardeningTest extends TestCase
 
         $userRepo = $this->createMock(RDBRepository::class);
         $userRepo->method('where')->willReturn($userFindSelect);
-        $userRepo->method('select')->with([Attribute::ID])->willReturn($userLockSelect);
+        $userRepo->method('select')->with([Attribute::ID, User::ATTR_TYPE, User::FIELD_IS_ACTIVE])->willReturn($userLockSelect);
 
         $pcrSelect = $this->createMock(RDBSelectBuilder::class);
+        $pcrSelect->method('order')->willReturnSelf();
+        $pcrSelect->method('forUpdate')->willReturnSelf();
         $pcrSelect->method('findOne')->willReturn(null);
+        $pcrSelect->method('find')->willReturn(new EntityCollection([], PasswordChangeRequest::ENTITY_TYPE));
 
         $pcrRepo = $this->createMock(RDBRepository::class);
         $pcrRepo->method('where')->willReturn($pcrSelect);
@@ -811,7 +814,20 @@ class PasswordHardeningTest extends TestCase
         $sender2 = $this->createMock(Sender::class);
         $sender2->expects($this->once())->method('sendPassword');
 
+        $userLockSelect2 = $this->createMock(RDBSelectBuilder::class);
+        $userLockSelect2->method('where')->with([Attribute::ID => 'u-on'])->willReturnSelf();
+        $userLockSelect2->expects($this->once())->method('forUpdate')->willReturnSelf();
+        $userLockSelect2->method('findOne')->willReturn($activeUser);
+
+        $userRepo2 = $this->createMock(RDBRepository::class);
+        $userRepo2->method('select')->with([Attribute::ID, Attribute::DELETED, User::ATTR_TYPE, User::FIELD_IS_ACTIVE])->willReturn($userLockSelect2);
+
+        $txManager2 = $this->createMock(TransactionManager::class);
+        $txManager2->expects($this->once())->method('run')->willReturnCallback(fn (callable $fn): mixed => $fn());
+
         $em2 = $this->createMock(EntityManager::class);
+        $em2->method('getTransactionManager')->willReturn($txManager2);
+        $em2->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo2);
         $em2->expects($this->once())->method('saveEntity')->with($activeUser);
 
         $recovery2 = $this->createMock(RecoveryService::class);
@@ -897,11 +913,13 @@ class PasswordHardeningTest extends TestCase
             $builder->method('where')->willReturnSelf();
             $builder->method('order')->willReturnSelf();
             $builder->method('limit')->willReturnSelf();
+            $builder->expects($this->once())->method('forUpdate')->willReturnSelf();
             $builder->expects($this->once())->method('find')->willReturn(new EntityCollection([$token], $entityType));
 
             $repo = $this->createMock(RDBRepository::class);
             // Calling $repo->join() and discarding the returned builder was the original bug!
             $repo->expects($this->never())->method('join');
+            $repo->method('select')->willReturn($builder);
             $repo->method('where')->willReturn($builder);
 
             return $repo;
@@ -911,7 +929,11 @@ class PasswordHardeningTest extends TestCase
         $refreshRepo = $makeRepo(RefreshToken::ENTITY_TYPE, $refreshToken, RefreshToken::FIELD_USER);
         $accessRepo = $makeRepo(AccessToken::ENTITY_TYPE, $accessToken, AccessToken::FIELD_USER);
 
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->expects($this->once())->method('run')->willReturnCallback(fn (callable $fn): mixed => $fn());
+
         $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($txManager);
         $em->method('getRDBRepositoryByClass')->willReturnMap([
             [AuthorizationCode::class, $authCodeRepo],
             [RefreshToken::class, $refreshRepo],

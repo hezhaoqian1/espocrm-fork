@@ -97,8 +97,6 @@ class RecoveryService
      */
     public function getRequest(string $id): PasswordChangeRequest
     {
-        $this->assertNotDisabled();
-
         $request = $this->entityManager
             ->getRDBRepositoryByClass(PasswordChangeRequest::class)
             ->where([PasswordChangeRequest::FIELD_REQUEST_ID => $id])
@@ -114,20 +112,15 @@ class RecoveryService
 
         $userId = $request->getUserId();
 
-        if (
-            $this->config->get('passwordRecoveryForInternalUsersDisabled') ||
-            $this->config->get('passwordRecoveryForAdminDisabled')
-        ) {
-            $user = $this->entityManager
-                ->getRDBRepositoryByClass(User::class)
-                ->getById($userId);
+        $user = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->getById($userId);
 
-            if (!$user) {
-                throw new NotFound("Password recovery: User not found.");
-            }
-
-            $this->assertRecoveryAllowedForUser($user);
+        if (!$user || (bool) $user->get(Attribute::DELETED)) {
+            throw new NotFound("Password recovery: User not found.");
         }
+
+        $this->assertRecoveryAllowedForUser($user, $request);
 
         return $request;
     }
@@ -135,8 +128,26 @@ class RecoveryService
     /**
      * @throws Forbidden
      */
-    public function assertRecoveryAllowedForUser(User $user): void
+    public function assertRecoveryAllowedForUser(User $user, ?PasswordChangeRequest $request = null): void
     {
+        if (
+            !$user->isActive() ||
+            $user->isApi() ||
+            $user->isSystem() ||
+            $user->isSuperAdmin() ||
+            !(
+                $user->isRegular() ||
+                $user->isAdmin() ||
+                $user->isPortal()
+            )
+        ) {
+            throw new Forbidden("Password recovery: User is not allowed.");
+        }
+
+        if ($request !== null && $this->isAdminIssuedRequest($request)) {
+            return;
+        }
+
         $this->assertNotDisabled();
 
         if (
@@ -152,6 +163,19 @@ class RecoveryService
         ) {
             throw new Forbidden("Password recovery: Disabled for admin users.");
         }
+    }
+
+    private function isAdminIssuedRequest(PasswordChangeRequest $request): bool
+    {
+        try {
+            $requestId = $request->getRequestId();
+        } catch (Throwable) {
+            return false;
+        }
+
+        return
+            str_starts_with($requestId, self::REQUEST_ID_PREFIX_NEW_USER) ||
+            str_starts_with($requestId, self::REQUEST_ID_PREFIX_EXISTING_USER);
     }
 
     public function isRequestExpired(PasswordChangeRequest $request): bool
@@ -236,6 +260,7 @@ class RecoveryService
     public function removeRequestsForUser(string $userId): void
     {
         $repository = $this->entityManager->getRDBRepositoryByClass(PasswordChangeRequest::class);
+        $inTransaction = $this->entityManager->getTransactionManager()->getLevel() > 0;
         $lastId = null;
 
         while (true) {
@@ -245,16 +270,24 @@ class RecoveryService
                 $where[Attribute::ID . '>'] = $lastId;
             }
 
-            $requests = $repository
+            $builder = $repository
                 ->where($where)
                 ->order(Attribute::ID)
-                ->limit(0, self::BATCH_SIZE)
-                ->find();
+                ->limit(0, self::BATCH_SIZE);
 
-            $count = 0;
+            if ($inTransaction) {
+                $builder = $builder->forUpdate();
+            }
 
-            foreach ($requests as $request) {
-                $count++;
+            $batch = [];
+
+            foreach ($builder->find() as $request) {
+                $batch[] = $request;
+            }
+
+            $count = count($batch);
+
+            foreach ($batch as $request) {
                 $lastId = $request->getId();
 
                 $this->entityManager->removeEntity($request);
@@ -355,26 +388,75 @@ class RecoveryService
             }
         }
 
-        /** @var array{status: 'ok', request: PasswordChangeRequest}|array{status: 'not_found'|'already_sent'} $reservation */
+        /** @var array{status: 'ok', request: PasswordChangeRequest}|array{status: 'not_found'|'already_sent'}|array{status: 'forbidden', message: string} $reservation */
         $reservation = $this->entityManager->getTransactionManager()->run(
-            function () use ($user, $url): array {
+            function () use ($user, $userId, $url, $config): array {
                 $lockedUser = $this->entityManager
                     ->getRDBRepositoryByClass(User::class)
-                    ->select([Attribute::ID])
+                    ->select([Attribute::ID, User::ATTR_TYPE, User::FIELD_IS_ACTIVE])
                     ->where([Attribute::ID => $user->getId()])
                     ->forUpdate()
                     ->findOne();
 
-                if (!$lockedUser) {
+                if (!$lockedUser || (bool) $lockedUser->get(Attribute::DELETED)) {
                     return ['status' => 'not_found'];
                 }
 
-                $existingRequests = $this->entityManager
-                    ->getRDBRepositoryByClass(PasswordChangeRequest::class)
-                    ->where([PasswordChangeRequest::ATTR_USER_ID => $user->getId()])
-                    ->order(Attribute::ID)
-                    ->forUpdate()
-                    ->find();
+                if (!$lockedUser->isActive()) {
+                    return ['status' => 'forbidden', 'message' => "User $userId is not active."];
+                }
+
+                if (
+                    $lockedUser->isApi() ||
+                    $lockedUser->isSystem() ||
+                    $lockedUser->isSuperAdmin() ||
+                    !(
+                        $lockedUser->isRegular() ||
+                        $lockedUser->isAdmin() ||
+                        $lockedUser->isPortal()
+                    )
+                ) {
+                    return ['status' => 'forbidden', 'message' => "User $userId is not allowed."];
+                }
+
+                if (
+                    !$lockedUser->isAdmin() &&
+                    $this->authenticationMethodProvider->get() !== EspoLogin::NAME &&
+                    !$this->isPortalLdapDisabled()
+                ) {
+                    return ['status' => 'forbidden', 'message' => "User $userId is not allowed, authentication method is not 'Espo'."];
+                }
+
+                if (
+                    $config->get('passwordRecoveryForInternalUsersDisabled') &&
+                    ($lockedUser->isRegular() || $lockedUser->isAdmin())
+                ) {
+                    return ['status' => 'forbidden', 'message' => "User $userId is not allowed, disabled for internal users."];
+                }
+
+                if (
+                    $config->get('passwordRecoveryForAdminDisabled') &&
+                    $lockedUser->isAdmin()
+                ) {
+                    return ['status' => 'forbidden', 'message' => "User $userId is not allowed, disabled for admin users."];
+                }
+
+                if ($this->applicationState->isPortal() && !$lockedUser->isPortal()) {
+                    return ['status' => 'forbidden', 'message' => "User $userId is not allowed, as it's not portal user."];
+                }
+
+                $existingRequests = [];
+
+                foreach (
+                    $this->entityManager
+                        ->getRDBRepositoryByClass(PasswordChangeRequest::class)
+                        ->where([PasswordChangeRequest::ATTR_USER_ID => $user->getId()])
+                        ->order(Attribute::ID)
+                        ->forUpdate()
+                        ->find() as $existingRequest
+                ) {
+                    $existingRequests[] = $existingRequest;
+                }
 
                 $hasActiveExisting = false;
 
@@ -392,7 +474,7 @@ class RecoveryService
                     return ['status' => 'already_sent'];
                 }
 
-                $request = $this->createRequestNoSave($user, $url, self::REQUEST_ID_PREFIX_RECOVERY);
+                $request = $this->createRequestNoSave($lockedUser, $url, self::REQUEST_ID_PREFIX_RECOVERY);
 
                 $this->entityManager->saveEntity($request);
 
@@ -405,6 +487,12 @@ class RecoveryService
 
         if ($reservation['status'] === 'not_found') {
             $this->fail("User $emailAddress not found.", 404);
+
+            return false;
+        }
+
+        if ($reservation['status'] === 'forbidden') {
+            $this->fail($reservation['message']);
 
             return false;
         }

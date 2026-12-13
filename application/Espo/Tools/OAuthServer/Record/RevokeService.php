@@ -55,10 +55,23 @@ class RevokeService
     public function revoke(Params $params): void
     {
         $where = $this->prepareWhere($params);
+        $isSingleUser = $params->userId !== null || $params->userName !== null;
 
-        $this->revokeAuthorizationCodes($where, $params->adminOnly);
-        $this->revokeRefreshTokens($where, $params->adminOnly);
-        $this->revokeAccessTokens($where, $params->adminOnly);
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($where, $params, $isSingleUser): void {
+                $this->revokeAuthorizationCodes($where, $params->adminOnly);
+                $this->revokeRefreshTokens($where, $params->adminOnly);
+                $this->revokeAccessTokens($where, $params->adminOnly);
+
+                if ($isSingleUser) {
+                    // Verification sweep catches any newly minted RefreshToken/AccessToken
+                    // committed by a concurrent POST /oauth/token while pass 1 blocked on
+                    // the rotated code/refresh token (even when the new ID sorts earlier).
+                    $this->revokeRefreshTokens($where, false);
+                    $this->revokeAccessTokens($where, false);
+                }
+            }
+        );
     }
 
     /**
@@ -71,6 +84,7 @@ class RevokeService
 
         while (true) {
             $builder = $repository
+                ->select([Attribute::ID, AuthorizationCode::FIELD_STATUS])
                 ->where([
                     AuthorizationCode::FIELD_STATUS => AuthorizationCode::STATUS_ACTIVE,
                 ])
@@ -84,15 +98,21 @@ class RevokeService
                 $builder = $builder->where([Attribute::ID . '>' => $lastId]);
             }
 
-            $codes = $builder
-                ->order(Attribute::ID)
-                ->limit(0, self::BATCH_SIZE)
-                ->find();
+            $batch = [];
 
-            $count = 0;
+            foreach (
+                $builder
+                    ->order(Attribute::ID)
+                    ->limit(0, self::BATCH_SIZE)
+                    ->forUpdate()
+                    ->find() as $code
+            ) {
+                $batch[] = $code;
+            }
 
-            foreach ($codes as $code) {
-                $count++;
+            $count = count($batch);
+
+            foreach ($batch as $code) {
                 $lastId = $code->getId();
 
                 $code->setRevoked();
@@ -116,6 +136,7 @@ class RevokeService
 
         while (true) {
             $builder = $repository
+                ->select([Attribute::ID, RefreshToken::FIELD_STATUS])
                 ->where([
                     RefreshToken::FIELD_STATUS => RefreshToken::STATUS_ACTIVE,
                 ])
@@ -129,15 +150,21 @@ class RevokeService
                 $builder = $builder->where([Attribute::ID . '>' => $lastId]);
             }
 
-            $tokens = $builder
-                ->order(Attribute::ID)
-                ->limit(0, self::BATCH_SIZE)
-                ->find();
+            $batch = [];
 
-            $count = 0;
+            foreach (
+                $builder
+                    ->order(Attribute::ID)
+                    ->limit(0, self::BATCH_SIZE)
+                    ->forUpdate()
+                    ->find() as $token
+            ) {
+                $batch[] = $token;
+            }
 
-            foreach ($tokens as $token) {
-                $count++;
+            $count = count($batch);
+
+            foreach ($batch as $token) {
                 $lastId = $token->getId();
 
                 $token->setRevoked();
@@ -161,6 +188,7 @@ class RevokeService
 
         while (true) {
             $builder = $repository
+                ->select([Attribute::ID, AccessToken::FIELD_STATUS])
                 ->where([
                     AccessToken::FIELD_STATUS => AccessToken::STATUS_ACTIVE,
                 ])
@@ -174,15 +202,21 @@ class RevokeService
                 $builder = $builder->where([Attribute::ID . '>' => $lastId]);
             }
 
-            $tokens = $builder
-                ->order(Attribute::ID)
-                ->limit(0, self::BATCH_SIZE)
-                ->find();
+            $batch = [];
 
-            $count = 0;
+            foreach (
+                $builder
+                    ->order(Attribute::ID)
+                    ->limit(0, self::BATCH_SIZE)
+                    ->forUpdate()
+                    ->find() as $token
+            ) {
+                $batch[] = $token;
+            }
 
-            foreach ($tokens as $token) {
-                $count++;
+            $count = count($batch);
+
+            foreach ($batch as $token) {
                 $lastId = $token->getId();
 
                 $token->setRevoked();

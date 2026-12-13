@@ -29,6 +29,7 @@
 
 namespace Espo\Hooks\User;
 
+use Espo\Core\Hook\Hook\AfterRemove;
 use Espo\Core\Hook\Hook\AfterSave;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Entities\PasswordChangeRequest;
@@ -36,17 +37,20 @@ use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Repository\Option\RemoveOptions;
 use Espo\ORM\Repository\Option\SaveOptions;
 use Espo\Tools\UserSecurity\RevokeAuthenticationTokensService;
 
 /**
  * Revokes persisted AuthTokens, OAuth2 tokens/authorization codes, and pending
- * password-change requests whenever an existing user's password changes or the
- * user is deactivated, preventing credential resurrection on reactivation.
+ * password-change requests whenever an existing user's password or type changes,
+ * the user is deactivated, or the user is removed, preventing credential
+ * resurrection on reactivation or restoration.
  *
  * @implements AfterSave<User>
+ * @implements AfterRemove<User>
  */
-class RevokeTokens implements AfterSave
+class RevokeTokens implements AfterSave, AfterRemove
 {
     private const int BATCH_SIZE = 200;
 
@@ -69,21 +73,45 @@ class RevokeTokens implements AfterSave
 
         $passwordChanged = $entity->isAttributeChanged(User::FIELD_PASSWORD);
         $deactivated = $entity->isAttributeChanged(User::FIELD_IS_ACTIVE) && !$entity->isActive();
+        $typeChanged = $entity->isAttributeChanged(User::ATTR_TYPE);
 
-        if (!$passwordChanged && !$deactivated) {
+        if (!$passwordChanged && !$deactivated && !$typeChanged) {
             return;
         }
 
-        $this->revokeAuthenticationTokensService->revokeAll($userId);
+        $removeRequests = $deactivated || $typeChanged || ($passwordChanged && !$options->get(SaveOption::SILENT));
 
-        if ($deactivated || ($passwordChanged && !$options->get(SaveOption::SILENT))) {
-            $this->removePasswordChangeRequestsForUser($userId);
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($userId, $removeRequests): void {
+                $this->revokeAuthenticationTokensService->revokeAll($userId);
+
+                if ($removeRequests) {
+                    $this->removePasswordChangeRequestsForUser($userId);
+                }
+            }
+        );
+    }
+
+    public function afterRemove(Entity $entity, RemoveOptions $options): void
+    {
+        $userId = $entity->getId();
+
+        if ($userId === '') {
+            return;
         }
+
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($userId): void {
+                $this->revokeAuthenticationTokensService->revokeAll($userId);
+                $this->removePasswordChangeRequestsForUser($userId);
+            }
+        );
     }
 
     private function removePasswordChangeRequestsForUser(string $userId): void
     {
         $repository = $this->entityManager->getRDBRepositoryByClass(PasswordChangeRequest::class);
+        $inTransaction = $this->entityManager->getTransactionManager()->getLevel() > 0;
         $lastId = null;
 
         while (true) {
@@ -93,16 +121,24 @@ class RevokeTokens implements AfterSave
                 $where[Attribute::ID . '>'] = $lastId;
             }
 
-            $requests = $repository
+            $builder = $repository
                 ->where($where)
                 ->order(Attribute::ID)
-                ->limit(0, self::BATCH_SIZE)
-                ->find();
+                ->limit(0, self::BATCH_SIZE);
 
-            $count = 0;
+            if ($inTransaction) {
+                $builder = $builder->forUpdate();
+            }
 
-            foreach ($requests as $request) {
-                $count++;
+            $batch = [];
+
+            foreach ($builder->find() as $request) {
+                $batch[] = $request;
+            }
+
+            $count = count($batch);
+
+            foreach ($batch as $request) {
                 $lastId = $request->getId();
 
                 $this->entityManager->removeEntity($request);

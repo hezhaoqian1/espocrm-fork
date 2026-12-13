@@ -36,6 +36,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\OAuthServer\Entities\Client;
 use Espo\Tools\OAuthServer\League\AuthorizationRequestStorage;
 use Espo\Tools\OAuthServer\League\AuthorizationServerFactory;
@@ -48,8 +49,10 @@ use Espo\Tools\OAuthServer\Utils\UriUtil;
 use League\OAuth2\Server\Exception\OAuthServerException;
 use League\OAuth2\Server\RequestTypes\AuthorizationRequest;
 use League\OAuth2\Server\RequestTypes\AuthorizationRequestInterface;
+use PDO;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use Throwable;
 
 class AuthorizationService
 {
@@ -124,7 +127,30 @@ class AuthorizationService
         $server = $this->authorizationServerFactory->create();
 
         try {
-            return $server->completeAuthorizationRequest($authorizationRequest, $response);
+            /** @var ResponseInterface $authResponse */
+            $authResponse = $this->entityManager->getTransactionManager()->run(
+                function () use ($server, $authorizationRequest, $response, $user): ResponseInterface {
+                    $lockedUser = $this->entityManager
+                        ->getRDBRepositoryByClass(User::class)
+                        ->select([Attribute::ID, Attribute::DELETED, User::ATTR_TYPE, User::FIELD_IS_ACTIVE])
+                        ->where([Attribute::ID => $user->getId()])
+                        ->forShare()
+                        ->findOne();
+
+                    if (
+                        !$lockedUser ||
+                        (bool) $lockedUser->get(Attribute::DELETED) ||
+                        !$lockedUser->isActive() ||
+                        !($lockedUser->isRegular() || $lockedUser->getType() === User::TYPE_ADMIN)
+                    ) {
+                        $this->throwUserIsNotAllowed($authorizationRequest);
+                    }
+
+                    return $server->completeAuthorizationRequest($authorizationRequest, $response);
+                }
+            );
+
+            return $authResponse;
         } catch (OAuthServerException $e) {
             return $e->generateHttpResponse($response);
         }
@@ -136,10 +162,15 @@ class AuthorizationService
     public function token(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
     {
         $server = $this->authorizationServerFactory->create();
+        $transactionManager = $this->entityManager->getTransactionManager();
+
+        if ($transactionManager->getLevel() === 0) {
+            $this->setNextTransactionReadCommitted();
+        }
 
         try {
             /** @var ResponseInterface $tokenResponse */
-            $tokenResponse = $this->entityManager->getTransactionManager()->run(
+            $tokenResponse = $transactionManager->run(
                 fn (): ResponseInterface => $server->respondToAccessTokenRequest($request, $response)
             );
 
@@ -147,6 +178,31 @@ class AuthorizationService
         } catch (OAuthServerException $e) {
             return $e->generateHttpResponse($response);
         }
+    }
+
+    private function setNextTransactionReadCommitted(): void
+    {
+        try {
+            $pdo = $this->entityManager->getPDO();
+        } catch (Throwable) {
+            return;
+        }
+
+        if ($pdo->inTransaction()) {
+            return;
+        }
+
+        try {
+            $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+        } catch (Throwable) {
+            return;
+        }
+
+        if ($driver !== 'mysql') {
+            return;
+        }
+
+        $pdo->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
     }
 
     /**

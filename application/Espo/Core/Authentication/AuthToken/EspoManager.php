@@ -51,12 +51,14 @@ class EspoManager implements Manager
 {
     /** @var RDBRepository<AuthTokenEntity> */
     private RDBRepository $repository;
+    private EntityManager $entityManager;
 
     private const int TOKEN_RANDOM_LENGTH = 16;
     private const int BATCH_SIZE = 200;
 
     public function __construct(EntityManager $entityManager)
     {
+        $this->entityManager = $entityManager;
         $this->repository = $entityManager->getRDBRepositoryByClass(AuthTokenEntity::class);
     }
 
@@ -137,6 +139,7 @@ class EspoManager implements Manager
 
     public function inactivateAllForUser(string $userId): void
     {
+        $inTransaction = $this->entityManager->getTransactionManager()->getLevel() > 0;
         $lastId = null;
 
         while (true) {
@@ -149,17 +152,25 @@ class EspoManager implements Manager
                 $where[Attribute::ID . '>'] = $lastId;
             }
 
-            $tokens = $this->repository
+            $builder = $this->repository
                 ->select([Attribute::ID])
                 ->where($where)
                 ->order(Attribute::ID)
-                ->limit(0, self::BATCH_SIZE)
-                ->find();
+                ->limit(0, self::BATCH_SIZE);
 
-            $count = 0;
+            if ($inTransaction) {
+                $builder = $builder->forUpdate();
+            }
 
-            foreach ($tokens as $token) {
-                $count++;
+            $batch = [];
+
+            foreach ($builder->find() as $token) {
+                $batch[] = $token;
+            }
+
+            $count = count($batch);
+
+            foreach ($batch as $token) {
                 $lastId = $token->getId();
 
                 $this->inactivate($token);
