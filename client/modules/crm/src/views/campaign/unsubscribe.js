@@ -48,8 +48,8 @@ class CampaignUnsubscribeView extends View {
         this.inProcess = false;
 
         const endpointUrl = this.actionData.hash && this.actionData.emailAddress ?
-            `Campaign/unsubscribe/${this.actionData.emailAddress}/${this.actionData.hash}`:
-            `Campaign/unsubscribe/${this.actionData.queueItemId}`;
+            `Campaign/unsubscribe/${encodeURIComponent(this.actionData.emailAddress)}/${encodeURIComponent(this.actionData.hash)}` :
+            `Campaign/unsubscribe/${encodeURIComponent(this.actionData.queueItemId)}`;
 
         this.addActionHandler('subscribe', () => {
             Espo.Ui.notifyWait();
