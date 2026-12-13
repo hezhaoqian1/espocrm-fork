@@ -142,7 +142,7 @@ class Contacts implements AfterRemove
 
                 $this->entityManager->saveEntity($contact, [
                     SaveOption::SILENT => true,
-                    SaveOption::SKIP_HOOKS => true,
+                    'skipAccountUnrelate' => true,
                 ]);
             }
 

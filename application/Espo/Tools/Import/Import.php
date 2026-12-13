@@ -248,6 +248,16 @@ class Import
         if (!$this->attachmentId) {
             throw new Error("Attachment ID is not set.");
         }
+
+        $timezone = $this->params->getTimezone();
+
+        if ($timezone !== null && $timezone !== '') {
+            try {
+                new DateTimeZone($timezone);
+            } catch (Exception) {
+                throw new Error("Invalid timezone.");
+            }
+        }
     }
 
     /**
@@ -581,6 +591,22 @@ class Import
             $compiledBaseQuery = $plan['baseQuery'];
 
             if ($hasEmptyTypedLookup) {
+                if (
+                    $action === Params::ACTION_CREATE_AND_UPDATE &&
+                    is_string($whereClause[Attribute::ID] ?? null) &&
+                    $whereClause[Attribute::ID] !== ''
+                ) {
+                    $this->createError(
+                        type: ImportError::TYPE_VALIDATION,
+                        index: $index,
+                        row: $row,
+                        import: $import,
+                        errorIndex: $errorIndex,
+                    );
+
+                    return ['isError' => true];
+                }
+
                 $entity = null;
             } else {
                 try {
@@ -1100,6 +1126,10 @@ class Import
             return $rawValue;
         }
 
+        if ($rawValue === '') {
+            return null;
+        }
+
         $lookupEntity = new CoreEntity(
             $this->entityType,
             [
@@ -1185,8 +1215,13 @@ class Import
                 return $dt->format(DateTimeUtil::SYSTEM_DATE_FORMAT);
 
             case Entity::DATETIME:
-                /** @noinspection PhpUnhandledExceptionInspection */
-                $timezone = new DateTimeZone($timezone);
+                try {
+                    $timezone = new DateTimeZone($timezone);
+                } catch (Exception) {
+                    throw ValidationError::create(
+                        new Failure($entity->getEntityType(), $attribute, 'valid')
+                    );
+                }
 
                 $dt = DateTime::createFromFormat($dateFormat . ' ' . $timeFormat, $value, $timezone);
 
@@ -1544,8 +1579,8 @@ class Import
     {
         $sqlState = $e->errorInfo[0] ?? null;
 
-        if (is_string($sqlState) && str_starts_with($sqlState, '22')) {
-            return true;
+        if (is_string($sqlState) && $sqlState !== '') {
+            return str_starts_with($sqlState, '22');
         }
 
         $code = (string) $e->getCode();
@@ -1611,7 +1646,7 @@ class Import
             }
 
             $thousandSep = $decimalMark === '.' ? ',' : '.';
-            $groupPattern = '/\A\d{1,3}(' . preg_quote($thousandSep, '/') . '| |\x{00A0}|\x{202F})\d{3}(?:\1\d{3})*\z/u';
+            $groupPattern = '/\A[1-9]\d{0,2}(' . preg_quote($thousandSep, '/') . '| |\x{00A0}|\x{202F})\d{3}(?:\1\d{3})*\z/u';
 
             if (preg_match($groupPattern, $left) !== 1) {
                 return null;

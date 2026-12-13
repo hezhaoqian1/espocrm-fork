@@ -29,30 +29,85 @@
 
 namespace Espo\Classes\Record\Pipeline;
 
+use Espo\Core\Di\EntityManagerAware;
 use Espo\Core\Record\Deleted\DefaultRestorer;
 use Espo\Core\Record\Deleted\Restorer;
 use Espo\Entities\Pipeline;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\Pipeline\CacheClearer;
+use Espo\Tools\Pipeline\MoveService;
 
 /**
  * @implements Restorer<Pipeline>
  * @noinspection PhpUnused
  */
-class DeletedRestorer implements Restorer
+class DeletedRestorer implements Restorer, EntityManagerAware
 {
+    private ?EntityManager $entityManager = null;
+
     public function __construct(
         private DefaultRestorer $defaultRestorer,
         private CacheClearer $cacheClearer,
+        private MoveService $moveService,
     ) {}
+
+    public function setEntityManager(EntityManager $entityManager): void
+    {
+        $this->entityManager = $entityManager;
+    }
 
     /**
      * @inheritDoc
      */
     public function restore(Entity $entity): void
     {
-        $this->defaultRestorer->restore($entity);
+        $entityManager = $this->entityManager;
 
-        $this->cacheClearer->clear();
+        if ($entityManager === null) {
+            $this->defaultRestorer->restore($entity);
+            $this->cacheClearer->clear();
+
+            return;
+        }
+
+        $txManager = $entityManager->getTransactionManager();
+
+        $txManager->run(function () use ($entity, $entityManager, $txManager): void {
+            $order = $entity->get(Pipeline::FIELD_ORDER);
+
+            // Lock active siblings in ascending-ID order BEFORE restoring to match
+            // MoveService::lockRows() (zero AB-BA lock inversion, zero unlocked TOCTOU).
+            $lockedRows = $entityManager
+                ->getRDBRepositoryByClass(Pipeline::class)
+                ->select([Attribute::ID, Pipeline::FIELD_ORDER])
+                ->order(Attribute::ID)
+                ->forUpdate()
+                ->find();
+
+            $needsReorder = $order === null;
+
+            foreach ($lockedRows as $row) {
+                if (
+                    !$needsReorder &&
+                    $row->getId() !== $entity->getId() &&
+                    $row->get(Pipeline::FIELD_ORDER) !== null &&
+                    (int) $row->get(Pipeline::FIELD_ORDER) === (int) $order
+                ) {
+                    $needsReorder = true;
+                }
+            }
+
+            $this->defaultRestorer->restore($entity);
+
+            if ($needsReorder) {
+                $this->moveService->reOrder(Pipeline::class);
+            }
+
+            $txManager->addAfterCommitCallback(function (): void {
+                $this->cacheClearer->clear();
+            });
+        });
     }
 }

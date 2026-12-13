@@ -622,8 +622,8 @@ class Wave201AuditFixesTest extends TestCase
 
         $this->assertIsArray($capturedSaveOptions);
         $this->assertTrue(
-            ($capturedSaveOptions[SaveOption::SKIP_HOOKS] ?? false) === true,
-            'QA 199-HIGH-3: Account\\Contacts::afterRemove() must pass SaveOption::SKIP_HOOKS => true so Contact\\Accounts::afterSave() does not soft-delete account_contact.'
+            ($capturedSaveOptions['skipAccountUnrelate'] ?? false) === true,
+            'QA 199-HIGH-3 / Wave #202: Account\\Contacts::afterRemove() must pass scoped skipAccountUnrelate => true so Contact\\Accounts::afterSave() does not soft-delete account_contact without suppressing other hooks.'
         );
 
         // 199-MED-4: Contact\Accounts::beforeSave() must reject/clear directly passed soft-deleted accountId
@@ -895,9 +895,11 @@ class Wave201AuditFixesTest extends TestCase
             $capturedDeletedQuery->isForUpdate(),
             'QA 199-MED-2: Soft-deleted UserData query must use forUpdate().'
         );
-        $orderList = $capturedDeletedQuery->getOrder();
-        $this->assertGreaterThanOrEqual(2, count($orderList));
-        $this->assertSame('auth2FA', $orderList[0]->getExpression()->getValue());
-        $this->assertSame('DESC', $orderList[0]->getDirection());
+        $whereRaw = $capturedDeletedQuery->getWhere()?->getRaw() ?? [];
+        $this->assertSame(
+            true,
+            $whereRaw['auth2FA'] ?? null,
+            'QA 199-MED-2 / Wave #202: Soft-deleted UserData lookup must explicitly query auth2FA = true first (DB-agnostic).'
+        );
     }
 }

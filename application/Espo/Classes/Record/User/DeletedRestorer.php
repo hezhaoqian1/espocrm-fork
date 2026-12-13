@@ -94,6 +94,8 @@ class DeletedRestorer implements Restorer, EntityManagerAware
             return;
         }
 
+        // Two-step lookup prioritizes 2FA-enabled UserData without relying on ORDER BY bool DESC,
+        // which sorts NULL first on PostgreSQL (NULLS FIRST) vs last on MariaDB/MySQL.
         $deletedUserData = $userDataRepo
             ->clone(
                 SelectBuilder::create()
@@ -101,16 +103,31 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                     ->where([
                         'userId' => $userId,
                         Attribute::DELETED => true,
+                        'auth2FA' => true,
                     ])
                     ->withDeleted()
                     ->forUpdate()
-                    ->order([
-                        ['auth2FA', 'DESC'],
-                        [Attribute::ID, 'DESC'],
-                    ])
+                    ->order(Attribute::ID, 'DESC')
                     ->build()
             )
             ->findOne();
+
+        if ($deletedUserData === null) {
+            $deletedUserData = $userDataRepo
+                ->clone(
+                    SelectBuilder::create()
+                        ->from(UserData::ENTITY_TYPE)
+                        ->where([
+                            'userId' => $userId,
+                            Attribute::DELETED => true,
+                        ])
+                        ->withDeleted()
+                        ->forUpdate()
+                        ->order(Attribute::ID, 'DESC')
+                        ->build()
+                )
+                ->findOne();
+        }
 
         if ($deletedUserData !== null) {
             $userDataRepo->restoreDeleted($deletedUserData->getId());

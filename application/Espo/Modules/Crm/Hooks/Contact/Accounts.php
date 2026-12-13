@@ -76,7 +76,9 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate
             ->getRelation($entity, Contact::FIELD_ACCOUNTS);
 
         if (!$accountId && $fetchedAccountId) {
-            $relation->unrelateById($fetchedAccountId);
+            if (!$options->get('skipAccountUnrelate')) {
+                $relation->unrelateById($fetchedAccountId);
+            }
 
             return;
         }
@@ -120,13 +122,15 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate
         }
 
         $currentAccount = $entity->getAccount();
+        $clearedSoftDeletedPrimary = false;
 
-        if ($currentAccount !== null && $entity->isAttributeChanged(Contact::ATTR_ACCOUNT_ID)) {
+        if ($currentAccount !== null) {
             $activeCurrent = $this->entityManager->getEntityById(Account::ENTITY_TYPE, $currentAccount->getId());
 
             if ($activeCurrent === null) {
                 $entity->setAccount(null);
                 $currentAccount = null;
+                $clearedSoftDeletedPrimary = true;
             }
         }
 
@@ -143,6 +147,43 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate
 
                     return;
                 }
+            }
+        }
+
+        if (
+            $clearedSoftDeletedPrimary &&
+            $entity->hasId() &&
+            !$entity->isAttributeChanged(Contact::FIELD_ACCOUNTS . 'Ids')
+        ) {
+            /** @var ?string $fetchedAccountId */
+            $fetchedAccountId = $entity->getFetched(Contact::ATTR_ACCOUNT_ID);
+
+            if (is_string($fetchedAccountId) && $fetchedAccountId !== '') {
+                $activeFetched = $this->entityManager->getEntityById(Account::ENTITY_TYPE, $fetchedAccountId);
+
+                if ($activeFetched !== null) {
+                    $name = $activeFetched->get(Field::NAME);
+                    $entity->setAccount(Link::create(
+                        $activeFetched->getId(),
+                        is_string($name) ? $name : null
+                    ));
+
+                    return;
+                }
+            }
+
+            $existingActiveAccount = $this->entityManager
+                ->getRelation($entity, Contact::FIELD_ACCOUNTS)
+                ->select([Attribute::ID, Field::NAME])
+                ->order(Attribute::ID)
+                ->findOne();
+
+            if ($existingActiveAccount !== null) {
+                $name = $existingActiveAccount->get(Field::NAME);
+                $entity->setAccount(Link::create(
+                    $existingActiveAccount->getId(),
+                    is_string($name) ? $name : null
+                ));
             }
         }
     }

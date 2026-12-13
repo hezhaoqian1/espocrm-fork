@@ -32,18 +32,28 @@ namespace Espo\Hooks\Team;
 use Espo\Core\Acl\Cache\Clearer;
 use Espo\Core\DataManager;
 use Espo\Core\Di\EntityManagerAware;
+use Espo\Core\Hook\Hook\AfterMassRelate;
+use Espo\Core\Hook\Hook\AfterRelate;
 use Espo\Core\Hook\Hook\AfterRemove;
+use Espo\Core\Hook\Hook\AfterUnrelate;
 use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Query\Select;
+use Espo\ORM\Repository\Option\MassRelateOptions;
+use Espo\ORM\Repository\Option\RelateOptions;
 use Espo\ORM\Repository\Option\RemoveOptions;
+use Espo\ORM\Repository\Option\UnrelateOptions;
 
 /**
  * @implements AfterRemove<Team>
+ * @implements AfterRelate<Team>
+ * @implements AfterUnrelate<Team>
+ * @implements AfterMassRelate<Team>
  * @noinspection PhpUnused
  */
-class ClearAclCache implements AfterRemove, EntityManagerAware
+class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMassRelate, EntityManagerAware
 {
     private ?EntityManager $entityManager = null;
 
@@ -69,20 +79,84 @@ class ClearAclCache implements AfterRemove, EntityManagerAware
                 ->build();
 
             $this->entityManager->getQueryExecutor()->execute($update);
+        }
 
+        $this->runOrDefer(function (): void {
+            $this->clearer->clearForAllInternalUsers();
+            $this->dataManager->updateCacheTimestamp();
+        });
+    }
+
+    public function afterRelate(
+        Entity $entity,
+        string $relationName,
+        Entity $relatedEntity,
+        array $columnData,
+        RelateOptions $options
+    ): void {
+        $this->clearForRelation($relationName, $relatedEntity);
+    }
+
+    public function afterUnrelate(
+        Entity $entity,
+        string $relationName,
+        Entity $relatedEntity,
+        UnrelateOptions $options
+    ): void {
+        $this->clearForRelation($relationName, $relatedEntity);
+    }
+
+    public function afterMassRelate(
+        Entity $entity,
+        string $relationName,
+        Select $query,
+        array $columnData,
+        MassRelateOptions $options
+    ): void {
+        if ($relationName !== 'users' && $relationName !== 'roles') {
+            return;
+        }
+
+        $this->runOrDefer(function (): void {
+            $this->clearer->clearForAllInternalUsers();
+            $this->dataManager->updateCacheTimestamp();
+        });
+    }
+
+    private function clearForRelation(string $relationName, Entity $relatedEntity): void
+    {
+        if ($relationName === 'users' && $relatedEntity instanceof User) {
+            $this->runOrDefer(function () use ($relatedEntity): void {
+                $this->clearer->clearForUser($relatedEntity);
+                $this->dataManager->updateCacheTimestamp();
+            });
+
+            return;
+        }
+
+        if ($relationName === 'roles') {
+            $this->runOrDefer(function (): void {
+                $this->clearer->clearForAllInternalUsers();
+                $this->dataManager->updateCacheTimestamp();
+            });
+        }
+    }
+
+    /**
+     * @param \Closure(): void $fn
+     */
+    private function runOrDefer(\Closure $fn): void
+    {
+        if ($this->entityManager !== null) {
             $txManager = $this->entityManager->getTransactionManager();
 
             if ($txManager->getLevel() > 0) {
-                $txManager->addAfterCommitCallback(function (): void {
-                    $this->clearer->clearForAllInternalUsers();
-                    $this->dataManager->updateCacheTimestamp();
-                });
+                $txManager->addAfterCommitCallback($fn);
 
                 return;
             }
         }
 
-        $this->clearer->clearForAllInternalUsers();
-        $this->dataManager->updateCacheTimestamp();
+        $fn();
     }
 }

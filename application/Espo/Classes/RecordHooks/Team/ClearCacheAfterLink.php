@@ -29,35 +29,67 @@
 
 namespace Espo\Classes\RecordHooks\Team;
 
+use Closure;
 use Espo\Core\Acl\Cache\Clearer;
 use Espo\Core\DataManager;
+use Espo\Core\Di\EntityManagerAware;
 use Espo\Core\Record\Hook\LinkHook;
 use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
 
 /**
  * @implements LinkHook<Team>
  */
-class ClearCacheAfterLink implements LinkHook
+class ClearCacheAfterLink implements LinkHook, EntityManagerAware
 {
+    private ?EntityManager $entityManager = null;
+
     public function __construct(
         private Clearer $clearer,
         private DataManager $dataManager
     ) {}
 
+    public function setEntityManager(EntityManager $entityManager): void
+    {
+        $this->entityManager = $entityManager;
+    }
+
     public function process(Entity $entity, string $link, Entity $foreignEntity): void
     {
         if ($link === 'users' && $foreignEntity instanceof User) {
-            $this->clearer->clearForUser($foreignEntity);
-            $this->dataManager->updateCacheTimestamp();
+            $this->runOrDefer(function () use ($foreignEntity): void {
+                $this->clearer->clearForUser($foreignEntity);
+                $this->dataManager->updateCacheTimestamp();
+            });
 
             return;
         }
 
         if ($link === 'roles') {
-            $this->clearer->clearForAllInternalUsers();
-            $this->dataManager->updateCacheTimestamp();
+            $this->runOrDefer(function (): void {
+                $this->clearer->clearForAllInternalUsers();
+                $this->dataManager->updateCacheTimestamp();
+            });
         }
+    }
+
+    /**
+     * @param Closure(): void $fn
+     */
+    private function runOrDefer(Closure $fn): void
+    {
+        if ($this->entityManager !== null) {
+            $txManager = $this->entityManager->getTransactionManager();
+
+            if ($txManager->getLevel() > 0) {
+                $txManager->addAfterCommitCallback($fn);
+
+                return;
+            }
+        }
+
+        $fn();
     }
 }
