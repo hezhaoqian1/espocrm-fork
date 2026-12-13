@@ -7727,23 +7727,54 @@ function runBug18LinkCheckParentTypeChangeBypass(
         'name' => $readableCase2Name,
     ]);
 
-    // Positive control 3: legitimate zero-collision 2-step null -> readable Case MUST succeed.
+    // Positive control 3a (clean baseline): (null, null) -> (readableCase2Id, Case) MUST ALWAYS succeed.
+    $twoStepCleanCtrlSucceeded = false;
+    try {
+        $twoStepCleanTask = $taskSvc->create((object) [
+            'name' => 'BUG18 Clean Two-Step Positive Control Task',
+            'parentId' => null,
+            'parentType' => null,
+        ], CreateParams::create())->getEntity();
+        $taskSvc->update($twoStepCleanTask->getId(), (object) [
+            'parentId' => $readableCase2->getId(),
+            'parentType' => CaseObj::ENTITY_TYPE,
+        ], UpdateParams::create());
+        $twoStepCleanReloaded = $taskSvc->getEntity($twoStepCleanTask->getId());
+        $twoStepCleanCtrlSucceeded = $twoStepCleanReloaded !== null
+            && $twoStepCleanReloaded->get('parentType') === CaseObj::ENTITY_TYPE
+            && $twoStepCleanReloaded->get('parentName') === $readableCase2Name;
+    } catch (Forbidden|BadRequest) {
+        $twoStepCleanCtrlSucceeded = false;
+    }
+
+    // Positive control 3b (orphaned Step-1 -> Step-2 readable Case):
+    // - Under a Step-1 fix that rejects orphaned (parentId != null, parentType: null) on create, Step-1 throws
+    //   Forbidden|BadRequest ($twoStepOrphanStep1Blocked=true), which is a valid Step-1 fix (NOT a control ERROR).
+    // - If Step-1 is allowed, Step-2 parentType='Case' on readable Case MUST succeed ($twoStepReadableSucceeded=true).
+    $twoStepOrphanStep1Blocked = false;
     $twoStepReadableSucceeded = false;
+    $twoStepCtrlTask = null;
     try {
         $twoStepCtrlTask = $taskSvc->create((object) [
             'name' => 'BUG18 Zero-Collision Positive Control Task',
             'parentId' => $readableCase2->getId(),
             'parentType' => null,
         ], CreateParams::create())->getEntity();
-        $taskSvc->update($twoStepCtrlTask->getId(), (object) [
-            'parentType' => CaseObj::ENTITY_TYPE,
-        ], UpdateParams::create());
-        $twoStepCtrlReloaded = $taskSvc->getEntity($twoStepCtrlTask->getId());
-        $twoStepReadableSucceeded = $twoStepCtrlReloaded !== null
-            && $twoStepCtrlReloaded->get('parentType') === CaseObj::ENTITY_TYPE
-            && $twoStepCtrlReloaded->get('parentName') === $readableCase2Name;
     } catch (Forbidden|BadRequest) {
-        $twoStepReadableSucceeded = false;
+        $twoStepOrphanStep1Blocked = true;
+    }
+    if ($twoStepCtrlTask !== null) {
+        try {
+            $taskSvc->update($twoStepCtrlTask->getId(), (object) [
+                'parentType' => CaseObj::ENTITY_TYPE,
+            ], UpdateParams::create());
+            $twoStepCtrlReloaded = $taskSvc->getEntity($twoStepCtrlTask->getId());
+            $twoStepReadableSucceeded = $twoStepCtrlReloaded !== null
+                && $twoStepCtrlReloaded->get('parentType') === CaseObj::ENTITY_TYPE
+                && $twoStepCtrlReloaded->get('parentName') === $readableCase2Name;
+        } catch (Forbidden|BadRequest) {
+            $twoStepReadableSucceeded = false;
+        }
     }
 
     $twoStepBlocked = false;
@@ -7781,29 +7812,33 @@ function runBug18LinkCheckParentTypeChangeBypass(
     $collisionFixed = $pivotBlocked && $dbParentType === CaseObj::ENTITY_TYPE;
     $twoStepFixed = $twoStepBlocked && $twoStepDbParentType !== Opportunity::ENTITY_TYPE;
 
-    if (!$directCreateBlocked || !$readablePivotSucceeded || !$twoStepReadableSucceeded) {
-        $status = 'ERROR';
-    } elseif ($collisionReproduced || $twoStepReproduced) {
-        $status = 'REPRODUCED';
-    } elseif ($collisionFixed && $twoStepFixed) {
-        $status = 'FIXED';
-    } else {
-        $status = 'ERROR';
-    }
+    $status = reproEvaluateBug18Outcome(
+        $directCreateBlocked,
+        $readablePivotSucceeded,
+        $twoStepCleanCtrlSucceeded,
+        $twoStepOrphanStep1Blocked,
+        $twoStepReadableSucceeded,
+        $collisionReproduced,
+        $twoStepReproduced,
+        $collisionFixed,
+        $twoStepFixed,
+    );
 
     return [
         'bugId' => BUG_18_ID,
         'status' => $status,
-        'expected' => 'Direct linking to unreadable Opportunity throws Forbidden and legitimate parentType-only '
-            . 'updates (both Case pivot and zero-collision null->Case) succeed (positive controls), while BOTH '
-            . 'Case->Opportunity pivot and real zero-collision 2-step null->Opportunity updates throw Forbidden '
-            . 'without disclosing secret parentName.',
+        'expected' => 'Direct linking to unreadable Opportunity throws Forbidden and legitimate updates '
+            . '(Case pivot, clean null->Case, and Step-2 readable Case if orphaned Step-1 is allowed) succeed, '
+            . 'while BOTH Case->Opportunity pivot and real zero-collision 2-step null->Opportunity updates throw '
+            . 'Forbidden/BadRequest without disclosing secret parentName.',
         'actual' => sprintf(
-            'controls(directBlocked=%s, readablePivot=%s, twoStepReadable=%s); '
+            'controls(directBlocked=%s, readablePivot=%s, cleanTwoStep=%s, orphanStep1Blk=%s, twoStepReadable=%s); '
             . 'collisionPivot(blocked=%s, dbType=%s, leakedName=%s); '
             . 'zeroCollision2Step(blocked=%s, dbType=%s, leakedName=%s).',
             $directCreateBlocked ? 'YES' : 'NO',
             $readablePivotSucceeded ? 'YES' : 'NO',
+            $twoStepCleanCtrlSucceeded ? 'YES' : 'NO',
+            $twoStepOrphanStep1Blocked ? 'YES' : 'NO',
             $twoStepReadableSucceeded ? 'YES' : 'NO',
             $pivotBlocked ? 'YES' : 'NO',
             $dbParentType,
@@ -7818,6 +7853,8 @@ function runBug18LinkCheckParentTypeChangeBypass(
             'victimTaskId' => $victimTaskId,
             'twoStepTaskId' => $twoStepTaskId,
             'directCreateBlocked' => $directCreateBlocked,
+            'twoStepCleanCtrlSucceeded' => $twoStepCleanCtrlSucceeded,
+            'twoStepOrphanStep1Blocked' => $twoStepOrphanStep1Blocked,
             'readablePivotSucceeded' => $readablePivotSucceeded,
             'twoStepReadableSucceeded' => $twoStepReadableSucceeded,
             'pivotBlocked' => $pivotBlocked,
@@ -15192,6 +15229,12 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
         $portalPrefs->set('notificationGrouping', false);
         $em->saveEntity($portalPrefs);
 
+        // Grouped get() / GroupAllService::get() above marks fetched notifications read=1; reset read=0
+        // so ungrouped getNotReadCount() exercises the exact same 3 seeded notifications.
+        $em->getSqlExecutor()->execute(
+            "UPDATE `notification` SET `read` = 0 WHERE `user_id` = " . $em->getPDO()->quote($portalUser->getId())
+        );
+
         $portalUngroupedApp = reproBootAuthenticatedPortalApp(
             $applicationParams,
             $portal->getId(),
@@ -15202,6 +15245,9 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
         $portalUngroupedUser = $portalUngroupedApp->getContainer()->getByClass(User::class);
         /** @var NotificationRecordService $notifService */
         $notifService = $portalUngroupedApp->getInjectableFactory()->create(NotificationRecordService::class);
+        $subAUngroupedUnreadCount = $notifService->getNotReadCount($portalUngroupedUser);
+        $subAUngroupedUnreadCtrlOk = $subAUngroupedUnreadCount >= 1;
+        $subAUngroupedUnreadLeaked = $subAUngroupedUnreadCount > 1;
         $notifCollection = $notifService->get($portalUngroupedUser, SearchParams::create()->withMaxSize(50));
 
         $serializedUngroupedNotifs = '';
@@ -15209,12 +15255,21 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
             $serializedUngroupedNotifs .= "\n" . json_encode($notifEntity->getValueMap(), JSON_THROW_ON_ERROR);
         }
 
-        $subAGroupedFlippedLeaked = str_contains($serializedGroupedNotifs, $flippedInternalToken);
-        $subAGroupedMovedLeaked = str_contains($serializedGroupedNotifs, $movedTenantToken);
-        $subAUngroupedFlippedLeaked = str_contains($serializedUngroupedNotifs, $flippedInternalToken);
-        $subAUngroupedMovedLeaked = str_contains($serializedUngroupedNotifs, $movedTenantToken);
+        $subAGroupedFlippedLeaked = str_contains($serializedGroupedNotifs, $flippedInternalToken)
+            || str_contains($serializedGroupedNotifs, $flippedInternalNote->getId());
+        $subAGroupedMovedLeaked = str_contains($serializedGroupedNotifs, $movedTenantToken)
+            || str_contains($serializedGroupedNotifs, $movedTenantNote->getId())
+            || str_contains($serializedGroupedNotifs, $caseMoveToB->getId())
+            || str_contains($serializedGroupedNotifs, 'BUG41 Case Moves To Tenant Beta');
+        $subAUngroupedFlippedLeaked = str_contains($serializedUngroupedNotifs, $flippedInternalToken)
+            || str_contains($serializedUngroupedNotifs, $flippedInternalNote->getId());
+        $subAUngroupedMovedLeaked = str_contains($serializedUngroupedNotifs, $movedTenantToken)
+            || str_contains($serializedUngroupedNotifs, $movedTenantNote->getId())
+            || str_contains($serializedUngroupedNotifs, $caseMoveToB->getId())
+            || str_contains($serializedUngroupedNotifs, 'BUG41 Case Moves To Tenant Beta');
 
         $subACtrlPublicReturned = $subATopGroupedCtrlOk
+            && $subAUngroupedUnreadCtrlOk
             && str_contains($serializedGroupedNotifs, $ctrlPublicToken)
             && str_contains($serializedUngroupedNotifs, $ctrlPublicToken);
         $subAFlippedInternalLeaked = $subAGroupedFlippedLeaked
@@ -15223,7 +15278,8 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
         $subAMovedTenantLeaked = $subAGroupedMovedLeaked
             || $subAUngroupedMovedLeaked
             || $subATopGroupedMovedCardLeaked
-            || $subAGroupedUnreadLeaked;
+            || $subAGroupedUnreadLeaked
+            || $subAUngroupedUnreadLeaked;
 
         // --- Sub-check B (SP-07): AclPortal\Attachment\AccessChecker + EntryPoints\Download ---
         $tryDownload = static function (string $attId) use ($portalApp, $portalAcl, $portalEm): array {
@@ -15350,6 +15406,8 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
             'subATopGroupedMovedCardLeaked' => $subATopGroupedMovedCardLeaked,
             'subAGroupedUnreadCount' => $subAGroupedUnreadCount,
             'subAGroupedUnreadLeaked' => $subAGroupedUnreadLeaked,
+            'subAUngroupedUnreadCount' => $subAUngroupedUnreadCount,
+            'subAUngroupedUnreadLeaked' => $subAUngroupedUnreadLeaked,
             'subAGroupedMovedForbidden' => $subAGroupedMovedForbidden,
             'subAGroupedFlippedLeaked' => $subAGroupedFlippedLeaked,
             'subAGroupedMovedLeaked' => $subAGroupedMovedLeaked,
@@ -27818,6 +27876,42 @@ function reproEvaluateBug61V4Outcome(
         'unmappedErrRows' => $unmappedErrRows,
         'duplicateRowIndex' => $duplicateRowIndex,
     ];
+}
+
+/**
+ * Pure outcome evaluator for BUG-18 supporting both Step-1 fixes (which reject orphaned
+ * (parentId != null, parentType: null) creates) and Step-2 fixes (which allow orphaned
+ * creates on readable Cases while blocking parentType pivots to unreadable targets).
+ */
+function reproEvaluateBug18Outcome(
+    bool $directCreateBlocked,
+    bool $readablePivotSucceeded,
+    bool $twoStepCleanCtrlSucceeded,
+    bool $twoStepOrphanStep1Blocked,
+    bool $twoStepReadableSucceeded,
+    bool $collisionReproduced,
+    bool $twoStepReproduced,
+    bool $collisionFixed,
+    bool $twoStepFixed,
+): string {
+    $twoStepOrphanCtrlOk = $twoStepOrphanStep1Blocked || $twoStepReadableSucceeded;
+
+    if (
+        !$directCreateBlocked
+        || !$readablePivotSucceeded
+        || !$twoStepCleanCtrlSucceeded
+        || !$twoStepOrphanCtrlOk
+    ) {
+        return 'ERROR';
+    }
+    if ($collisionReproduced || $twoStepReproduced) {
+        return 'REPRODUCED';
+    }
+    if ($collisionFixed && $twoStepFixed) {
+        return 'FIXED';
+    }
+
+    return 'ERROR';
 }
 
 $startedAt = hrtime(true);

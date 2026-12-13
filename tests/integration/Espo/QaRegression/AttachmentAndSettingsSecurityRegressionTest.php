@@ -1810,36 +1810,55 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
 
         // 4. End-to-end REAL Client::send() over real CurlHandler against an ephemeral loopback php -S server
         //    (zero ReflectionMethod, zero MockHandler, zero external network).
-        $proxyKeys = ['NO_PROXY', 'no_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
-        $prevProxyEnv = [];
-        foreach ($proxyKeys as $proxyKey) {
-            $prevProxyEnv[$proxyKey] = [
-                'getenv' => getenv($proxyKey),
-                'hasServer' => array_key_exists($proxyKey, $_SERVER),
-                'server' => $_SERVER[$proxyKey] ?? null,
-                'hasEnv' => array_key_exists($proxyKey, $_ENV),
-                'env' => $_ENV[$proxyKey] ?? null,
-            ];
-        }
+        $proxyCanonical = ['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'];
+        $proxyClearList = ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'];
+        $savedProxyEnv = [];
+        $savedProxyServer = [];
+        $savedProxyEnvArr = [];
+        $proxySnapTaken = false;
         $routerFile = null;
         $redirSsrfHitFile = null;
         $loopbackServer = null;
 
         try {
+            $rawEnv = getenv();
+            if (is_array($rawEnv)) {
+                foreach ($rawEnv as $envKey => $envVal) {
+                    $envKeyStr = (string) $envKey;
+                    if (in_array(strtolower($envKeyStr), $proxyCanonical, true)) {
+                        $savedProxyEnv[$envKeyStr] = $envVal;
+                        if (function_exists('putenv')) {
+                            putenv($envKeyStr);
+                        }
+                    }
+                }
+            }
+            foreach (array_keys($_SERVER) as $srvKey) {
+                $srvKeyStr = (string) $srvKey;
+                if (in_array(strtolower($srvKeyStr), $proxyCanonical, true)) {
+                    $savedProxyServer[$srvKeyStr] = $_SERVER[$srvKey];
+                    unset($_SERVER[$srvKey]);
+                }
+            }
+            foreach (array_keys($_ENV) as $arrKey) {
+                $arrKeyStr = (string) $arrKey;
+                if (in_array(strtolower($arrKeyStr), $proxyCanonical, true)) {
+                    $savedProxyEnvArr[$arrKeyStr] = $_ENV[$arrKey];
+                    unset($_ENV[$arrKey]);
+                }
+            }
+            $proxySnapTaken = true;
             if (function_exists('putenv')) {
+                foreach ($proxyClearList as $clearKey) {
+                    putenv($clearKey);
+                }
                 putenv('NO_PROXY=127.0.0.1,localhost');
                 putenv('no_proxy=127.0.0.1,localhost');
-                putenv('HTTP_PROXY');
-                putenv('http_proxy');
-                putenv('ALL_PROXY');
-                putenv('all_proxy');
             }
             $_SERVER['NO_PROXY'] = '127.0.0.1,localhost';
             $_SERVER['no_proxy'] = '127.0.0.1,localhost';
             $_ENV['NO_PROXY'] = '127.0.0.1,localhost';
             $_ENV['no_proxy'] = '127.0.0.1,localhost';
-            unset($_SERVER['HTTP_PROXY'], $_SERVER['http_proxy'], $_SERVER['ALL_PROXY'], $_SERVER['all_proxy']);
-            unset($_ENV['HTTP_PROXY'], $_ENV['http_proxy'], $_ENV['ALL_PROXY'], $_ENV['all_proxy']);
 
             $reserveLoopbackPort = static function (): int {
                 $sock = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
@@ -2109,20 +2128,30 @@ PHP;
             if ($redirSsrfHitFile !== null && is_file($redirSsrfHitFile)) {
                 @unlink($redirSsrfHitFile);
             }
-            foreach ($prevProxyEnv as $proxyKey => $savedProxy) {
+            if ($proxySnapTaken) {
                 if (function_exists('putenv')) {
-                    $gv = $savedProxy['getenv'];
-                    putenv($gv === false ? $proxyKey : "{$proxyKey}={$gv}");
+                    foreach ($proxyClearList as $clearKey) {
+                        putenv($clearKey);
+                    }
+                    foreach ($savedProxyEnv as $origKey => $origVal) {
+                        putenv("{$origKey}={$origVal}");
+                    }
                 }
-                if ($savedProxy['hasServer']) {
-                    $_SERVER[$proxyKey] = $savedProxy['server'];
-                } else {
-                    unset($_SERVER[$proxyKey]);
+                foreach (array_keys($_SERVER) as $srvKey) {
+                    if (in_array(strtolower((string) $srvKey), $proxyCanonical, true)) {
+                        unset($_SERVER[$srvKey]);
+                    }
                 }
-                if ($savedProxy['hasEnv']) {
-                    $_ENV[$proxyKey] = $savedProxy['env'];
-                } else {
-                    unset($_ENV[$proxyKey]);
+                foreach ($savedProxyServer as $origKey => $origVal) {
+                    $_SERVER[$origKey] = $origVal;
+                }
+                foreach (array_keys($_ENV) as $arrKey) {
+                    if (in_array(strtolower((string) $arrKey), $proxyCanonical, true)) {
+                        unset($_ENV[$arrKey]);
+                    }
+                }
+                foreach ($savedProxyEnvArr as $origKey => $origVal) {
+                    $_ENV[$origKey] = $origVal;
                 }
             }
         }

@@ -198,13 +198,24 @@ function Test-LiveReproStdoutNoise {
     $effectiveEnd = -1
     $effectiveSlice = ''
 
-    # Validate caller-supplied span first; if invalid (e.g. PHP stack trace `#0 {main}` or leading `{...}` warning
-    # hijacked naive IndexOf('{')/LastIndexOf('}')), scan balanced JSON-string-aware top-level `{...}` spans.
+    $isReportObject = {
+        param([object]$Obj)
+        if ($null -eq $Obj -or $Obj -isnot [PSCustomObject]) {
+            return $false
+        }
+        $hasResultsAndSummary = $Obj.PSObject.Properties['results'] -and $Obj.PSObject.Properties['summary']
+        $hasOkAndError = $Obj.PSObject.Properties['ok'] -and $Obj.PSObject.Properties['error']
+        return [bool]($hasResultsAndSummary -or $hasOkAndError)
+    }
+
+    # Validate caller-supplied span first; if invalid or non-report-shaped (e.g. PHP stack trace `#0 {main}` or
+    # leading `{"debug":1}` warning hijacked naive IndexOf('{')/LastIndexOf('}')), scan all balanced
+    # JSON-string-aware top-level `{...}` spans and prefer the last report-shaped JSON object.
     if ($JsonStart -ge 0 -and $JsonEnd -ge $JsonStart -and $JsonEnd -lt $StdoutText.Length) {
         $cand = $StdoutText.Substring($JsonStart, $JsonEnd - $JsonStart + 1)
         try {
             $parsedCand = $cand | ConvertFrom-Json -ErrorAction Stop
-            if ($null -ne $parsedCand -and $parsedCand -is [PSCustomObject]) {
+            if (& $isReportObject $parsedCand) {
                 $effectiveStart = $JsonStart
                 $effectiveEnd = $JsonEnd
                 $effectiveSlice = $cand
@@ -218,6 +229,12 @@ function Test-LiveReproStdoutNoise {
     if ($effectiveStart -lt 0 -and -not [string]::IsNullOrWhiteSpace($StdoutText)) {
         $len = $StdoutText.Length
         $i = 0
+        $lastReportStart = -1
+        $lastReportEnd = -1
+        $lastReportSlice = ''
+        $lastAnyStart = -1
+        $lastAnyEnd = -1
+        $lastAnySlice = ''
         while ($i -lt $len) {
             if ($StdoutText[$i] -ne '{') {
                 $i++
@@ -257,22 +274,43 @@ function Test-LiveReproStdoutNoise {
             }
             if ($spanEnd -ge $i) {
                 $candSpan = $StdoutText.Substring($i, $spanEnd - $i + 1)
+                $parsedOk = $false
                 try {
                     $parsedSpan = $candSpan | ConvertFrom-Json -ErrorAction Stop
                     if ($null -ne $parsedSpan -and $parsedSpan -is [PSCustomObject]) {
-                        $effectiveStart = $i
-                        $effectiveEnd = $spanEnd
-                        $effectiveSlice = $candSpan
-                        break
+                        $parsedOk = $true
+                        $lastAnyStart = $i
+                        $lastAnyEnd = $spanEnd
+                        $lastAnySlice = $candSpan
+                        if (& $isReportObject $parsedSpan) {
+                            $lastReportStart = $i
+                            $lastReportEnd = $spanEnd
+                            $lastReportSlice = $candSpan
+                        }
                     }
                 }
                 catch {
                 }
-                $i++
+                if ($parsedOk) {
+                    $i = $spanEnd + 1
+                }
+                else {
+                    $i++
+                }
             }
             else {
                 $i++
             }
+        }
+        if ($lastReportStart -ge 0) {
+            $effectiveStart = $lastReportStart
+            $effectiveEnd = $lastReportEnd
+            $effectiveSlice = $lastReportSlice
+        }
+        elseif ($lastAnyStart -ge 0) {
+            $effectiveStart = $lastAnyStart
+            $effectiveEnd = $lastAnyEnd
+            $effectiveSlice = $lastAnySlice
         }
     }
 

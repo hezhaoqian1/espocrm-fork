@@ -684,6 +684,7 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    #[NoTransaction] // @phpstan-ignore attribute.notFound
     public function testCurrencyRateSqlDatabasePopulatorAndCurrencyValueObjectBaselines(): void
     {
         $config = $this->getConfig();

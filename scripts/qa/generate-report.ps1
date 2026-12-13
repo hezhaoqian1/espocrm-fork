@@ -29,6 +29,12 @@ if ([string]::IsNullOrWhiteSpace($OutputPath)) {
     $dateStamp = Get-Date -Format 'yyyy-MM-dd'
     $OutputPath = Join-Path $repoRoot "docs\qa-report-$dateStamp.md"
 }
+else {
+    $OutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
+}
+if (Test-Path -LiteralPath $OutputPath -PathType Container) {
+    throw "Parameter -OutputPath '$OutputPath' refers to an existing directory."
+}
 if ([string]::IsNullOrWhiteSpace($LogDir)) {
     $LogDir = Join-Path $repoRoot 'build\test\data\logs'
 }
@@ -664,6 +670,7 @@ if ($smokeRequested) {
                     ($smokeData.error -isnot [string]) -or (-not [string]::IsNullOrWhiteSpace($smokeData.error))
                 )
                 $smokeAdminValid = $smokeData.PSObject.Properties['adminUserId'] -and ($smokeData.adminUserId -is [string]) -and (-not [string]::IsNullOrWhiteSpace($smokeData.adminUserId))
+                $smokeVersionValid = $smokeData.PSObject.Properties['version'] -and ($smokeData.version -is [string]) -and (-not [string]::IsNullOrWhiteSpace($smokeData.version)) -and ($smokeData.version -notmatch '@@version')
                 $smokeElapsedValid = $smokeData.PSObject.Properties['elapsedMs'] -and (& $isStrictInt $smokeData.elapsedMs) -and ([long]$smokeData.elapsedMs -ge 0L)
 
                 if (-not (& $isStrictTrue $smokeData.installed)) {
@@ -678,6 +685,11 @@ if ($smokeRequested) {
                     if (-not $smokeAdminValid) {
                         $smokeFailed = $true
                         $smokeErrorMsg = "Install smoke JSON '$InstallSmokeJson' is missing a valid non-empty string 'adminUserId'."
+                        $parseErrors.Add($smokeErrorMsg)
+                    }
+                    if (-not $smokeVersionValid) {
+                        $smokeFailed = $true
+                        $smokeErrorMsg = "Install smoke JSON '$InstallSmokeJson' has a missing, blank, non-string, or placeholder 'version'."
                         $parseErrors.Add($smokeErrorMsg)
                     }
                     if (-not $smokeElapsedValid) {
@@ -1234,7 +1246,8 @@ if ($smokeRequested) {
     $null = $sb.AppendLine('')
     if ($null -ne $smokeData) {
         try {
-            $sVersion = if ($smokeData.PSObject.Properties['version'] -and $smokeData.version -is [string] -and -not [string]::IsNullOrWhiteSpace($smokeData.version)) { $smokeData.version } else { 'unknown' }
+            $sVersionValidRender = $smokeData.PSObject.Properties['version'] -and ($smokeData.version -is [string]) -and (-not [string]::IsNullOrWhiteSpace($smokeData.version)) -and ($smokeData.version -notmatch '@@version')
+            $sVersion = if ($sVersionValidRender) { $smokeData.version } else { 'unknown' }
             $sAdminValidRender = $smokeData.PSObject.Properties['adminUserId'] -and ($smokeData.adminUserId -is [string]) -and (-not [string]::IsNullOrWhiteSpace($smokeData.adminUserId))
             $sAdminId = if ($sAdminValidRender) { $smokeData.adminUserId } else { 'unknown' }
             $sElapsedValidRender = $smokeData.PSObject.Properties['elapsedMs'] -and (& $isStrictInt $smokeData.elapsedMs) -and ([long]$smokeData.elapsedMs -ge 0L)
@@ -1242,7 +1255,7 @@ if ($smokeRequested) {
             $sTopErrInvalidRender = $smokeData.PSObject.Properties['error'] -and $null -ne $smokeData.error -and (($smokeData.error -isnot [string]) -or (-not [string]::IsNullOrWhiteSpace($smokeData.error)))
             $null = $sb.AppendLine('| Check | Result |')
             $null = $sb.AppendLine('| --- | --- |')
-            $installedStrictOk = (& $isStrictTrue $smokeData.installed) -and $sAdminValidRender -and $sElapsedValidRender -and (-not $sTopErrInvalidRender)
+            $installedStrictOk = (& $isStrictTrue $smokeData.installed) -and $sAdminValidRender -and $sVersionValidRender -and $sElapsedValidRender -and (-not $sTopErrInvalidRender)
             $null = $sb.AppendLine("| Fresh Install (``install-app.php``) | $(if ($installedStrictOk) { 'PASS' } else { 'FAIL' }) (version=$(Escape-MdCell $sVersion), adminUserId=$(Escape-MdCell $sAdminId), elapsed=$(Escape-MdCell $sElapsed)ms) |")
             if ($smokeData.PSObject.Properties['httpProbes'] -and $null -ne $smokeData.httpProbes -and ($smokeData.httpProbes -is [System.Array]) -and $smokeData.httpProbes.Count -gt 0) {
                 foreach ($p in $smokeData.httpProbes) {

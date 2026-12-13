@@ -1171,7 +1171,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Core/MassAction/(MassActionFactory|Service|Jobs/Process)\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-12-massaction-idle-bypass-and-inactive-user')
         }
-        if ($norm -match 'recordDefs/Team\.json$|RecordHooks/Team/|Hooks/Team/|Repositories/Team\.php$|Record/Team/|Acl/Table/DefaultTable\.php$') {
+        if ($norm -match 'recordDefs/(Team|Role|Portal|PortalRole)\.json$|RecordHooks/(Team|Role|Portal|PortalRole)/|Hooks/(Team|Role|User|Portal|PortalRole)/|Repositories/Team\.php$|Record/(Team|Role|Portal|PortalRole)/|Acl/(Table/DefaultTable|Cache/Clearer)\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-13-team-delete-restore-stale-acl-cache')
         }
         if ($norm -match 'Record/User/DeletedRestorer\.php$|Repositories/User(Data)?\.php$|entityDefs/User\.json$') {
@@ -1189,7 +1189,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Core/Record/Access/LinkCheck\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-18-linkcheck-parenttype-change-bypass')
         }
-        if ($norm -match 'Core/Record/Deleted/DefaultRestorer\.php$|Hooks/PipelineStage/Order\.php$|Record/Hooks/Pipeline/|Record/Pipeline/|recordDefs/Pipeline\.json$|Tools/Pipeline/(CacheClearer|MoveService|PipelineDataProvider)\.php$') {
+        if ($norm -match 'Core/Record/Deleted/DefaultRestorer\.php$|Hooks/PipelineStage/Order\.php$|Record/Hooks/Pipeline(Stage)?/|Record/Pipeline(Stage)?/|recordDefs/Pipeline(Stage)?\.json$|Tools/Pipeline/(CacheClearer|MoveService|PipelineDataProvider)\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-19-pipeline-cascade-restore-order-and-cache')
         }
         if ($norm -match 'Tools/Import/(Import|Jobs/RunIdle)\.php$') {
@@ -1213,10 +1213,10 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Tools/UserSecurity/Password/(Jobs/SendAccessInfo|Service|RecoveryService)\.php$|Formula/Functions/ExtGroup/UserGroup/SendAccessInfoType\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-26-send-access-info-overwrites-inactive-or-api-password')
         }
-        if ($norm -match 'Tools/UserSecurity/(Password/Service|RevokeAuthenticationTokensService)\.php$|Services/User\.php$|Classes/RecordHooks/User/AfterUpdate\.php$|Hooks/User/.*\.php$|Tools/OAuthServer/(Login/OAuthLogin|League/Repositories/RefreshTokenRepository)\.php$') {
+        if ($norm -match 'Tools/UserSecurity/(Password/Service|RevokeAuthenticationTokensService)\.php$|Services/User\.php$|Classes/RecordHooks/User/AfterUpdate\.php$|Hooks/User/.*\.php$|Tools/OAuthServer/(AuthorizationService|Login/OAuthLogin|League/Repositories/RefreshTokenRepository)\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-27-password-change-leaves-oauth-tokens-active')
         }
-        if ($norm -match 'Tools/OAuthServer/(League/Repositories/(RefreshToken|AuthCode|AccessToken)Repository|Scope/UserAvailableScopesFilter|Login/OAuthLogin|Record/RevokeService)\.php$|Tools/UserSecurity/RevokeAuthenticationTokensService\.php$|Classes/RecordHooks/User/AfterUpdate\.php$|Hooks/User/.*\.php$|Repositories/User\.php$|Services/User\.php$') {
+        if ($norm -match 'Tools/OAuthServer/(AuthorizationService|League/Repositories/(RefreshToken|AuthCode|AccessToken)Repository|Scope/UserAvailableScopesFilter|Login/OAuthLogin|Record/RevokeService)\.php$|Tools/UserSecurity/RevokeAuthenticationTokensService\.php$|Classes/RecordHooks/User/AfterUpdate\.php$|Hooks/User/.*\.php$|Repositories/User\.php$|Services/User\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-28-oauth-refresh-and-deactivation-token-retention')
         }
         if ($norm -match 'Tools/UserSecurity/Password/(RecoveryService|Service)\.php$|entityDefs/PasswordChangeRequest\.json$|Entities/PasswordChangeRequest\.php$') {
@@ -1255,7 +1255,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Core/(Portal/)?AclManager\.php$|EntryPoints/Avatar\.php$|Modules/Crm/Tools/Calendar/(Api/GetBusyRanges|Service)\.php$|Core/Console/Commands/AclCheck\.php$|Hooks/Note/WebSocketSubmit\.php$|Tools/Email/(Api/PostSendTest|SendService)\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-40-batch-spa-portal-acl-avatar-busyranges-ws-sendtest')
         }
-        if ($norm -match 'Tools/Notification/(RecordService|GroupAllService)\.php$|Classes/AclPortal/Attachment/AccessChecker\.php$|EntryPoints/Download\.php$') {
+        if ($norm -match 'Tools/Notification/(RecordService|GroupAllService|GroupService|AccessChecker)\.php$|Classes/Acl(Portal)?/Notification/AccessChecker\.php$|Classes/AclPortal/Attachment/AccessChecker\.php$|EntryPoints/Download\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-41-portal-notification-live-note-and-attachment-acl-bypass')
         }
         if ($norm -match 'Classes/Jobs/SendScheduledEmails\.php$|Classes/RecordHooks/Email/CheckFromAddress\.php$|Tools/Email/SendService\.php$') {
@@ -1309,7 +1309,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match '(Repositories|Entities)/ArrayValue\.php$|Resources/metadata/entityDefs/ArrayValue\.json$|Core/FieldProcessing/MultiEnum/Saver\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-58-arrayvalue-numeric-string-coercion-and-truncation-loss')
         }
-        if ($norm -match 'Tools/Notification/RecordService\.php$|Tools/Stream/(RecordService|NoteAccessControl)\.php$') {
+        if ($norm -match 'Tools/Notification/(RecordService|GroupService|AccessChecker)\.php$|Classes/Acl(Portal)?/Notification/AccessChecker\.php$|Tools/Stream/(RecordService|NoteAccessControl)\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-59-notification-nonnote-stream-oracles-and-preparenote-related-leak')
         }
         if ($norm -match 'Tools/Pipeline/MoveService\.php$|Tools/OAuth/(TokensProvider|TokenSetter)\.php$|Entities/Email\.php$') {
