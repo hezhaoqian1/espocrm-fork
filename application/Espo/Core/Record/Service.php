@@ -40,6 +40,7 @@ use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Exceptions\NotFoundSilent;
 use Espo\Core\FieldSanitize\SanitizeManager;
+use Espo\Core\Name\Field;
 use Espo\Core\ORM\Defs\AttributeParam;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\Repository\Option\RemoveOption;
@@ -84,6 +85,7 @@ use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Collection;
 use Espo\ORM\Query\Part\WhereClause;
 use Espo\ORM\Type\AttributeType;
+use Espo\Tools\Lock\LockValidationHelper;
 use Espo\Tools\Stream\Service as StreamService;
 use Espo\Entities\User;
 
@@ -142,6 +144,7 @@ class Service implements Crud,
     /** @var ?DefaultsPopulator<Entity> */
     private ?DefaultsPopulator $defaultsPopulator = null;
     private ?HookManager $recordHookManager = null;
+    private ?LockValidationHelper $lockValidationHelper = null;
     /** @var ?Filter[] */
     private ?array $createFilterList = null;
     /** @var ?Filter[] */
@@ -1235,6 +1238,7 @@ class Service implements Crud,
 
     /**
      * @throws BadRequest
+     * @throws Conflict
      * @throws Forbidden
      * @throws NotFound
      */
@@ -1281,6 +1285,9 @@ class Service implements Crud,
             throw new Forbidden();
         }
 
+        $lockValidationHelper = $this->getLockValidationHelper();
+        $lockValidationHelper->validateBeforeMassLink($entity, $link);
+
         $query = $this->createUserSelectBuilder()
             ->from($foreignEntityType)
             ->withStrictAccessControl()
@@ -1288,6 +1295,23 @@ class Service implements Crud,
             ->build();
 
         if ($this->acl->getLevel($foreignEntityType, $accessActionRequired) === AclTable::LEVEL_ALL) {
+            if (
+                $lockValidationHelper->isForeignLinkLockable($this->entityType, $link, $foreignEntityType) &&
+                $this->entityManager->getDefs()->tryGetEntity($foreignEntityType)?->hasAttribute(Field::IS_LOCKED)
+            ) {
+                $query = $this->entityManager
+                    ->getQueryBuilder()
+                    ->select()
+                    ->clone($query)
+                    ->where([
+                        'OR' => [
+                            [Field::IS_LOCKED => false],
+                            [Field::IS_LOCKED => null],
+                        ],
+                    ])
+                    ->build();
+            }
+
             $this->getRepository()
                 ->getRelation($entity, $link)
                 ->massRelate($query, [SaveOption::API => true]);
@@ -1309,6 +1333,12 @@ class Service implements Crud,
 
         foreach ($foreignCollection as $foreignEntity) {
             if (!$this->acl->check($foreignEntity, $accessActionRequired)) {
+                continue;
+            }
+
+            try {
+                $this->getRecordHookManager()->processBeforeLink($entity, $link, $foreignEntity);
+            } catch (Conflict) {
                 continue;
             }
 
@@ -1829,6 +1859,15 @@ class Service implements Crud,
         }
 
         return $this->recordHookManager;
+    }
+
+    private function getLockValidationHelper(): LockValidationHelper
+    {
+        if (!$this->lockValidationHelper) {
+            $this->lockValidationHelper = $this->injectableFactory->create(LockValidationHelper::class);
+        }
+
+        return $this->lockValidationHelper;
     }
 
     /**

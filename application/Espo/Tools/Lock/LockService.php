@@ -31,15 +31,24 @@ namespace Espo\Tools\Lock;
 
 use Espo\Core\Acl;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\ErrorSilent;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\MassAction\Result;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Entities\User;
+use Espo\ORM\BaseEntity;
 use Espo\ORM\Collection;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Exceptions\ValidationException;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Type\AttributeType;
+use WeakReference;
 
 class LockService
 {
@@ -47,6 +56,7 @@ class LockService
         private Acl $acl,
         private EntityManager $entityManager,
         private LockMetadataProvider $lockMetadataProvider,
+        private ?User $user = null,
     ) {}
 
     /**
@@ -59,11 +69,11 @@ class LockService
         foreach ($collection as $entity) {
             try {
                 $this->lock($entity);
-            } catch (Error|Forbidden|BadRequest) {
+            } catch (Error|Forbidden|BadRequest|Conflict|NotFound|ValidationException) {
                 continue;
             }
 
-            $count ++;
+            $count++;
         }
 
         return new Result(count: $count);
@@ -79,11 +89,11 @@ class LockService
         foreach ($collection as $entity) {
             try {
                 $this->unlock($entity);
-            } catch (Error|Forbidden|BadRequest) {
+            } catch (Error|Forbidden|BadRequest|Conflict|NotFound|ValidationException) {
                 continue;
             }
 
-            $count ++;
+            $count++;
         }
 
         return new Result(count: $count);
@@ -111,55 +121,176 @@ class LockService
      * @throws Error
      * @throws Forbidden
      * @throws BadRequest
+     * @throws Conflict
+     * @throws NotFound
+     * @throws ValidationException
      */
     public function lock(Entity $entity): void
     {
         $this->check($entity);
 
-        if ($entity->get(Field::IS_LOCKED)) {
-            throw new BadRequest("Already locked.");
-        }
-
-        $this->lockEntity($entity);
+        $this->setLockState($entity, true);
     }
 
     /**
      * @throws Error
      * @throws Forbidden
      * @throws BadRequest
+     * @throws Conflict
+     * @throws NotFound
+     * @throws ValidationException
      */
     public function unlock(Entity $entity): void
     {
         $this->check($entity);
 
-        if (!$entity->get(Field::IS_LOCKED)) {
-            throw new BadRequest("Already unlocked.");
-        }
-
-        $this->unlockEntity($entity);
+        $this->setLockState($entity, false);
     }
 
-    private function lockEntity(Entity $entity): void
+    /**
+     * @throws BadRequest
+     * @throws Conflict
+     * @throws Forbidden
+     * @throws NotFound
+     * @throws ValidationException
+     */
+    private function setLockState(Entity $entity, bool $locked): void
     {
-        if ($entity->get(Field::IS_LOCKED)) {
-            return;
-        }
+        $entityType = $entity->getEntityType();
+        $id = $entity->getId();
 
-        $entity->set(Field::IS_LOCKED, true);
+        $transactionManager = $this->entityManager->getTransactionManager();
 
-        $this->entityManager->saveEntity($entity);
+        $transactionManager->run(function () use ($entity, $entityType, $id, $locked, $transactionManager): void {
+            $liveEntity = $this->fetchLockedEntityForUpdate($entityType, $id);
 
+            if (!$liveEntity) {
+                throw new NotFound("Record not found.");
+            }
+
+            if (!$this->acl->checkEntityEdit($liveEntity)) {
+                throw new ForbiddenSilent("No edit access.");
+            }
+
+            $isCurrentlyLocked = (bool) $liveEntity->get(Field::IS_LOCKED);
+
+            if ($locked && $isCurrentlyLocked) {
+                throw new BadRequest("Already locked.");
+            }
+
+            if (!$locked && !$isCurrentlyLocked) {
+                throw new BadRequest("Already unlocked.");
+            }
+
+            $liveEntity->set(Field::IS_LOCKED, $locked);
+
+            $saveOptions = [
+                'skipFormula' => true,
+            ];
+
+            if ($this->user !== null && $this->user->hasId()) {
+                $saveOptions[SaveOption::MODIFIED_BY_ID] = $this->user->getId();
+            }
+
+            $entityRef = WeakReference::create($entity);
+
+            if ($entity instanceof BaseEntity) {
+                $saveState = $entity->captureSaveState();
+
+                $transactionManager->addAfterRollbackCallback(
+                    static function () use ($entityRef, $saveState): void {
+                        $target = $entityRef->get();
+
+                        if ($target instanceof BaseEntity) {
+                            $target->restoreSaveState($saveState);
+                        }
+                    }
+                );
+            } else {
+                $hadValue = $entity->has(Field::IS_LOCKED);
+                $prevValue = $hadValue ? $entity->get(Field::IS_LOCKED) : null;
+                $hadFetched = $entity->hasFetched(Field::IS_LOCKED);
+                $prevFetched = $hadFetched ? $entity->getFetched(Field::IS_LOCKED) : null;
+
+                $transactionManager->addAfterRollbackCallback(
+                    static function () use ($entityRef, $hadValue, $prevValue, $hadFetched, $prevFetched): void {
+                        $target = $entityRef->get();
+
+                        if ($target === null) {
+                            return;
+                        }
+
+                        if ($hadValue) {
+                            $target->set(Field::IS_LOCKED, $prevValue);
+                        } else {
+                            $target->clear(Field::IS_LOCKED);
+                        }
+
+                        if ($hadFetched) {
+                            $target->setFetched(Field::IS_LOCKED, $prevFetched);
+                        }
+                    }
+                );
+            }
+
+            $this->entityManager->saveEntity($liveEntity, $saveOptions);
+
+            $entity->set(Field::IS_LOCKED, $locked);
+            $entity->setFetched(Field::IS_LOCKED, $locked);
+        });
     }
 
-    private function unlockEntity(Entity $entity): void
+    private function fetchLockedEntityForUpdate(string $entityType, string $id): ?Entity
     {
-        if (!$entity->get(Field::IS_LOCKED)) {
-            return;
+        $builder = $this->entityManager
+            ->getRDBRepository($entityType)
+            ->where([Attribute::ID => $id])
+            ->forUpdate();
+
+        $ownAttrs = $this->getOwnStorableAttributeList($entityType);
+
+        if ($ownAttrs !== []) {
+            $builder->select($ownAttrs);
         }
 
-        $entity->set(Field::IS_LOCKED, false);
+        return $builder->findOne();
+    }
 
-        $this->entityManager->saveEntity($entity);
+    /**
+     * Select only own-table storable columns to prevent LEFT JOIN lock amplification
+     * on MariaDB and PostgreSQL SQLSTATE 0A000 on FOR UPDATE with outer joins.
+     *
+     * @return list<string>
+     */
+    private function getOwnStorableAttributeList(string $entityType): array
+    {
+        $entityDefs = $this->entityManager->getDefs()->tryGetEntity($entityType);
+
+        if ($entityDefs === null) {
+            return [];
+        }
+
+        $attrs = [];
+
+        foreach ($entityDefs->getAttributeList() as $attrDefs) {
+            if (
+                $attrDefs->isNotStorable() ||
+                $attrDefs->getType() === AttributeType::FOREIGN ||
+                $attrDefs->getParam('select') !== null
+            ) {
+                continue;
+            }
+
+            $source = $attrDefs->getParam('source');
+
+            if (is_string($source) && $source !== '' && $source !== 'db') {
+                continue;
+            }
+
+            $attrs[] = $attrDefs->getName();
+        }
+
+        return $attrs;
     }
 
     /**

@@ -10,5 +10,11 @@
     ],
     "beforeDeleteHookClassNameList": [
         "Espo\\Classes\\Record\\Common\\Lock\\BeforeDeleteValidation"
+    ],
+    "beforeLinkHookClassNameList": [
+        "Espo\\Classes\\Record\\Common\\Lock\\BeforeLinkValidation"
+    ],
+    "beforeUnlinkHookClassNameList": [
+        "Espo\\Classes\\Record\\Common\\Lock\\BeforeUnlinkValidation"
     ]
 }

@@ -30,6 +30,7 @@
 namespace Espo\Core\MassAction\Actions;
 
 use Espo\Core\Acl;
+use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\MassAction\Data;
 use Espo\Core\MassAction\MassAction;
@@ -38,6 +39,7 @@ use Espo\Core\MassAction\QueryBuilder;
 use Espo\Core\MassAction\Result;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\SystemUser;
+use Espo\ORM\Exceptions\ValidationException;
 
 class MassRecalculateFormula implements MassAction
 {
@@ -69,9 +71,13 @@ class MassRecalculateFormula implements MassAction
         $count = 0;
 
         foreach ($collection as $entity) {
-            $this->entityManager->saveEntity($entity, [
-                'modifiedById' => $this->systemUser->getId(),
-            ]);
+            try {
+                $this->entityManager->saveEntity($entity, [
+                    'modifiedById' => $this->systemUser->getId(),
+                ]);
+            } catch (ValidationException|Conflict) {
+                continue;
+            }
 
             /** @var string $id */
             $id = $entity->getId();

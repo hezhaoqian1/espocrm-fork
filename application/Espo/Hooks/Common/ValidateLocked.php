@@ -32,7 +32,6 @@ namespace Espo\Hooks\Common;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Hook\Hook\BeforeRemove;
 use Espo\Core\Hook\Hook\BeforeSave;
-use Espo\Core\Name\Field;
 use Espo\ORM\Entity;
 use Espo\ORM\Exceptions\ValidationException;
 use Espo\ORM\Repository\Option\RemoveOptions;
@@ -75,10 +74,6 @@ class ValidateLocked implements BeforeSave, BeforeRemove
             $this->lockValidationHelper->validateBeforeRemove($entity);
         } catch (Conflict $e) {
             throw new ValidationException(previous: $e);
-        }
-
-        if ($entity->get(Field::IS_LOCKED)) {
-            throw new ValidationException("Cannot remove a locked record.");
         }
     }
 }

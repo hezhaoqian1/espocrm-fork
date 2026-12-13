@@ -47,6 +47,7 @@ use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
+use Espo\ORM\Exceptions\ValidationException;
 use Espo\Tools\Currency\Conversion\EntityConverterFactory;
 use RuntimeException;
 
@@ -142,7 +143,16 @@ class MassConvertCurrency implements MassAction
                 continue;
             }
 
-            $this->entityManager->saveEntity($entity, [SaveOption::MODIFIED_BY_ID => $this->user->getId()]);
+            try {
+                $this->entityManager->saveEntity($entity, [SaveOption::MODIFIED_BY_ID => $this->user->getId()]);
+            } catch (ValidationException|Conflict $e) {
+                $this->log->info("Could not save converted currency for {id}.", [
+                    'id' => $entity->getId(),
+                    'exception' => $e,
+                ]);
+
+                continue;
+            }
 
             $ids[] = $entity->getId();
             $count++;

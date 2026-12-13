@@ -37,9 +37,13 @@ use Espo\Core\Name\Field;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Language;
 use Espo\Core\Utils\Log;
+use Espo\ORM\BaseEntity;
 use Espo\ORM\Defs;
 use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Repository\RDBRepository;
 
 class LockValidationHelper
 {
@@ -60,6 +64,7 @@ class LockValidationHelper
         private Log $log,
         private Language $language,
         private Helper $assignmentHelper,
+        private ?EntityManager $entityManager = null,
     ) {}
 
     /**
@@ -75,7 +80,7 @@ class LockValidationHelper
             return;
         }
 
-        if (!$entity->getFetched(Field::IS_LOCKED)) {
+        if (!$this->isEntityLocked($entity)) {
             return;
         }
 
@@ -85,14 +90,7 @@ class LockValidationHelper
             return;
         }
 
-        $this->log->info("Cannot modify a locked record, '{field}' cannot be changed.", ['field' => $changedField]);
-
-        $fieldLabel = $this->language->translateLabel($changedField, 'fields', $entity->getEntityType());
-
-        throw ConflictSilent::createWithBody(
-            'cannotModifyLockedRecord',
-            Body::create()->withMessageTranslation('cannotModifyLockedRecord', data: ['field' => $fieldLabel])
-        );
+        $this->throwCannotModifyLockedField($entity->getEntityType(), $changedField);
     }
 
     /**
@@ -104,13 +102,172 @@ class LockValidationHelper
             return;
         }
 
-        if (!$entity->get(Field::IS_LOCKED)) {
+        if (!$this->isEntityLocked($entity)) {
             return;
         }
 
         throw ConflictSilent::createWithBody(
             'cannotRemoveLockedRecord',
             Body::create()->withMessageTranslation('cannotRemoveLockedRecord')
+        );
+    }
+
+    /**
+     * Validate link/unlink operations on both sides of a relationship when either side is locked
+     * and the affected relation corresponds to a lockable field on the locked record.
+     *
+     * @throws Conflict
+     */
+    public function validateBeforeLink(Entity $entity, string $link, Entity $foreignEntity): void
+    {
+        $entityType = $entity->getEntityType();
+
+        if (
+            $this->lockMetadataProvider->isEnabled($entityType) &&
+            $this->isEntityLocked($entity) &&
+            $this->isFieldLockable($entityType, $link)
+        ) {
+            $this->throwCannotModifyLockedField($entityType, $link);
+        }
+
+        $foreignEntityType = $foreignEntity->getEntityType();
+
+        if (
+            !$this->lockMetadataProvider->isEnabled($foreignEntityType) ||
+            !$this->isEntityLocked($foreignEntity)
+        ) {
+            return;
+        }
+
+        $entityDefs = $this->defs->tryGetEntity($entityType);
+        $relationDefs = $entityDefs?->tryGetRelation($link);
+        $foreignLink = $relationDefs?->tryGetForeignRelationName();
+
+        if (
+            is_string($foreignLink) &&
+            $foreignLink !== '' &&
+            $this->isFieldLockable($foreignEntityType, $foreignLink)
+        ) {
+            $this->throwCannotModifyLockedField($foreignEntityType, $foreignLink);
+        }
+    }
+
+    /**
+     * Validate direct side of a mass-link operation when the source record is locked
+     * and the link corresponds to a lockable field.
+     *
+     * @throws Conflict
+     */
+    public function validateBeforeMassLink(Entity $entity, string $link): void
+    {
+        $entityType = $entity->getEntityType();
+
+        if (
+            $this->lockMetadataProvider->isEnabled($entityType) &&
+            $this->isEntityLocked($entity) &&
+            $this->isFieldLockable($entityType, $link)
+        ) {
+            $this->throwCannotModifyLockedField($entityType, $link);
+        }
+    }
+
+    /**
+     * Whether linking via `$entityType.$link` mutates a lockable field on `$foreignEntityType`.
+     */
+    public function isForeignLinkLockable(string $entityType, string $link, string $foreignEntityType): bool
+    {
+        if (!$this->lockMetadataProvider->isEnabled($foreignEntityType)) {
+            return false;
+        }
+
+        $foreignLink = $this->defs
+            ->tryGetEntity($entityType)
+            ?->tryGetRelation($link)
+            ?->tryGetForeignRelationName();
+
+        return
+            is_string($foreignLink) &&
+            $foreignLink !== '' &&
+            $this->isFieldLockable($foreignEntityType, $foreignLink);
+    }
+
+    private function isEntityLocked(Entity $entity): bool
+    {
+        if ($entity instanceof BaseEntity) {
+            if ($entity->hasLoadedFetchedAttribute(Field::IS_LOCKED)) {
+                return (bool) $entity->getFetched(Field::IS_LOCKED);
+            }
+
+            if ($entity->hasLoadedAttribute(Field::IS_LOCKED) && (bool) $entity->get(Field::IS_LOCKED)) {
+                return true;
+            }
+        } else {
+            if ($entity->hasFetched(Field::IS_LOCKED)) {
+                return (bool) $entity->getFetched(Field::IS_LOCKED);
+            }
+
+            if ($entity->has(Field::IS_LOCKED) && (bool) $entity->get(Field::IS_LOCKED)) {
+                return true;
+            }
+        }
+
+        if (
+            !$entity->isNew() &&
+            $entity->hasId() &&
+            $this->entityManager !== null &&
+            $this->entityManager->hasRepository($entity->getEntityType()) &&
+            $this->entityManager->getRepository($entity->getEntityType()) instanceof RDBRepository
+        ) {
+            $live = $this->entityManager
+                ->getRDBRepository($entity->getEntityType())
+                ->select([Field::IS_LOCKED])
+                ->where([Attribute::ID => $entity->getId()])
+                ->findOne();
+
+            return $live !== null && (bool) $live->get(Field::IS_LOCKED);
+        }
+
+        return false;
+    }
+
+    private function isFieldLockable(string $entityType, string $field): bool
+    {
+        $fieldDefs = $this->defs->tryGetEntity($entityType)?->tryGetField($field);
+
+        if ($fieldDefs === null) {
+            return false;
+        }
+
+        if (
+            $fieldDefs->getParam(FieldParam::READ_ONLY) ||
+            $fieldDefs->getParam(FieldParam::READ_ONLY_AFTER_CREATE)
+        ) {
+            return false;
+        }
+
+        if (in_array($field, $this->getIgnoreFieldList($entityType), true)) {
+            return false;
+        }
+
+        if ($fieldDefs->getParam(self::PARAM_NOT_LOCKABLE)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @throws Conflict
+     */
+    private function throwCannotModifyLockedField(string $entityType, string $field): never
+    {
+        $this->log->info("Cannot modify a locked record, '{field}' cannot be changed.", ['field' => $field]);
+
+        $fieldLabel = $this->language->translateLabel($field, 'fields', $entityType);
+
+        throw ConflictSilent::createWithBody(
+            'cannotModifyLockedRecord',
+            Body::create()->withMessageTranslation('cannotModifyLockedRecord', data: ['field' => $fieldLabel])
         );
     }
 
