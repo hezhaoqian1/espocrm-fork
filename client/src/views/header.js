@@ -183,7 +183,7 @@ class HeaderView extends View {
                         isInitialized = true;
 
                         Espo.Ui.popover($el, {
-                            content: text,
+                            text: text,
                             noToggleInit: true,
                         }, this);
                     }

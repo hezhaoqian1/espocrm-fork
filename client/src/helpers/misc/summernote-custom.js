@@ -346,7 +346,8 @@ function init(langSets) {
                     let value;
 
                     if (isActivated) {
-                        value = prepareValue(aceEditor.getValue()) || EMPTY
+                        value = prepareValue(aceEditor.getValue()) || EMPTY;
+                        value = context.invoke('codeview.purify', value);
 
                         $editable.html(value);
                     }
