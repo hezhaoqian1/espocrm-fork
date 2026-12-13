@@ -31,24 +31,57 @@ namespace Espo\Hooks\Team;
 
 use Espo\Core\Acl\Cache\Clearer;
 use Espo\Core\DataManager;
+use Espo\Core\Di\EntityManagerAware;
 use Espo\Core\Hook\Hook\AfterRemove;
 use Espo\Entities\Team;
+use Espo\Entities\User;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
 use Espo\ORM\Repository\Option\RemoveOptions;
 
 /**
  * @implements AfterRemove<Team>
  * @noinspection PhpUnused
  */
-class ClearAclCache implements AfterRemove
+class ClearAclCache implements AfterRemove, EntityManagerAware
 {
+    private ?EntityManager $entityManager = null;
+
     public function __construct(
         private Clearer $clearer,
         private DataManager $dataManager,
     ) {}
 
+    public function setEntityManager(EntityManager $entityManager): void
+    {
+        $this->entityManager = $entityManager;
+    }
+
     public function afterRemove(Entity $entity, RemoveOptions $options): void
     {
+        if ($this->entityManager !== null) {
+            $update = $this->entityManager
+                ->getQueryBuilder()
+                ->update()
+                ->in(User::ENTITY_TYPE)
+                ->set(['defaultTeamId' => null])
+                ->where(['defaultTeamId' => $entity->getId()])
+                ->build();
+
+            $this->entityManager->getQueryExecutor()->execute($update);
+
+            $txManager = $this->entityManager->getTransactionManager();
+
+            if ($txManager->getLevel() > 0) {
+                $txManager->addAfterCommitCallback(function (): void {
+                    $this->clearer->clearForAllInternalUsers();
+                    $this->dataManager->updateCacheTimestamp();
+                });
+
+                return;
+            }
+        }
+
         $this->clearer->clearForAllInternalUsers();
         $this->dataManager->updateCacheTimestamp();
     }

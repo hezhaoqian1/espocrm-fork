@@ -155,6 +155,12 @@ class Wave199AuditFixesTest extends TestCase
 
             $rel = $this->createMock(RDBRelation::class);
             $rel->method('select')->willReturn($relSb);
+            $rel->method('order')->willReturn($relSb);
+            $rel->method('find')->willReturnCallback(static function () use (&$fetchedLinks, $link, $items): EntityCollection {
+                $fetchedLinks[] = $link;
+
+                return new EntityCollection($items);
+            });
 
             return $rel;
         };
@@ -185,6 +191,7 @@ class Wave199AuditFixesTest extends TestCase
         // returns true because 'contacts' is not a scope with forbidden field 'Meeting'!
         $acl = $this->createMock(Acl::class);
         $acl->method('checkEntityRead')->willReturn(true);
+        $acl->method('checkScope')->willReturn(true);
         $acl->method('checkField')->willReturnCallback(
             static fn (string $scope, string $field): bool => !($scope === Meeting::ENTITY_TYPE && $field === Meeting::LINK_CONTACTS)
         );

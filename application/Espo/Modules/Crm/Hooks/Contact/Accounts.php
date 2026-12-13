@@ -119,7 +119,18 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate
             return;
         }
 
-        if (!$entity->getAccount() && $entity->getAccountsLinkMultiple()->getList()) {
+        $currentAccount = $entity->getAccount();
+
+        if ($currentAccount !== null && $entity->isAttributeChanged(Contact::ATTR_ACCOUNT_ID)) {
+            $activeCurrent = $this->entityManager->getEntityById(Account::ENTITY_TYPE, $currentAccount->getId());
+
+            if ($activeCurrent === null) {
+                $entity->setAccount(null);
+                $currentAccount = null;
+            }
+        }
+
+        if (!$currentAccount && $entity->getAccountsLinkMultiple()->getList()) {
             foreach ($entity->getAccountsLinkMultiple()->getList() as $item) {
                 $activeAccount = $this->entityManager->getEntityById(Account::ENTITY_TYPE, $item->getId());
 

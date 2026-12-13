@@ -369,7 +369,7 @@ class AclManager extends InternalAclManager
     protected function initEventHandling(): void
     {
         $this->eventDispatcher->subscribe(PortalUserRoleUpdate::class, function (PortalUserRoleUpdate $event) {
-            if ($this->portal?->getId() !== $event->portalId) {
+            if ($event->portalId !== '*' && $this->portal?->getId() !== $event->portalId) {
                 return;
             }
 

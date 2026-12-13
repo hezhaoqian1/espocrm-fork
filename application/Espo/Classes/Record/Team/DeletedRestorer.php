@@ -31,22 +31,31 @@ namespace Espo\Classes\Record\Team;
 
 use Espo\Core\Acl\Cache\Clearer;
 use Espo\Core\DataManager;
+use Espo\Core\Di\EntityManagerAware;
 use Espo\Core\Record\Deleted\DefaultRestorer;
 use Espo\Core\Record\Deleted\Restorer;
 use Espo\Entities\Team;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
 
 /**
  * @implements Restorer<Team>
  * @noinspection PhpUnused
  */
-class DeletedRestorer implements Restorer
+class DeletedRestorer implements Restorer, EntityManagerAware
 {
+    private ?EntityManager $entityManager = null;
+
     public function __construct(
         private DefaultRestorer $defaultRestorer,
         private Clearer $clearer,
         private DataManager $dataManager,
     ) {}
+
+    public function setEntityManager(EntityManager $entityManager): void
+    {
+        $this->entityManager = $entityManager;
+    }
 
     /**
      * @inheritDoc
@@ -54,6 +63,19 @@ class DeletedRestorer implements Restorer
     public function restore(Entity $entity): void
     {
         $this->defaultRestorer->restore($entity);
+
+        if ($this->entityManager !== null) {
+            $txManager = $this->entityManager->getTransactionManager();
+
+            if ($txManager->getLevel() > 0) {
+                $txManager->addAfterCommitCallback(function (): void {
+                    $this->clearer->clearForAllInternalUsers();
+                    $this->dataManager->updateCacheTimestamp();
+                });
+
+                return;
+            }
+        }
 
         $this->clearer->clearForAllInternalUsers();
         $this->dataManager->updateCacheTimestamp();

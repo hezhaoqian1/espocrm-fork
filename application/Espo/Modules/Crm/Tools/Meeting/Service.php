@@ -42,6 +42,8 @@ use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Call;
+use Espo\Modules\Crm\Entities\Contact;
+use Espo\Modules\Crm\Entities\Lead;
 use Espo\Modules\Crm\Entities\Meeting;
 use Espo\ORM\Collection;
 use Espo\ORM\Entity;
@@ -224,31 +226,31 @@ class Service
             throw new Forbidden();
         }
 
-        $linkList = [
-            Meeting::LINK_USERS,
-            Meeting::LINK_CONTACTS,
-            Meeting::LINK_LEADS,
+        $linkEntityMap = [
+            Meeting::LINK_USERS => User::ENTITY_TYPE,
+            Meeting::LINK_CONTACTS => Contact::ENTITY_TYPE,
+            Meeting::LINK_LEADS => Lead::ENTITY_TYPE,
         ];
 
-        $linkList = array_filter($linkList, function (string $item) use ($entityType): bool {
-            return $this->acl->checkField($entityType, $item, Table::ACTION_READ) &&
-                $this->acl->checkLink($entityType, $item, Table::ACTION_READ);
-        });
+        $linkList = array_filter(
+            array_keys($linkEntityMap),
+            function (string $item) use ($entityType, $linkEntityMap): bool {
+                return $this->acl->checkField($entityType, $item, Table::ACTION_READ) &&
+                    $this->acl->checkLink($entityType, $item, Table::ACTION_READ) &&
+                    $this->acl->checkScope($linkEntityMap[$item], Table::ACTION_READ);
+            }
+        );
 
         $linkList = array_values($linkList);
 
         $list = [];
 
         foreach ($linkList as $link) {
+            // Hydrate full entity attributes (plus relation acceptanceStatus) so checkEntityRead()
+            // receives type, isActive, assignedUserId, createdById, accountId, and custom ACL fields.
             $itemCollection = $this->entityManager
                 ->getRDBRepository($entityType)
                 ->getRelation($entity, $link)
-                ->select([
-                    Attribute::ID,
-                    Field::NAME,
-                    'acceptanceStatus',
-                    Field::EMAIL_ADDRESS,
-                ])
                 ->order(Field::NAME)
                 ->find();
 
@@ -258,19 +260,36 @@ class Service
         /** @var Collection<Entity> $collection */
         $collection = $this->entityManager->getCollectionFactory()->create(null, $list);
 
+        $allowedAttributes = [
+            Attribute::ID,
+            Field::NAME,
+            'acceptanceStatus',
+            Field::EMAIL_ADDRESS,
+        ];
+
         foreach ($collection as $e) {
-            if (
-                $this->acl->checkEntityRead($e) &&
-                $this->acl->checkField($e->getEntityType(), Field::EMAIL_ADDRESS)
-            ) {
-                continue;
+            $canReadEntity = $this->acl->checkEntityRead($e);
+            $attendeeType = $e->getEntityType();
+            $canReadName = $canReadEntity && $this->acl->checkField($attendeeType, Field::NAME, Table::ACTION_READ);
+            $canReadEmail = $canReadEntity && $this->acl->checkField($attendeeType, Field::EMAIL_ADDRESS, Table::ACTION_READ);
+
+            $name = $canReadName ? $e->get(Field::NAME) : null;
+            $acceptanceStatus = $e->get('acceptanceStatus');
+            $emailAddress = $e->get(Field::EMAIL_ADDRESS);
+
+            if ($emailAddress && !$canReadEmail) {
+                $emailAddress = 'dummy@dummy.dummy';
             }
 
-            if (!$e->get(Field::EMAIL_ADDRESS)) {
-                continue;
+            foreach ($e->getAttributeList() as $attr) {
+                if (!in_array($attr, $allowedAttributes, true)) {
+                    $e->clear($attr);
+                }
             }
 
-            $e->set(Field::EMAIL_ADDRESS, 'dummy@dummy.dummy');
+            $e->set(Field::NAME, $name);
+            $e->set('acceptanceStatus', $acceptanceStatus);
+            $e->set(Field::EMAIL_ADDRESS, $emailAddress);
         }
 
         return RecordCollection::create($collection);

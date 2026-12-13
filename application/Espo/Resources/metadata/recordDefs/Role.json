@@ -20,5 +20,11 @@
     ],
     "beforeDeleteHookClassNameList": [
         "Espo\\Classes\\RecordHooks\\Role\\BeforeDelete"
+    ],
+    "afterLinkHookClassNameList": [
+        "Espo\\Classes\\RecordHooks\\Role\\ClearCacheAfterLink"
+    ],
+    "afterUnlinkHookClassNameList": [
+        "Espo\\Classes\\RecordHooks\\Role\\ClearCacheAfterUnlink"
     ]
 }

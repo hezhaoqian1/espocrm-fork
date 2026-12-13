@@ -31,24 +31,46 @@ namespace Espo\Classes\RecordHooks\Team;
 
 use Espo\Core\Acl\Cache\Clearer;
 use Espo\Core\DataManager;
+use Espo\Core\Di\EntityManagerAware;
 use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\Hook\DeleteHook;
 use Espo\Entities\Team;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
 
 /**
  * @implements DeleteHook<Team>
  * @noinspection PhpUnused
  */
-class AfterDelete implements DeleteHook
+class AfterDelete implements DeleteHook, EntityManagerAware
 {
+    private ?EntityManager $entityManager = null;
+
     public function __construct(
         private Clearer $clearer,
         private DataManager $dataManager,
     ) {}
 
+    public function setEntityManager(EntityManager $entityManager): void
+    {
+        $this->entityManager = $entityManager;
+    }
+
     public function process(Entity $entity, DeleteParams $params): void
     {
+        if ($this->entityManager !== null) {
+            $txManager = $this->entityManager->getTransactionManager();
+
+            if ($txManager->getLevel() > 0) {
+                $txManager->addAfterCommitCallback(function (): void {
+                    $this->clearer->clearForAllInternalUsers();
+                    $this->dataManager->updateCacheTimestamp();
+                });
+
+                return;
+            }
+        }
+
         $this->clearer->clearForAllInternalUsers();
         $this->dataManager->updateCacheTimestamp();
     }

@@ -541,6 +541,8 @@ class Import
 
             $updateByAttributeList = $plan['attributeList'];
 
+            $hasEmptyTypedLookup = false;
+
             foreach ($plan['attributeByIndex'] as $i => $attr) {
                 if (!array_key_exists($i, $row)) {
                     $this->createError(
@@ -555,7 +557,13 @@ class Import
                 }
 
                 try {
-                    $whereClause[$attr] = $this->parseUpdateByLookupValue($attr, $row[$i]);
+                    $parsedLookupValue = $this->parseUpdateByLookupValue($attr, $row[$i]);
+
+                    if ($parsedLookupValue === null) {
+                        $hasEmptyTypedLookup = true;
+                    }
+
+                    $whereClause[$attr] = $parsedLookupValue;
                 } catch (ValidationError $e) {
                     $this->createError(
                         type: ImportError::TYPE_VALIDATION,
@@ -572,24 +580,32 @@ class Import
 
             $compiledBaseQuery = $plan['baseQuery'];
 
-            try {
-                $entity = $this->entityManager
-                    ->getRDBRepository($this->entityType)
-                    ->clone($compiledBaseQuery)
-                    ->where($whereClause)
-                    ->findOne();
-            } catch (Exception $e) {
-                $this->log->warning('Import updateBy lookup error: ' . $e->getMessage());
+            if ($hasEmptyTypedLookup) {
+                $entity = null;
+            } else {
+                try {
+                    $entity = $this->entityManager
+                        ->getRDBRepository($this->entityType)
+                        ->clone($compiledBaseQuery)
+                        ->where($whereClause)
+                        ->findOne();
+                } catch (PDOException $e) {
+                    if (!$this->isDataPdoException($e)) {
+                        throw $e;
+                    }
 
-                $this->createError(
-                    type: ImportError::TYPE_VALIDATION,
-                    index: $index,
-                    row: $row,
-                    import: $import,
-                    errorIndex: $errorIndex,
-                );
+                    $this->log->warning('Import updateBy lookup error: ' . $e->getMessage());
 
-                return ['isError' => true];
+                    $this->createError(
+                        type: ImportError::TYPE_VALIDATION,
+                        index: $index,
+                        row: $row,
+                        import: $import,
+                        errorIndex: $errorIndex,
+                    );
+
+                    return ['isError' => true];
+                }
             }
 
             if ($entity && $compiledBaseQuery->getSelect() !== []) {
@@ -1493,42 +1509,61 @@ class Import
         $escapedThousand = preg_quote($thousandMark, '/');
 
         if (preg_match('/\A[+-]?\d+\z/', $trimmed)) {
-            $plain = $trimmed;
+            $sign = '';
+            $digits = $trimmed;
+
+            if ($trimmed[0] === '+' || $trimmed[0] === '-') {
+                $sign = $trimmed[0];
+                $digits = substr($trimmed, 1);
+            }
+
+            $digits = ltrim($digits, '0');
+            $canonical = $digits === '' ? '0' : ($sign === '-' ? '-' . $digits : $digits);
         } elseif (
             preg_match(
-                '/\A[+-]?\d{1,3}(?:(' . $escapedThousand . '| |\x{00A0}|\x{202F})\d{3})(?:\1\d{3})*\z/u',
+                '/\A[+-]?[1-9]\d{0,2}(?:(' . $escapedThousand . '| |\x{00A0}|\x{202F})\d{3})(?:\1\d{3})*\z/u',
                 $trimmed,
                 $m
             )
         ) {
-            $plain = str_replace($m[1], '', $trimmed);
+            $canonical = str_replace($m[1], '', $trimmed);
+
+            if ($canonical[0] === '+') {
+                $canonical = substr($canonical, 1);
+            }
         } else {
             return null;
         }
-
-        $sign = '';
-        $digits = $plain;
-
-        if ($plain[0] === '+' || $plain[0] === '-') {
-            $sign = $plain[0];
-            $digits = substr($plain, 1);
-        }
-
-        $digits = ltrim($digits, '0');
-        $canonical = $digits === '' ? '0' : ($sign === '-' ? '-' . $digits : $digits);
 
         $validated = filter_var($canonical, FILTER_VALIDATE_INT);
 
         return is_int($validated) ? $validated : null;
     }
 
+    private function isDataPdoException(PDOException $e): bool
+    {
+        $sqlState = $e->errorInfo[0] ?? null;
+
+        if (is_string($sqlState) && str_starts_with($sqlState, '22')) {
+            return true;
+        }
+
+        $code = (string) $e->getCode();
+
+        if (str_starts_with($code, '22')) {
+            return true;
+        }
+
+        return preg_match('/SQLSTATE\[22[0-9A-Z]{3}\]/i', $e->getMessage()) === 1;
+    }
+
     private function transformFloatString(string $decimalMark, string $value): ?string
     {
-        if ($decimalMark === '') {
+        if ($decimalMark === '' || preg_match('/[\r\n\0]/', $value)) {
             return null;
         }
 
-        $trimmed = trim($value);
+        $trimmed = trim($value, " \t");
 
         if ($trimmed === '') {
             return null;

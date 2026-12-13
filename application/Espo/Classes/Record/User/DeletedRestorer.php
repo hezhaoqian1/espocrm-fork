@@ -40,6 +40,7 @@ use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\User\UserUtil;
+use RuntimeException;
 
 /**
  * @implements Restorer<User>
@@ -63,16 +64,13 @@ class DeletedRestorer implements Restorer, EntityManagerAware
      */
     public function restore(Entity $entity): void
     {
-        $this->processUserExistsChecking($entity);
-
         if ($this->entityManager === null) {
-            $this->defaultRestorer->restore($entity);
-
-            return;
+            throw new RuntimeException('EntityManager is required to restore User atomically with UserData.');
         }
 
         $this->entityManager->getTransactionManager()->run(
             function () use ($entity): void {
+                $this->processUserExistsChecking($entity);
                 $this->defaultRestorer->restore($entity);
                 $this->restoreUserData($entity->getId());
             }
@@ -89,6 +87,7 @@ class DeletedRestorer implements Restorer, EntityManagerAware
 
         $active = $userDataRepo
             ->where(['userId' => $userId])
+            ->forUpdate()
             ->findOne();
 
         if ($active !== null) {
@@ -104,7 +103,11 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                         Attribute::DELETED => true,
                     ])
                     ->withDeleted()
-                    ->order(Attribute::ID, 'DESC')
+                    ->forUpdate()
+                    ->order([
+                        ['auth2FA', 'DESC'],
+                        [Attribute::ID, 'DESC'],
+                    ])
                     ->build()
             )
             ->findOne();

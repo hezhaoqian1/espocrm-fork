@@ -212,6 +212,15 @@ class Authentication
             );
         }
 
+        if (
+            !$result->isSecondStepRequired() &&
+            $authToken instanceof AuthTokenEntity &&
+            $authToken->hasId() &&
+            !$loggedUser->has(User::ATTR_AUTH_TOKEN_ID)
+        ) {
+            $loggedUser->set(User::ATTR_AUTH_TOKEN_ID, $authToken->getId());
+        }
+
         $this->processAuthLogRecord($authLogRecord, $authToken, $loggedUser);
 
         if ($result->isSuccess()) {

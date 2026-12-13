@@ -140,7 +140,10 @@ class Contacts implements AfterRemove
                     $contact->set('accountName', null);
                 }
 
-                $this->entityManager->saveEntity($contact, [SaveOption::SILENT => true]);
+                $this->entityManager->saveEntity($contact, [
+                    SaveOption::SILENT => true,
+                    SaveOption::SKIP_HOOKS => true,
+                ]);
             }
 
             if (count($batch) < self::REMOVE_BATCH_SIZE) {
