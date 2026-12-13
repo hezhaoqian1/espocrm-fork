@@ -70,6 +70,9 @@ class RecoveryService
     private const string REQUEST_LIFETIME = '3 hours';
     private const string NEW_USER_REQUEST_LIFETIME = '2 days';
     private const string EXISTING_USER_REQUEST_LIFETIME = '2 days';
+    private const string REQUEST_ID_PREFIX_RECOVERY = 'r_';
+    private const string REQUEST_ID_PREFIX_NEW_USER = 'n_';
+    private const string REQUEST_ID_PREFIX_EXISTING_USER = 'e_';
     private const string INTERNAL_SMTP_INTERVAL_PERIOD = '1 hour';
     private const int BATCH_SIZE = 200;
 
@@ -156,20 +159,42 @@ class RecoveryService
         $createdAt = $request->get('createdAt');
 
         if (!is_string($createdAt) || $createdAt === '') {
-            return false;
+            return true;
         }
 
         try {
             $created = DateTime::fromString($createdAt)->toDateTime();
         } catch (Throwable) {
-            return false;
+            return true;
         }
 
-        $lifetimes = [
-            $this->config->get('passwordRecoveryRequestLifetime') ?? self::REQUEST_LIFETIME,
-            $this->config->get('passwordChangeRequestNewUserLifetime') ?? self::NEW_USER_REQUEST_LIFETIME,
-            $this->config->get('passwordChangeRequestExistingUserLifetime') ?? self::EXISTING_USER_REQUEST_LIFETIME,
-        ];
+        $requestId = '';
+
+        try {
+            $requestId = $request->getRequestId();
+        } catch (Throwable) {
+            $requestId = '';
+        }
+
+        if (str_starts_with($requestId, self::REQUEST_ID_PREFIX_RECOVERY)) {
+            $lifetimes = [
+                $this->config->get('passwordRecoveryRequestLifetime') ?? self::REQUEST_LIFETIME,
+            ];
+        } elseif (str_starts_with($requestId, self::REQUEST_ID_PREFIX_NEW_USER)) {
+            $lifetimes = [
+                $this->config->get('passwordChangeRequestNewUserLifetime') ?? self::NEW_USER_REQUEST_LIFETIME,
+            ];
+        } elseif (str_starts_with($requestId, self::REQUEST_ID_PREFIX_EXISTING_USER)) {
+            $lifetimes = [
+                $this->config->get('passwordChangeRequestExistingUserLifetime') ?? self::EXISTING_USER_REQUEST_LIFETIME,
+            ];
+        } else {
+            $lifetimes = [
+                $this->config->get('passwordRecoveryRequestLifetime') ?? self::REQUEST_LIFETIME,
+                $this->config->get('passwordChangeRequestNewUserLifetime') ?? self::NEW_USER_REQUEST_LIFETIME,
+                $this->config->get('passwordChangeRequestExistingUserLifetime') ?? self::EXISTING_USER_REQUEST_LIFETIME,
+            ];
+        }
 
         $maxExpiry = null;
 
@@ -190,7 +215,7 @@ class RecoveryService
         }
 
         if ($maxExpiry === null) {
-            return false;
+            return true;
         }
 
         return DateTime::createNow()->toDateTime() > $maxExpiry;
@@ -344,16 +369,30 @@ class RecoveryService
                     return ['status' => 'not_found'];
                 }
 
-                $existingRequest = $this->entityManager
+                $existingRequests = $this->entityManager
                     ->getRDBRepositoryByClass(PasswordChangeRequest::class)
                     ->where([PasswordChangeRequest::ATTR_USER_ID => $user->getId()])
-                    ->findOne();
+                    ->order(Attribute::ID)
+                    ->forUpdate()
+                    ->find();
 
-                if ($existingRequest) {
+                $hasActiveExisting = false;
+
+                foreach ($existingRequests as $existingRequest) {
+                    if ($this->isRequestExpired($existingRequest)) {
+                        $this->entityManager->removeEntity($existingRequest);
+
+                        continue;
+                    }
+
+                    $hasActiveExisting = true;
+                }
+
+                if ($hasActiveExisting) {
                     return ['status' => 'already_sent'];
                 }
 
-                $request = $this->createRequestNoSave($user, $url);
+                $request = $this->createRequestNoSave($user, $url, self::REQUEST_ID_PREFIX_RECOVERY);
 
                 $this->entityManager->saveEntity($request);
 
@@ -418,13 +457,16 @@ class RecoveryService
     /**
      * @throws Error
      */
-    private function createRequestNoSave(User $user, ?string $url = null): PasswordChangeRequest
-    {
+    private function createRequestNoSave(
+        User $user,
+        ?string $url = null,
+        string $requestIdPrefix = '',
+    ): PasswordChangeRequest {
         $this->checkUser($user);
 
         return $this->entityManager->getRDBRepositoryByClass(PasswordChangeRequest::class)->getNew()
             ->setUserId($user->getId())
-            ->setRequestId(Util::generateCryptId())
+            ->setRequestId($requestIdPrefix . Util::generateCryptId())
             ->setUrl($url);
     }
 
@@ -435,7 +477,7 @@ class RecoveryService
     {
         $this->checkUser($user);
 
-        $entity = $this->createRequestNoSave($user, $url);
+        $entity = $this->createRequestNoSave($user, $url, self::REQUEST_ID_PREFIX_NEW_USER);
 
         $this->entityManager->saveEntity($entity);
 
@@ -460,7 +502,7 @@ class RecoveryService
 
         $emailAddress = $user->getEmailAddressGroup()->getPrimary()->getAddress();
 
-        $entity = $this->createRequestNoSave($user, $url);
+        $entity = $this->createRequestNoSave($user, $url, self::REQUEST_ID_PREFIX_EXISTING_USER);
 
         $this->entityManager->saveEntity($entity);
 

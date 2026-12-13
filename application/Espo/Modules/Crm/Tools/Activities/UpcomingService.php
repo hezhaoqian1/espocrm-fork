@@ -74,6 +74,9 @@ class UpcomingService
     private const UPCOMING_ACTIVITIES_FUTURE_DAYS = 1;
     private const UPCOMING_ACTIVITIES_TASK_FUTURE_DAYS = 7;
     private const int MAX_BACKFILL_PAGES = 10;
+    private const int MAX_SCAN_BATCH_SIZE = 50;
+    private const int ZERO_MAX_SIZE_BATCH_SIZE = 20;
+    private const int MAX_TOTAL_SCAN_PAGES = 20;
 
     public function __construct(
         private WhereConverterFactory $whereConverterFactory,
@@ -190,20 +193,91 @@ class UpcomingService
 
         $collection = new EntityCollection();
 
-        if ($maxSize === 0) {
+        if ($totalCount <= 0) {
             /** @var RecordCollection<Entity> */
-            return RecordCollection::create($collection, $totalCount);
+            return RecordCollection::create($collection, 0);
+        }
+
+        if ($maxSize === 0) {
+            /** @var array<string, true> $seenKeys */
+            $seenKeys = [];
+            $rawOffset = 0;
+            $seenReadable = 0;
+            $reachedEnd = false;
+
+            for ($page = 0; $page < self::MAX_BACKFILL_PAGES; $page++) {
+                $unionQuery = (clone $orderedBuilder)
+                    ->limit($rawOffset, self::ZERO_MAX_SIZE_BATCH_SIZE)
+                    ->build();
+
+                $sth = $this->entityManager->getQueryExecutor()->execute($unionQuery);
+                $rows = $sth->fetchAll(PDO::FETCH_ASSOC) ?: [];
+                $batchCount = count($rows);
+
+                if ($batchCount === 0) {
+                    $reachedEnd = true;
+
+                    break;
+                }
+
+                $sawNewRow = false;
+
+                foreach ($rows as $row) {
+                    /** @var string $itemEntityType */
+                    $itemEntityType = $row['entityType'];
+                    /** @var string $itemId */
+                    $itemId = $row['id'];
+                    $rowKey = $itemEntityType . ':' . $itemId;
+
+                    if (isset($seenKeys[$rowKey])) {
+                        continue;
+                    }
+
+                    $seenKeys[$rowKey] = true;
+                    $sawNewRow = true;
+
+                    $entity = $this->entityManager->getEntityById($itemEntityType, $itemId);
+
+                    if (!$entity || !$this->acl->tryCheck($entity, Table::ACTION_READ)) {
+                        continue;
+                    }
+
+                    $seenReadable++;
+                }
+
+                $rawOffset += $batchCount;
+
+                if ($batchCount < self::ZERO_MAX_SIZE_BATCH_SIZE || $rawOffset >= $totalCount || !$sawNewRow) {
+                    $reachedEnd = $batchCount < self::ZERO_MAX_SIZE_BATCH_SIZE || $rawOffset >= $totalCount;
+
+                    break;
+                }
+            }
+
+            $effectiveTotal = $reachedEnd
+                ? $seenReadable
+                : ($seenReadable > 0 ? RecordCollection::TOTAL_HAS_MORE : 0);
+
+            /** @var RecordCollection<Entity> */
+            return RecordCollection::create($collection, $effectiveTotal);
         }
 
         /** @var array<string, true> $seenKeys */
         $seenKeys = [];
-        $scanOffset = $offset;
-        $skippedCount = 0;
+        $targetReadable = $offset + $maxSize + 1;
+        $batchSize = max($maxSize, min($targetReadable, self::MAX_SCAN_BATCH_SIZE));
+        $maxPages = min(
+            self::MAX_TOTAL_SCAN_PAGES,
+            (int) ceil($targetReadable / $batchSize) + self::MAX_BACKFILL_PAGES
+        );
+        $rawOffset = 0;
+        $seenReadable = 0;
+        $hasMoreReadable = false;
         $reachedEnd = false;
 
-        for ($page = 0; $page < self::MAX_BACKFILL_PAGES && count($collection) < $maxSize; $page++) {
+        for ($page = 0; $page < $maxPages; $page++) {
             $unionQuery = (clone $orderedBuilder)
-                ->limit($scanOffset, $maxSize)
+                ->limit($rawOffset, $batchSize)
                 ->build();
 
             $sth = $this->entityManager->getQueryExecutor()->execute($unionQuery);
@@ -218,10 +292,8 @@ class UpcomingService
             }
 
             $sawNewRow = false;
-            $inspectedInBatch = 0;
 
             foreach ($rows as $row) {
-                $inspectedInBatch++;
                 /** @var string $itemEntityType */
                 $itemEntityType = $row['entityType'];
                 /** @var string $itemId */
@@ -238,49 +310,46 @@ class UpcomingService
                 $entity = $this->entityManager->getEntityById($itemEntityType, $itemId);
 
                 if (!$entity || !$this->acl->tryCheck($entity, Table::ACTION_READ)) {
-                    $skippedCount++;
-
                     continue;
                 }
 
-                if (
-                    $entity instanceof CoreEntity &&
-                    $entity->hasLinkParentField(Field::PARENT)
-                ) {
-                    $this->loadParentNameSafely($entity, $itemEntityType);
+                if ($seenReadable >= $offset && count($collection) < $maxSize) {
+                    if (
+                        $entity instanceof CoreEntity &&
+                        $entity->hasLinkParentField(Field::PARENT)
+                    ) {
+                        $this->loadParentNameSafely($entity, $itemEntityType);
+                    }
+
+                    $this->serviceContainer->get($itemEntityType)->prepareEntityForOutput($entity);
+
+                    $collection->append($entity);
                 }
 
-                $this->serviceContainer->get($itemEntityType)->prepareEntityForOutput($entity);
+                $seenReadable++;
 
-                $collection->append($entity);
+                if ($seenReadable >= $targetReadable) {
+                    $hasMoreReadable = true;
 
-                if (count($collection) >= $maxSize) {
-                    break;
+                    break 2;
                 }
             }
 
-            $consumedEnd = $scanOffset + $inspectedInBatch;
-            $scanOffset += $batchCount;
+            $rawOffset += $batchCount;
 
-            if (count($collection) >= $maxSize) {
-                $reachedEnd = ($batchCount < $maxSize && $inspectedInBatch === $batchCount) || $consumedEnd >= $totalCount;
-
-                break;
-            }
-
-            if ($batchCount < $maxSize || $scanOffset >= $totalCount || !$sawNewRow) {
-                $reachedEnd = $batchCount < $maxSize || $scanOffset >= $totalCount;
+            if ($batchCount < $batchSize || $rawOffset >= $totalCount || !$sawNewRow) {
+                $reachedEnd = $batchCount < $batchSize || $rawOffset >= $totalCount;
 
                 break;
             }
         }
 
-        if ($skippedCount > 0) {
-            $effectiveTotal = $reachedEnd
-                ? max(0, $totalCount - $skippedCount)
-                : RecordCollection::TOTAL_HAS_MORE;
+        if ($reachedEnd) {
+            $effectiveTotal = $seenReadable;
+        } elseif ($hasMoreReadable) {
+            $effectiveTotal = count($collection) > 0 ? RecordCollection::TOTAL_HAS_MORE : 0;
         } else {
-            $effectiveTotal = $totalCount;
+            $effectiveTotal = count($collection) > 0 ? RecordCollection::TOTAL_HAS_MORE : 0;
         }
 
         /** @var RecordCollection<Entity> */

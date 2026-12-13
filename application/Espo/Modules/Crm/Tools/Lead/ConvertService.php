@@ -433,7 +433,7 @@ class ConvertService
             ->getByClass(Lead::class)
             ->getEntity($id);
 
-        if (!$lead) {
+        if (!$lead || (bool) $lead->get(Attribute::DELETED)) {
             throw new NotFound();
         }
 

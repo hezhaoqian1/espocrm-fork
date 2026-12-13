@@ -29,7 +29,11 @@
 
 namespace Espo\EntryPoints;
 
+use Espo\Core\Di;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
+use Espo\Core\InjectableFactory;
 use Espo\Entities\PasswordChangeRequest;
 use Espo\Core\Utils\Client\ActionRenderer;
 use Espo\Core\EntryPoint\EntryPoint;
@@ -38,19 +42,27 @@ use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\ORM\EntityManager;
 use Espo\Tools\UserSecurity\Password\ConfigProvider;
+use Espo\Tools\UserSecurity\Password\RecoveryService;
 
 /**
  * @noinspection PhpUnused
  */
-class ChangePassword implements EntryPoint
+class ChangePassword implements EntryPoint, Di\InjectableFactoryAware
 {
     use NoAuth;
+
+    private ?InjectableFactory $injectableFactory = null;
 
     public function __construct(
         private EntityManager $entityManager,
         private ActionRenderer $actionRenderer,
         private ConfigProvider $configProvider,
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
 
     public function run(Request $request, Response $response): void
     {
@@ -60,12 +72,28 @@ class ChangePassword implements EntryPoint
             throw new BadRequest("No request ID.");
         }
 
-        $passwordChangeRequest = $this->entityManager
-            ->getRDBRepositoryByClass(PasswordChangeRequest::class)
-            ->where([
-                PasswordChangeRequest::FIELD_REQUEST_ID => $requestId,
-            ])
-            ->findOne();
+        $notFound = true;
+
+        if ($this->injectableFactory !== null) {
+            try {
+                $this->injectableFactory
+                    ->create(RecoveryService::class)
+                    ->getRequest($requestId);
+
+                $notFound = false;
+            } catch (NotFound|Forbidden) {
+                $notFound = true;
+            }
+        } else {
+            $passwordChangeRequest = $this->entityManager
+                ->getRDBRepositoryByClass(PasswordChangeRequest::class)
+                ->where([
+                    PasswordChangeRequest::FIELD_REQUEST_ID => $requestId,
+                ])
+                ->findOne();
+
+            $notFound = !$passwordChangeRequest;
+        }
 
         $strengthParams = [
             'passwordGenerateLength' => $this->configProvider->getGenerateLength(),
@@ -81,7 +109,7 @@ class ChangePassword implements EntryPoint
         $options = [
             'id' => $requestId,
             'strengthParams' => $strengthParams,
-            'notFound' => !$passwordChangeRequest,
+            'notFound' => $notFound,
         ];
 
         $params = new ActionRenderer\Params('controllers/password-change-request', 'passwordChange', $options);
