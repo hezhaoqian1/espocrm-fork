@@ -170,6 +170,9 @@ class GetNoteReactorsTest extends TestCase
                 [Note::ENTITY_TYPE, Note::FIELD_POST, Table::ACTION_READ, true],
                 [Note::ENTITY_TYPE, 'reactionCounts', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'firstName', Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'lastName', Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'middleName', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
             ]);
 
@@ -322,6 +325,9 @@ class GetNoteReactorsTest extends TestCase
                 [Note::ENTITY_TYPE, Note::FIELD_POST, Table::ACTION_READ, true],
                 [Note::ENTITY_TYPE, 'reactionCounts', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'firstName', Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'lastName', Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'middleName', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, false],
             ]);
 
@@ -523,6 +529,9 @@ class GetNoteReactorsTest extends TestCase
                 [Note::ENTITY_TYPE, Note::FIELD_POST, Table::ACTION_READ, true],
                 [Note::ENTITY_TYPE, 'reactionCounts', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'firstName', Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'lastName', Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'middleName', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
             ]);
 
@@ -629,6 +638,9 @@ class GetNoteReactorsTest extends TestCase
                 [Note::ENTITY_TYPE, Note::FIELD_POST, Table::ACTION_READ, true],
                 [Note::ENTITY_TYPE, 'reactionCounts', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'firstName', Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'lastName', Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'middleName', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ, false],
             ]);
@@ -680,6 +692,9 @@ class GetNoteReactorsTest extends TestCase
                 [Note::ENTITY_TYPE, Note::FIELD_POST, Table::ACTION_READ, true],
                 [Note::ENTITY_TYPE, 'reactionCounts', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'firstName', Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'lastName', Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'middleName', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ, true],
             ]);
