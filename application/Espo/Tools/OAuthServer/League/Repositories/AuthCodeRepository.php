@@ -31,7 +31,9 @@ namespace Espo\Tools\OAuthServer\League\Repositories;
 
 use Espo\Core\Field\DateTime;
 use Espo\Core\Field\Link;
+use Espo\Core\Name\Field;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\OAuthServer\Entities\AuthorizationCode;
 use Espo\Tools\OAuthServer\League\Entities\AuthCodeEntity;
 use Espo\Tools\OAuthServer\Repository\AuthorizationCodeRepository;
@@ -39,6 +41,7 @@ use Espo\Tools\OAuthServer\Repository\ClientRepository as ClientRepository;
 use Espo\Tools\OAuthServer\Utils\IdentifierHasher;
 use InvalidArgumentException;
 use League\OAuth2\Server\Entities\AuthCodeEntityInterface;
+use League\OAuth2\Server\Exception\OAuthServerException;
 use League\OAuth2\Server\Repositories\AuthCodeRepositoryInterface;
 use RuntimeException;
 use SensitiveParameter;
@@ -92,22 +95,52 @@ class AuthCodeRepository implements AuthCodeRepositoryInterface
         $this->entityManager->saveEntity($entity);
     }
 
+    /**
+     * @throws OAuthServerException
+     */
     public function revokeAuthCode(#[SensitiveParameter] string $codeId): void
     {
-        $code = $this->repository->getActiveByIdentifier($codeId);
+        $hash = $this->hasher->hash($codeId);
 
-        if (!$code || $code->isRevoked()) {
-            return;
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(AuthorizationCode::ENTITY_TYPE)
+            ->set([
+                AuthorizationCode::FIELD_STATUS => AuthorizationCode::STATUS_REVOKED,
+                Field::MODIFIED_AT => DateTime::createNow()->toString(),
+            ])
+            ->where([
+                AuthorizationCode::FIELD_HASH => $hash,
+                AuthorizationCode::FIELD_STATUS => AuthorizationCode::STATUS_ACTIVE,
+                Attribute::DELETED => false,
+            ])
+            ->build();
+
+        $sth = $this->entityManager->getQueryExecutor()->execute($query);
+
+        if ($sth->rowCount() !== 1) {
+            throw OAuthServerException::invalidGrant('Authorization code has already been used or revoked.');
         }
-
-        $code->setRevoked();
-
-        $this->entityManager->saveEntity($code);
     }
 
     public function isAuthCodeRevoked(#[SensitiveParameter] string $codeId): bool
     {
-        $entity = $this->repository->getActiveByIdentifier($codeId);
+        if ($this->entityManager->getTransactionManager()->getLevel() > 0) {
+            $hash = $this->hasher->hash($codeId);
+
+            $entity = $this->entityManager
+                ->getRDBRepositoryByClass(AuthorizationCode::class)
+                ->select([Attribute::ID, AuthorizationCode::FIELD_STATUS])
+                ->where([
+                    AuthorizationCode::FIELD_HASH => $hash,
+                    AuthorizationCode::FIELD_STATUS => AuthorizationCode::STATUS_ACTIVE,
+                ])
+                ->forUpdate()
+                ->findOne();
+        } else {
+            $entity = $this->repository->getActiveByIdentifier($codeId);
+        }
 
         if (!$entity) {
             return true;

@@ -53,6 +53,22 @@ class UserAvailableScopesFilter
             return [];
         }
 
+        return $this->filterForUser($user, $scopes);
+    }
+
+    /**
+     * @param string[] $scopes
+     * @return string[]
+     */
+    public function filterForUser(User $user, array $scopes): array
+    {
+        if (
+            !$user->isActive() ||
+            !($user->isRegular() || $user->getType() === User::TYPE_ADMIN)
+        ) {
+            return [];
+        }
+
         $aclManager = $this->aclManagerProvider->get($user);
 
         $scopes = array_filter($scopes, function ($scope) use ($aclManager, $user) {
