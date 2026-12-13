@@ -221,8 +221,7 @@ function Sync-QaReproOverlayDir {
             Format-QaOverlayExportedFile -RelativePath $relPath -DestinationPath $destFile -EspoVersion $EspoVersion
             $restored.Add($relPath)
         }
-        elseif (Test-Path -LiteralPath $destFile -PathType Leaf) {
-            Remove-Item -LiteralPath $destFile -Force
+        elseif (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $TargetDir -FilePath $destFile) {
             $removed.Add($relPath)
         }
     }
@@ -1266,9 +1265,7 @@ try {
     foreach ($entry in $touchedEntries) {
         $targetFile = Join-Path $unfixedDir ($entry.Path.Replace('/', '\'))
         if ($entry.Status -eq 'A') {
-            if (Test-Path -LiteralPath $targetFile) {
-                Remove-Item -LiteralPath $targetFile -Force
-            }
+            $null = Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $unfixedDir -FilePath $targetFile
         }
         else {
             # M or D in fix commit: restore pre-fix content from <FixCommit>~1

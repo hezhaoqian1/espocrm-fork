@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -27174,6 +27174,350 @@ if ($mode === 'stderr_fatal') {
 }
 catch {
     Add-HarnessTestResult -Id 'T107-AUDIT-7001' -Name 'AUDIT-7001 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T108-AUDIT-7101:
+#   Q71-01: common.ps1 Remove-QaOverlayFileAndPruneEmptyParents deletes leaf overlay files and prunes empty ghost module directories under custom/Espo/Modules/ & application/Espo/Modules/ while preserving runtime roots, wired across all 6 deletion branches (verify-repro, run-live-repros, verify-change).
+#   Q71-02: verify-live-bugs.php BUG-61 V4 adds V4b (plain description read=no exact-match oracle) and V4c (plain name read=own existence oracle) AND reproEvaluateBug61V4Outcome restricts oracle-only row0!=row1 divergence to ImportEntity::STATUS_COMPLETE.
+#   Q71-03: run-live-repros.ps1 Test-LiveReproStdoutNoise resists #0 {main} brace-hijack via balanced JSON span extraction and catches Core Error, PHP Startup:, Allowed memory size, and arbitrary Uncaught Throwable names.
+#   Q71-04: verify-live-bugs.php BUG-07 checks import row preservation on User A (Contact delete=no) & deletion on authorizedUser control; BUG-14 uses pure reproEvaluateBug14Outcome gating on origUdDeletedOnDelete===1, totalUdRows===1, and restoredId===origUdId.
+#   Q71-05: run-regression.ps1 Test-QaRepeatOutcomesDeterministic rejects crash ExitCode=255 when Skipped>0; common.ps1 ConvertFrom-QaInstallAppOutput enforces stderr/stdout noise & strict installed/adminUserId/version/elapsedMs/error checks, wired in http-smoke.ps1 & run-regression.ps1.
+#   Q71-06: docs/QA.md syncs custom/Espo/Modules/ across sections 2.4 & 2.5 and clarifies 2.3 tests/integration path; docs/WINDOWS.md syncs Core DEV_ENV.md e5ef77e7df (#199-#201 clean rebuild 615.5s + 3 pitfalls); docs/QA.md updated to 108 T1..T108.
+try {
+    $t108Dir = Join-Path $defaults.TmpRoot ("qa-harness-t108-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t108Dir -Force | Out-Null
+    try {
+        # Q71-01: Remove-QaOverlayFileAndPruneEmptyParents behavioral test + AST wiring across all 6 overlay deletion sites
+        $q7101Fail = [System.Collections.Generic.List[string]]::new()
+        $cmPath108 = Join-Path $PSScriptRoot 'common.ps1'
+        $fnPrune108 = Get-AstFunctionDefinition -ScriptPath $cmPath108 -FunctionName 'Remove-QaOverlayFileAndPruneEmptyParents'
+        if ($null -eq $fnPrune108) {
+            $q7101Fail.Add('common-missing-Remove-QaOverlayFileAndPruneEmptyParents')
+        }
+        else {
+            $pkg108 = Join-Path $t108Dir 'pkg108'
+            $ghostFile1 = Join-Path $pkg108 'custom\Espo\Modules\GhostMod\Resources\module.json'
+            $ghostFile2 = Join-Path $pkg108 'application\Espo\Modules\NewMod\Entities\Foo.php'
+            $keepFile   = Join-Path $pkg108 'custom\Espo\Modules\KeepMod\Resources\module.json'
+            foreach ($gf in @($ghostFile1, $ghostFile2, $keepFile)) {
+                New-Item -ItemType Directory -Path (Split-Path -Parent $gf) -Force | Out-Null
+                [System.IO.File]::WriteAllText($gf, '{}', [System.Text.UTF8Encoding]::new($false))
+            }
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnPrune108.Extent.Text))
+                $r1 = Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $pkg108 -FilePath $ghostFile1
+                $r2 = Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $pkg108 -FilePath $ghostFile2
+                if (-not $r1 -or -not $r2) { $q7101Fail.Add("prune-returned-false(r1=$r1,r2=$r2)") }
+                if (Test-Path -LiteralPath (Join-Path $pkg108 'custom\Espo\Modules\GhostMod')) { $q7101Fail.Add('custom-GhostMod-dir-remained') }
+                if (Test-Path -LiteralPath (Join-Path $pkg108 'application\Espo\Modules\NewMod')) { $q7101Fail.Add('application-NewMod-dir-remained') }
+                if (-not (Test-Path -LiteralPath (Join-Path $pkg108 'custom\Espo\Modules') -PathType Container)) { $q7101Fail.Add('pruned-protected-custom-Modules-root') }
+                if (-not (Test-Path -LiteralPath (Join-Path $pkg108 'application\Espo\Modules') -PathType Container)) { $q7101Fail.Add('pruned-protected-application-Modules-root') }
+                if (-not (Test-Path -LiteralPath $keepFile -PathType Leaf)) { $q7101Fail.Add('deleted-sibling-KeepMod') }
+                # Even when removing the LAST module under custom/Espo/Modules, custom/Espo/Modules root itself must survive!
+                $null = Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $pkg108 -FilePath $keepFile
+                if (Test-Path -LiteralPath (Join-Path $pkg108 'custom\Espo\Modules\KeepMod')) { $q7101Fail.Add('KeepMod-dir-remained') }
+                if (-not (Test-Path -LiteralPath (Join-Path $pkg108 'custom\Espo\Modules') -PathType Container)) { $q7101Fail.Add('pruned-custom-Modules-root-when-empty') }
+                # Non-existent in-tree file returns $false cleanly
+                $rMissing = Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $pkg108 -FilePath (Join-Path $pkg108 'custom\Espo\Modules\NoSuch\file.php')
+                if ($rMissing) { $q7101Fail.Add('missing-file-returned-true') }
+                # Path escape outside $PackageDir MUST fail closed WITHOUT deleting the outside file!
+                $outsideFile = Join-Path $t108Dir 'outside-victim.txt'
+                [System.IO.File]::WriteAllText($outsideFile, 'keep', [System.Text.UTF8Encoding]::new($false))
+                $escapeThrew = $false
+                try {
+                    $null = Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $pkg108 -FilePath (Join-Path $pkg108 '..\outside-victim.txt')
+                }
+                catch {
+                    $escapeThrew = $true
+                }
+                if (-not $escapeThrew) { $q7101Fail.Add('path-escape-did-not-throw') }
+                if (-not (Test-Path -LiteralPath $outsideFile -PathType Leaf)) { $q7101Fail.Add('path-escape-deleted-outside-file') }
+            }
+        }
+        foreach ($scSpec in @(
+            @{ File = 'verify-repro.ps1';    MinCalls = 2 },
+            @{ File = 'run-live-repros.ps1'; MinCalls = 2 },
+            @{ File = 'verify-change.ps1';   MinCalls = 2 }
+        )) {
+            $sp108 = Join-Path $PSScriptRoot $scSpec.File
+            $ast108 = [System.Management.Automation.Language.Parser]::ParseFile($sp108, [ref]$null, [ref]$null)
+            $calls108 = @($ast108.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Remove-QaOverlayFileAndPruneEmptyParents' }, $true))
+            if ($calls108.Count -lt $scSpec.MinCalls) {
+                $q7101Fail.Add("$($scSpec.File)-overlay-prune-calls=$($calls108.Count)-lt-$($scSpec.MinCalls)")
+            }
+        }
+        $q7101Ok = ($q7101Fail.Count -eq 0)
+
+        # Q71-02 & Q71-04: verify-live-bugs.php token-stripped + pure PHP evaluators (BUG-61 V4a/V4b/V4c + failed-status oracle guard; BUG-07 User A & ctrl import row; BUG-14 reproEvaluateBug14Outcome)
+        $q7102Fail = [System.Collections.Generic.List[string]]::new()
+        $q7104Fail = [System.Collections.Generic.List[string]]::new()
+        $probe7102 = Join-Path $t108Dir 'probe-vlb-108.php'
+        [System.IO.File]::WriteAllText($probe7102, @'
+<?php
+declare(strict_types=1);
+$src = file_get_contents($argv[1]);
+if (!is_string($src)) { exit(2); }
+$tokens = token_get_all($src);
+$clean = '';
+foreach ($tokens as $tok) {
+    if (is_array($tok)) {
+        if ($tok[0] === T_COMMENT || $tok[0] === T_DOC_COMMENT) { continue; }
+        $clean .= $tok[1];
+    } else {
+        $clean .= $tok;
+    }
+}
+// Token-level brace-safe function extractor
+$extractFn = static function (string $code, string $fnName): string {
+    $toks = token_get_all($code);
+    $n = count($toks);
+    for ($i = 0; $i < $n; $i++) {
+        if (is_array($toks[$i]) && $toks[$i][0] === T_FUNCTION) {
+            $j = $i + 1;
+            while ($j < $n && is_array($toks[$j]) && $toks[$j][0] === T_WHITESPACE) { $j++; }
+            if ($j < $n && is_array($toks[$j]) && $toks[$j][0] === T_STRING && $toks[$j][1] === $fnName) {
+                $out = '';
+                $depth = 0;
+                $started = false;
+                for ($k = $i; $k < $n; $k++) {
+                    $t = $toks[$k];
+                    $txt = is_array($t) ? $t[1] : $t;
+                    $out .= $txt;
+                    if ($txt === '{' || (is_array($t) && ($t[0] === T_CURLY_OPEN || $t[0] === T_DOLLAR_OPEN_CURLY_BRACES))) {
+                        $depth++;
+                        $started = true;
+                    } elseif ($txt === '}') {
+                        $depth--;
+                        if ($started && $depth === 0) {
+                            return $out;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return '';
+};
+
+$b61 = $extractFn($clean, 'runBug61OptimisticConflictAndImportFloatLikeAclBypass');
+$b61Eval = $extractFn($clean, 'reproEvaluateBug61V4Outcome');
+$b07 = $extractFn($clean, 'runBug07ImportServiceRevertDeleteAcl');
+$b14 = $extractFn($clean, 'runBug14UserDeleteRestore2faWiped');
+$b14Eval = $extractFn($clean, 'reproEvaluateBug14Outcome');
+
+$v4FailedDivOk = false;
+if ($b61Eval !== '') {
+    $shim = <<<'PHP'
+namespace QaT108V4;
+class ImportEntity { public const STATUS_COMPLETE = 'Complete'; public const STATUS_FAILED = 'Failed'; }
+class ImportError { public const TYPE_NOT_FOUND = 'Not Found'; public const TYPE_NO_ACCESS = 'No Access'; public const TYPE_VALIDATION = 'Validation'; }
+PHP;
+    eval($shim . "\n" . $b61Eval . "\n");
+    // Mid-stream crash on row 2 (importStatus='Failed', row1=No Access, row2=NONE, 0 writes, victim untouched) MUST yield repro=false, outcomeOk=false (ERROR, not false-REPRODUCED)
+    $rMidCrash = \QaT108V4\reproEvaluateBug61V4Outcome(false, 'imp1', 'Failed', [['rowIndex' => 1, 'type' => 'No Access']], 0, 0, true);
+    // Write/mutation while Failed MUST STILL report repro=true!
+    $rFailMut = \QaT108V4\reproEvaluateBug61V4Outcome(false, 'imp1', 'Failed', [], 1, 0, false);
+    $v4FailedDivOk = ($rMidCrash['repro'] === false && $rMidCrash['outcomeOk'] === false && $rFailMut['repro'] === true);
+}
+
+$b14EvalOk = false;
+if ($b14Eval !== '') {
+    eval("namespace QaT108B14;\n" . $b14Eval . "\n");
+    $sNotDel   = \QaT108B14\reproEvaluateBug14Outcome(0, true, 'Totp', 'SEC', 'SEC', 1, 1, 'ud1', 'ud1');
+    $sDupRow   = \QaT108B14\reproEvaluateBug14Outcome(1, true, 'Totp', 'SEC', 'SEC', 2, 1, 'ud2', 'ud1');
+    $sWrongId  = \QaT108B14\reproEvaluateBug14Outcome(1, true, 'Totp', 'SEC', 'SEC', 1, 1, 'ud2', 'ud1');
+    $sRepro    = \QaT108B14\reproEvaluateBug14Outcome(1, false, null, null, 'SEC', 2, 1, 'ud2', 'ud1');
+    $sFixed    = \QaT108B14\reproEvaluateBug14Outcome(1, true, 'Totp', 'SEC', 'SEC', 1, 1, 'ud1', 'ud1');
+    $b14EvalOk = ($sNotDel === 'ERROR' && $sDupRow === 'ERROR' && $sWrongId === 'ERROR' && $sRepro === 'REPRODUCED' && $sFixed === 'FIXED');
+}
+
+echo json_encode([
+    'b61HasV4bPlainDesc' => str_contains($b61, "'description', 'website'") && str_contains($b61, 'v4bEval'),
+    'b61HasV4cPlainName' => str_contains($b61, "setAttributeList(['name'])") && str_contains($b61, 'v4cEval'),
+    'v4FailedDivOk' => $v4FailedDivOk,
+    'b07UserAImportOk' => str_contains($b07, '$userARevertImportRemainingActive') && preg_match('/\$userABlocked\s*=[^;]*\$userARevertImportRemainingActive\s*===\s*1/s', $b07) === 1,
+    'b07CtrlImportOk' => str_contains($b07, '$ctrlRevertImportRemainingActive') && preg_match('/\$positiveControlRevertPassed\s*=[^;]*\$ctrlRevertImportRemainingActive\s*===\s*0/s', $b07) === 1,
+    'b14HasEval' => ($b14Eval !== '' && str_contains($b14, 'reproEvaluateBug14Outcome(')),
+    'b14EvalOk' => $b14EvalOk,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevNat7102 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw7102 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe7102 (Join-Path $PSScriptRoot 'repros\verify-live-bugs.php') 2>&1)
+            $ec7102 = $LASTEXITCODE
+            $out7102 = (@($raw7102 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNat7102
+        }
+        $obj7102 = try { if ($ec7102 -eq 0 -and $out7102.IndexOf('{') -ge 0) { $out7102.Substring($out7102.IndexOf('{')) | ConvertFrom-Json } else { $null } } catch { $null }
+        if ($null -eq $obj7102) {
+            $q7102Fail.Add("probe-failed(ec=$ec7102)")
+            $q7104Fail.Add("probe-failed(ec=$ec7102)")
+        }
+        else {
+            if (-not [bool]$obj7102.b61HasV4bPlainDesc) { $q7102Fail.Add('bug61-missing-v4b-plain-description-oracle') }
+            if (-not [bool]$obj7102.b61HasV4cPlainName) { $q7102Fail.Add('bug61-missing-v4c-plain-name-oracle') }
+            if (-not [bool]$obj7102.v4FailedDivOk) { $q7102Fail.Add('bug61-v4-eval-failed-mid-crash-guard') }
+            if (-not [bool]$obj7102.b07UserAImportOk) { $q7104Fail.Add('bug07-missing-userA-import-row-gate') }
+            if (-not [bool]$obj7102.b07CtrlImportOk) { $q7104Fail.Add('bug07-missing-ctrl-import-deleted-gate') }
+            if (-not [bool]$obj7102.b14HasEval) { $q7104Fail.Add('bug14-missing-reproEvaluateBug14Outcome') }
+            if (-not [bool]$obj7102.b14EvalOk) { $q7104Fail.Add('bug14-evaluator-truth-table-failed') }
+        }
+        $q7102Ok = ($q7102Fail.Count -eq 0)
+        $q7104Ok = ($q7104Fail.Count -eq 0)
+
+        # Q71-03: run-live-repros.ps1 Test-LiveReproStdoutNoise resists #0 {main} brace hijack & catches Core Error, PHP Startup:, Allowed memory size, custom Uncaught Throwable
+        $q7103Fail = [System.Collections.Generic.List[string]]::new()
+        $rlrPath108 = Join-Path $PSScriptRoot 'run-live-repros.ps1'
+        $fnNoise108 = Get-AstFunctionDefinition -ScriptPath $rlrPath108 -FunctionName 'Test-LiveReproStdoutNoise'
+        if ($null -eq $fnNoise108) {
+            $q7103Fail.Add('missing-Test-LiveReproStdoutNoise')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnNoise108.Extent.Text))
+                $sHijack = '{"ok":true}' + "`nPHP Fatal error: Uncaught Error: crash`nStack trace:`n#0 {main}"
+                $rHijack = Test-LiveReproStdoutNoise -StdoutText $sHijack -JsonStart $sHijack.IndexOf('{') -JsonEnd $sHijack.LastIndexOf('}')
+                if (-not $rHijack.HasNoise -or -not $rHijack.HasFatalNoise) { $q7103Fail.Add('missed-stdout-brace-hijack-main') }
+                $sLeadBrace = "PHP Warning: {pre} fatal`nPHP Fatal error: boom`n" + '{"ok":true}'
+                $rLeadBrace = Test-LiveReproStdoutNoise -StdoutText $sLeadBrace -JsonStart $sLeadBrace.IndexOf('{') -JsonEnd $sLeadBrace.LastIndexOf('}')
+                if (-not $rLeadBrace.HasNoise -or -not $rLeadBrace.HasFatalNoise) { $q7103Fail.Add('missed-leading-brace-hijack') }
+                foreach ($errVec in @(
+                    @{ Tag = 'core-error';    Msg = 'PHP Core Error: Cannot load foo' },
+                    @{ Tag = 'php-startup';   Msg = 'PHP Warning: PHP Startup: Invalid library (maybe not a PHP library)' },
+                    @{ Tag = 'oom-bytes';     Msg = 'Allowed memory size of 134217728 bytes exhausted (tried to allocate 4096 bytes)' },
+                    @{ Tag = 'custom-throw';  Msg = 'Uncaught App\AbortSignal: boom in test.php:1' }
+                )) {
+                    $rErr = Test-LiveReproStdoutNoise -StdoutText '{"ok":true}' -JsonStart 0 -JsonEnd 10 -StderrText $errVec.Msg
+                    if (-not $rErr.HasNoise -or -not $rErr.HasFatalNoise) { $q7103Fail.Add("missed-fatal-$($errVec.Tag)") }
+                }
+                $sClean = '{"ok":true,"nested":{"k":"v}x"}}'
+                $rClean = Test-LiveReproStdoutNoise -StdoutText $sClean -JsonStart 0 -JsonEnd ($sClean.LastIndexOf('}')) -StderrText ''
+                if ($rClean.HasNoise -or $rClean.HasFatalNoise) { $q7103Fail.Add('false-positive-on-clean-nested-json') }
+            }
+        }
+        $q7103Ok = ($q7103Fail.Count -eq 0)
+
+        # Q71-05: run-regression.ps1 Skipped>0 ExitCode=255 rejection + shared common.ps1 ConvertFrom-QaInstallAppOutput wired in http-smoke & run-regression
+        $q7105Fail = [System.Collections.Generic.List[string]]::new()
+        $rrPath108 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $hsPath108 = Join-Path $PSScriptRoot 'http-smoke.ps1'
+        $fnDet108 = Get-AstFunctionDefinition -ScriptPath $rrPath108 -FunctionName 'Test-QaRepeatOutcomesDeterministic'
+        if ($null -eq $fnDet108) {
+            $q7105Fail.Add('missing-Test-QaRepeatOutcomesDeterministic')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnDet108.Extent.Text))
+                $mkRun108 = {
+                    param([int]$Run, [int]$ExitCode, [int]$Skipped, [int]$Passed)
+                    [PSCustomObject]@{
+                        Run = $Run; ExitCode = $ExitCode; ParseError = $false
+                        Total = ($Passed + $Skipped); Passed = $Passed; Failed = 0; Errors = 0; Skipped = $Skipped
+                        Signature = $(if ($Skipped -gt 0) { 'A::t1=S' } else { 'A::t1=P' })
+                        TestOutcomes = @([PSCustomObject]@{ class = 'A'; name = 't1'; status = $(if ($Skipped -gt 0) { 'S' } else { 'P' }) })
+                    }
+                }
+                if (Test-QaRepeatOutcomesDeterministic -Runs @((& $mkRun108 1 255 1 0), (& $mkRun108 2 255 1 0))) {
+                    $q7105Fail.Add('accepted-skipped-with-crash-exit-255')
+                }
+                $wCrash1 = & $mkRun108 1 1 1 0; $wCrash1 | Add-Member -NotePropertyName WorkerExitCodes -NotePropertyValue @(1, 255)
+                $wCrash2 = & $mkRun108 2 1 1 0; $wCrash2 | Add-Member -NotePropertyName WorkerExitCodes -NotePropertyValue @(1, 255)
+                if (Test-QaRepeatOutcomesDeterministic -Runs @($wCrash1, $wCrash2)) {
+                    $q7105Fail.Add('accepted-skipped-with-worker-crash-exit-255')
+                }
+                if (-not (Test-QaRepeatOutcomesDeterministic -Runs @((& $mkRun108 1 0 1 0), (& $mkRun108 2 0 1 0)))) {
+                    $q7105Fail.Add('rejected-skipped-with-exit-0')
+                }
+            }
+        }
+        $fnConvInst108 = Get-AstFunctionDefinition -ScriptPath $cmPath108 -FunctionName 'ConvertFrom-QaInstallAppOutput'
+        if ($null -eq $fnConvInst108) {
+            $q7105Fail.Add('common-missing-ConvertFrom-QaInstallAppOutput')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnConvInst108.Extent.Text))
+                $badCases108 = @(
+                    @{ Tag = 'nonzero-exit';    Out = '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":10}'; Err = ''; Ec = 1 },
+                    @{ Tag = 'installed-false'; Out = '{"installed":false,"version":"10.1.4","adminUserId":"1","elapsedMs":10}'; Err = ''; Ec = 0 },
+                    @{ Tag = 'installed-str';   Out = '{"installed":"true","version":"10.1.4","adminUserId":"1","elapsedMs":10}'; Err = ''; Ec = 0 },
+                    @{ Tag = 'stderr-startup';  Out = '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":10}'; Err = 'PHP Warning: PHP Startup: Unable to initialize module'; Ec = 0 },
+                    @{ Tag = 'stderr-barewarn'; Out = '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":10}'; Err = 'Warning: include(foo.php): failed to open stream'; Ec = 0 },
+                    @{ Tag = 'stdout-noise';    Out = "PHP Warning: x`n" + '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":10}'; Err = ''; Ec = 0 },
+                    @{ Tag = 'top-error';       Out = '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":10,"error":"boom"}'; Err = ''; Ec = 0 },
+                    @{ Tag = 'bad-version';     Out = '{"installed":true,"version":"@@version","adminUserId":"1","elapsedMs":10}'; Err = ''; Ec = 0 },
+                    @{ Tag = 'missing-ms';      Out = '{"installed":true,"version":"10.1.4","adminUserId":"1"}'; Err = ''; Ec = 0 },
+                    @{ Tag = 'neg-ms';          Out = '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":-1}'; Err = ''; Ec = 0 },
+                    @{ Tag = 'blank-admin';     Out = '{"installed":true,"version":"10.1.4","adminUserId":"   ","elapsedMs":10}'; Err = ''; Ec = 0 }
+                )
+                foreach ($bc in $badCases108) {
+                    $threwBc = $false
+                    try { $null = ConvertFrom-QaInstallAppOutput -StdoutText $bc.Out -StderrText $bc.Err -ExitCode $bc.Ec } catch { $threwBc = $true }
+                    if (-not $threwBc) { $q7105Fail.Add("install-parser-accepted-$($bc.Tag)") }
+                }
+                # Verify -SafeDetailText redaction is honored on stderr noise throws (never leaks raw secret)
+                $redactMsg108 = ''
+                try {
+                    $null = ConvertFrom-QaInstallAppOutput -StdoutText '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":10}' -StderrText 'PHP Warning: connect failed pwd=SUPER_SECRET_DB_999' -ExitCode 0 -SafeDetailText 'PHP Warning: connect failed pwd=[REDACTED]'
+                }
+                catch {
+                    $redactMsg108 = $_.Exception.Message
+                }
+                if ($redactMsg108 -eq '' -or $redactMsg108 -match 'SUPER_SECRET_DB_999' -or $redactMsg108 -notmatch '\[REDACTED\]') {
+                    $q7105Fail.Add("install-parser-stderr-bypassed-SafeDetailText($redactMsg108)")
+                }
+                $okInst = ConvertFrom-QaInstallAppOutput -StdoutText '{"installed":true,"version":"10.1.4","adminUserId":"a1","elapsedMs":42}' -StderrText '' -ExitCode 0
+                if ($null -eq $okInst -or $okInst.adminUserId -ne 'a1' -or [long]$okInst.elapsedMs -ne 42L) {
+                    $q7105Fail.Add('install-parser-rejected-valid-json')
+                }
+            }
+            foreach ($callerPath in @($hsPath108, $rrPath108)) {
+                $cAst = [System.Management.Automation.Language.Parser]::ParseFile($callerPath, [ref]$null, [ref]$null)
+                $cCalls = @($cAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'ConvertFrom-QaInstallAppOutput' }, $true))
+                if ($cCalls.Count -lt 1) { $q7105Fail.Add("$(Split-Path -Leaf $callerPath)-not-calling-ConvertFrom-QaInstallAppOutput") }
+            }
+        }
+        $q7105Ok = ($q7105Fail.Count -eq 0)
+
+        # Q71-06: docs/QA.md custom/Espo/Modules/ sync (sections 2.4 & 2.5) + DEV_ENV e5ef77e7df sync in docs/WINDOWS.md + 108 count
+        $q7106Fail = [System.Collections.Generic.List[string]]::new()
+        $qaDoc108 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc108 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $qaLines108 = @($qaDoc108 -split "\r?\n")
+        $targetRefLine108 = @($qaLines108 | Where-Object { $_ -match '^- `-TargetRef <git-ref>`' }) | Select-Object -First 1
+        $skipBuildLine108 = @($qaLines108 | Where-Object { $_ -match '^- `-SkipBuild`：复用已存在' }) | Select-Object -First 1
+        $staleMetaLine108 = @($qaLines108 | Where-Object { $_ -match 'Test-QaBuildPackageStale' -and $_ -match 'application/' }) | Select-Object -First 1
+        if ([string]::IsNullOrEmpty($targetRefLine108) -or $targetRefLine108 -notmatch 'custom/Espo/Modules/') { $q7106Fail.Add('qa-doc-2.4-TargetRef-missing-custom/Espo/Modules/') }
+        if ([string]::IsNullOrEmpty($skipBuildLine108) -or $skipBuildLine108 -notmatch 'custom/Espo/Modules/') { $q7106Fail.Add('qa-doc-2.4-SkipBuild-missing-custom/Espo/Modules/') }
+        if ([string]::IsNullOrEmpty($staleMetaLine108) -or $staleMetaLine108 -notmatch 'custom/Espo/Modules/') { $q7106Fail.Add('qa-doc-2.5-Test-QaBuildPackageStale-missing-custom/Espo/Modules/') }
+        foreach ($tok in @('e5ef77e7df', '8267ef5940', '615\.5s', 'NULLS FIRST', '\[1-9\]\\d\{0,2\}', 'GROUP_STATUS_FOLDER_TRASH')) {
+            if ($winDoc108 -notmatch $tok) { $q7106Fail.Add("win-doc-missing-e5ef77e7df-$tok") }
+        }
+        if ($qaDoc108 -notmatch '(?:10[8-9]|1[1-9][0-9])\s*项\s*`?T1\.\.T(?:10[8-9]|1[1-9][0-9])`?') {
+            $q7106Fail.Add('qa-doc-missing-108-count')
+        }
+        $q7106Ok = ($q7106Fail.Count -eq 0)
+
+        $ok108 = $q7101Ok -and $q7102Ok -and $q7103Ok -and $q7104Ok -and $q7105Ok -and $q7106Ok
+        Add-HarnessTestResult `
+            -Id 'T108-AUDIT-7101' `
+            -Name 'AUDIT-7101 Q71-01..Q71-06 (Remove-QaOverlayFileAndPruneEmptyParents across 6 sites; BUG-61 V4b/V4c & STATUS_COMPLETE oracle guard; run-live-repros balanced JSON #0 {main} noise guard; BUG-07 import row & BUG-14 reproEvaluateBug14Outcome; run-regression Skipped>0 crash exitCode & ConvertFrom-QaInstallAppOutput; QA.md custom/Espo/Modules/ sync, DEV_ENV e5ef77e7df & docs108)' `
+            -Passed $ok108 `
+            -Detail "q7101=$q7101Ok([$($q7101Fail -join ';')]), q7102=$q7102Ok([$($q7102Fail -join ';')]), q7103=$q7103Ok([$($q7103Fail -join ';')]), q7104=$q7104Ok([$($q7104Fail -join ';')]), q7105=$q7105Ok([$($q7105Fail -join ';')]), q7106=$q7106Ok([$($q7106Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t108Dir) { Remove-Item -LiteralPath $t108Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T108-AUDIT-7101' -Name 'AUDIT-7101 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -476,6 +476,9 @@ function Test-QaRepeatOutcomesDeterministic {
         if ($rFailed -eq 0L -and $rErrors -eq 0L -and $rSkipped -eq 0L -and [long]$runObj.ExitCode -ne 0L) {
             return $null
         }
+        if ($rFailed -eq 0L -and $rErrors -eq 0L -and $rSkipped -gt 0L -and ([long]$runObj.ExitCode -ne 0L -and [long]$runObj.ExitCode -ne 1L)) {
+            return $null
+        }
 
         $hasWec = $null -ne $runObj.PSObject.Properties['WorkerExitCodes']
         $wecArr = $null
@@ -495,6 +498,9 @@ function Test-QaRepeatOutcomesDeterministic {
                 }
                 if ([long]$code -ne 0L) {
                     $anyWorkerNonZero = $true
+                }
+                if ($rFailed -eq 0L -and $rErrors -eq 0L -and $rSkipped -gt 0L -and ([long]$code -ne 0L -and [long]$code -ne 1L)) {
+                    return $null
                 }
             }
             if (([long]$runObj.ExitCode -eq 0L) -eq $anyWorkerNonZero) {
@@ -1016,26 +1022,7 @@ function Clear-QaSingleWorkerNonDbEnv {
         $installOutStr = (@($installStdout, $installStderr) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
         Add-Content -LiteralPath $consoleLogPath -Value $installOutStr -Encoding UTF8
 
-        $jsonStart = $installStdout.IndexOf('{')
-        $jsonEnd = $installStdout.LastIndexOf('}')
-        $installJsonText = if ($jsonStart -ge 0 -and $jsonEnd -ge $jsonStart) {
-            $installStdout.Substring($jsonStart, $jsonEnd - $jsonStart + 1)
-        }
-        else {
-            $installStdout
-        }
-        $installResult = $null
-        try {
-            $installResult = $installJsonText | ConvertFrom-Json
-        }
-        catch {
-            throw "install-app.php produced invalid JSON (exit $installExit): $installOutStr"
-        }
-
-        $installedStrict = ($null -ne $installResult) -and $installResult.PSObject.Properties['installed'] -and ($installResult.installed -is [bool]) -and $installResult.installed
-        if ($installExit -ne 0 -or -not $installedStrict -or [string]::IsNullOrWhiteSpace([string]$installResult.adminUserId)) {
-            throw "Fresh install smoke failed (exit $installExit): $installOutStr"
-        }
+        $installResult = ConvertFrom-QaInstallAppOutput -StdoutText $installStdout -StderrText $installStderr -ExitCode $installExit -SafeDetailText $installOutStr
 
         Write-QaLog "Fresh install succeeded (version=$($installResult.version), adminUserId=$($installResult.adminUserId), elapsed=$($installResult.elapsedMs)ms)." 'Green'
 

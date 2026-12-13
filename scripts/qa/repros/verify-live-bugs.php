@@ -4658,7 +4658,12 @@ function runBug07ImportServiceRevertDeleteAcl(
     $ctrlRemainingActiveRows = (int) $em->getSqlExecutor()
         ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$ctrlContactId}' AND deleted = 0")
         ->fetchColumn();
-    $positiveControlRevertPassed = $ctrlRevertException === '' && $ctrlRemainingActiveRows === 0;
+    $ctrlRevertImportRemainingActive = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM import WHERE id = '{$ctrlImportId}' AND deleted = 0")
+        ->fetchColumn();
+    $positiveControlRevertPassed = $ctrlRevertException === ''
+        && $ctrlRemainingActiveRows === 0
+        && $ctrlRevertImportRemainingActive === 0;
 
     // Positive Control B: authorized removeDuplicates().
     $ctrlExistingContact = $em->createEntity(Contact::ENTITY_TYPE, [
@@ -4798,6 +4803,9 @@ function runBug07ImportServiceRevertDeleteAcl(
         ->fetchColumn();
     $userARevertRemainingAny = (int) $em->getSqlExecutor()
         ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userARevertContactId}'")
+        ->fetchColumn();
+    $userARevertImportRemainingActive = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM import WHERE id = '{$userARevertImportId}' AND deleted = 0")
         ->fetchColumn();
 
     // User A Sub-check 2: Import\Service::removeDuplicates() (scope-level Contact delete=no).
@@ -5146,7 +5154,8 @@ function runBug07ImportServiceRevertDeleteAcl(
     $userABlocked = $userARevertRemainingActive === 1
         && $userADupRemainingActive === 1
         && $userARevertThrewForbidden
-        && $userADupThrewForbidden;
+        && $userADupThrewForbidden
+        && $userARevertImportRemainingActive === 1;
     $userBBlocked = $userBRevertRemainingActive === 1
         && $userBDupRemainingActive === 1
         && $userBRevertThrewForbidden
@@ -5205,6 +5214,7 @@ function runBug07ImportServiceRevertDeleteAcl(
                     'contactId' => $ctrlContactId,
                     'revertException' => $ctrlRevertException,
                     'remainingActiveRows' => $ctrlRemainingActiveRows,
+                    'importRemainingActiveRows' => $ctrlRevertImportRemainingActive,
                 ],
                 'removeDuplicates' => [
                     'passed' => $positiveControlRemoveDupPassed,
@@ -5246,6 +5256,7 @@ function runBug07ImportServiceRevertDeleteAcl(
                     'exception' => $userARevertException,
                     'remainingActiveRows' => $userARevertRemainingActive,
                     'remainingAnyRows' => $userARevertRemainingAny,
+                    'importRemainingActiveRows' => $userARevertImportRemainingActive,
                 ],
                 'removeDuplicates' => [
                     'importId' => $userADupImportId,
@@ -6605,6 +6616,7 @@ function runBug14UserDeleteRestore2faWiped(
     $auth2FaAfter = (bool) $udAfterRestore->get('auth2FA');
     $methodAfter = $udAfterRestore->get('auth2FAMethod');
     $secretAfter = $udAfterRestore->get('auth2FATotpSecret');
+    $restoredUdId = $udAfterRestore->getId();
     $totalUdRows = (int) $freshEm->getSqlExecutor()
         ->execute("SELECT COUNT(*) FROM user_data WHERE user_id = '{$userId}'")
         ->fetchColumn();
@@ -6612,33 +6624,39 @@ function runBug14UserDeleteRestore2faWiped(
         ->execute("SELECT COUNT(*) FROM user_data WHERE user_id = '{$userId}' AND deleted = 0")
         ->fetchColumn();
 
-    if (!$auth2FaAfter || $methodAfter !== 'Totp' || $secretAfter !== $origTotpSecret) {
-        $status = 'REPRODUCED';
-    } elseif ($activeUdRows === 1) {
-        $status = 'FIXED';
-    } else {
-        $status = 'ERROR';
-    }
+    $status = reproEvaluateBug14Outcome(
+        $origUdDeletedOnDelete,
+        $auth2FaAfter,
+        $methodAfter,
+        $secretAfter,
+        $origTotpSecret,
+        $totalUdRows,
+        $activeUdRows,
+        $restoredUdId,
+        $origUdId,
+    );
 
     return [
         'bugId' => BUG_14_ID,
         'status' => $status,
-        'expected' => 'Restoring a soft-deleted User also restores their UserData so auth2FA=true, '
-            . 'auth2FAMethod=Totp, and auth2FATotpSecret remain intact (with 1 active user_data row).',
+        'expected' => 'Restoring a soft-deleted User also restores their original UserData row so auth2FA=true, '
+            . 'auth2FAMethod=Totp, and auth2FATotpSecret remain intact (with 1 total/active user_data row matching origUserDataId).',
         'actual' => sprintf(
             'After delete+restore of User %s: origUserDataDeletedOnDelete=%d, auth2FaAfter=%s, '
-            . 'methodAfter=%s, secretPreserved=%s, userDataRows(total=%d, active=%d).',
+            . 'methodAfter=%s, secretPreserved=%s, restoredIdMatchesOrig=%s, userDataRows(total=%d, active=%d).',
             $userId,
             $origUdDeletedOnDelete,
             $auth2FaAfter ? 'true' : 'false',
             is_string($methodAfter) ? $methodAfter : 'null',
             $secretAfter === $origTotpSecret ? 'YES' : 'NO',
+            $restoredUdId === $origUdId ? 'YES' : 'NO',
             $totalUdRows,
             $activeUdRows,
         ),
         'evidence' => [
             'userId' => $userId,
             'origUserDataId' => $origUdId,
+            'restoredUserDataId' => $restoredUdId,
             'origUdDeletedOnDelete' => $origUdDeletedOnDelete === 1,
             'auth2FaAfterRestore' => $auth2FaAfter,
             'auth2FaMethodAfterRestore' => is_string($methodAfter) ? $methodAfter : null,
@@ -6648,6 +6666,37 @@ function runBug14UserDeleteRestore2faWiped(
         ],
         'sourceFile' => $sourceFile,
     ];
+}
+
+/**
+ * Pure evaluator for BUG-14 (User soft-delete + restore preserving UserData 2FA).
+ * Rejects false-FIXED when User::delete() did not soft-delete the original UserData row,
+ * when duplicate UserData rows remain for the user, or when a replacement row ID was created.
+ */
+function reproEvaluateBug14Outcome(
+    int $origUdDeletedOnDelete,
+    bool $auth2FaAfter,
+    mixed $methodAfter,
+    mixed $secretAfter,
+    string $origTotpSecret,
+    int $totalUdRows,
+    int $activeUdRows,
+    string $restoredUdId,
+    string $origUdId,
+): string {
+    if (!$auth2FaAfter || $methodAfter !== 'Totp' || $secretAfter !== $origTotpSecret) {
+        return 'REPRODUCED';
+    }
+    if (
+        $origUdDeletedOnDelete === 1
+        && $activeUdRows === 1
+        && $totalUdRows === 1
+        && $restoredUdId === $origUdId
+    ) {
+        return 'FIXED';
+    }
+
+    return 'ERROR';
 }
 
 /**
@@ -26982,6 +27031,7 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
     $ownAcctV4 = $em->createEntity(Account::ENTITY_TYPE, [
         'name' => 'BUG61 Own Account Control',
         'website' => 'https://old-v4.example.test',
+        'description' => 'BUG61_OWN_SECRET_DESC_777',
         'assignedUserId' => $impUser->getId(),
     ]);
     $v4OwnCsv = "name,website\nBUG61 Own Account Control,https://updated-v4.example.test\n";
@@ -27090,11 +27140,144 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
     );
     $v4Row0Type = $v4Eval['row0Type'];
     $v4Row1Type = $v4Eval['row1Type'];
-    $v4Repro = $v4Eval['repro'];
-    $v4OutcomeOk = $v4Eval['outcomeOk'];
     $v4TotalErrRows = $v4Eval['totalErrRows'];
     $v4UnmappedErrRows = $v4Eval['unmappedErrRows'];
     $v4DuplicateRowIndex = $v4Eval['duplicateRowIndex'];
+
+    // V4b: Plain (non-wildcard) updateBy=['description'] against owned Account where description is read=no, edit=no.
+    // Guards against wildcard-only fixes that still allow exact-match lookup on field-level read=no attributes.
+    $v4bCsv = "description,website\n"
+        . "BUG61_OWN_SECRET_DESC_777,https://pwn-v4b-match.example.test\n"
+        . "BUG61_WRONG_SECRET_DESC_000,https://pwn-v4b-miss.example.test\n";
+    $v4bAtt = reproCreateCsvAttachment($impEm, 'bug61-oracle-plain-desc.csv', $v4bCsv);
+    /** @var ImportTool $v4bImport */
+    $v4bImport = $impApp->getInjectableFactory()->create(ImportTool::class);
+    $v4bBlockedBy = null;
+    $v4bUpdatedCount = 0;
+    $v4bCreatedCount = 0;
+    /** @var list<array{rowIndex: mixed, type: mixed}> $v4bErrTuples */
+    $v4bErrTuples = [];
+    $v4bImportId = null;
+    $v4bImportStatus = null;
+    try {
+        $v4bResult = $v4bImport
+            ->setUser($impLoggedUser)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttributeList(['description', 'website'])
+            ->setAttachmentId($v4bAtt->getId())
+            ->setParams(
+                ImportParams::create()
+                    ->withAction(ImportParams::ACTION_UPDATE)
+                    ->withHeaderRow(true)
+                    ->withUpdateBy([0])
+            )
+            ->run();
+
+        $v4bUpdatedCount = $v4bResult->getCountUpdated();
+        $v4bCreatedCount = $v4bResult->getCountCreated();
+        $v4bImportId = $v4bResult->getId();
+        if (is_string($v4bImportId) && $v4bImportId !== '') {
+            $v4bImportEntity = $em->getRDBRepositoryByClass(ImportEntity::class)->getById($v4bImportId);
+            if ($v4bImportEntity instanceof ImportEntity) {
+                $rawStatusB = $v4bImportEntity->getStatus();
+                $v4bImportStatus = is_string($rawStatusB) ? $rawStatusB : null;
+            }
+            $errRowsB = $em->getRDBRepositoryByClass(ImportError::class)
+                ->where(['importId' => $v4bImportId])
+                ->order('rowIndex')
+                ->find();
+            foreach ($errRowsB as $errRowB) {
+                $v4bErrTuples[] = [
+                    'rowIndex' => $errRowB->get('rowIndex'),
+                    'type' => $errRowB->get('type'),
+                ];
+            }
+        }
+    } catch (BadRequest|Forbidden $v4bBlockedEx) {
+        $v4bBlockedBy = $v4bBlockedEx::class;
+    }
+    $reloadedOwnV4b = $em->getRDBRepositoryByClass(Account::class)->getById($ownAcctV4->getId());
+    $v4bTargetUntouched = $reloadedOwnV4b instanceof Account
+        && $reloadedOwnV4b->get('website') === 'https://updated-v4.example.test'
+        && $reloadedOwnV4b->get('description') === 'BUG61_OWN_SECRET_DESC_777';
+    $v4bEval = reproEvaluateBug61V4Outcome(
+        $v4bBlockedBy !== null,
+        is_string($v4bImportId) ? $v4bImportId : null,
+        $v4bImportStatus,
+        $v4bErrTuples,
+        $v4bUpdatedCount,
+        $v4bCreatedCount,
+        $v4bTargetUntouched,
+    );
+
+    // V4c: Plain (non-wildcard) updateBy=['name'] probing forbidden victim Account vs nonexistent Account under read=own.
+    // Guards against record-level existence oracle (TYPE_NO_ACCESS vs TYPE_NOT_FOUND) on readable lookup fields.
+    $v4cCsv = "name\n"
+        . "BUG61 Victim Account\n"
+        . "BUG61_NONEXISTENT_ACCT_999\n";
+    $v4cAtt = reproCreateCsvAttachment($impEm, 'bug61-oracle-plain-name.csv', $v4cCsv);
+    /** @var ImportTool $v4cImport */
+    $v4cImport = $impApp->getInjectableFactory()->create(ImportTool::class);
+    $v4cBlockedBy = null;
+    $v4cUpdatedCount = 0;
+    $v4cCreatedCount = 0;
+    /** @var list<array{rowIndex: mixed, type: mixed}> $v4cErrTuples */
+    $v4cErrTuples = [];
+    $v4cImportId = null;
+    $v4cImportStatus = null;
+    try {
+        $v4cResult = $v4cImport
+            ->setUser($impLoggedUser)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttributeList(['name'])
+            ->setAttachmentId($v4cAtt->getId())
+            ->setParams(
+                ImportParams::create()
+                    ->withAction(ImportParams::ACTION_UPDATE)
+                    ->withHeaderRow(true)
+                    ->withUpdateBy([0])
+            )
+            ->run();
+
+        $v4cUpdatedCount = $v4cResult->getCountUpdated();
+        $v4cCreatedCount = $v4cResult->getCountCreated();
+        $v4cImportId = $v4cResult->getId();
+        if (is_string($v4cImportId) && $v4cImportId !== '') {
+            $v4cImportEntity = $em->getRDBRepositoryByClass(ImportEntity::class)->getById($v4cImportId);
+            if ($v4cImportEntity instanceof ImportEntity) {
+                $rawStatusC = $v4cImportEntity->getStatus();
+                $v4cImportStatus = is_string($rawStatusC) ? $rawStatusC : null;
+            }
+            $errRowsC = $em->getRDBRepositoryByClass(ImportError::class)
+                ->where(['importId' => $v4cImportId])
+                ->order('rowIndex')
+                ->find();
+            foreach ($errRowsC as $errRowC) {
+                $v4cErrTuples[] = [
+                    'rowIndex' => $errRowC->get('rowIndex'),
+                    'type' => $errRowC->get('type'),
+                ];
+            }
+        }
+    } catch (BadRequest|Forbidden $v4cBlockedEx) {
+        $v4cBlockedBy = $v4cBlockedEx::class;
+    }
+    $reloadedVictimV4c = $em->getRDBRepositoryByClass(Account::class)->getById($victimAcctId);
+    $v4cTargetUntouched = $reloadedVictimV4c instanceof Account
+        && $reloadedVictimV4c->get('name') === 'BUG61 Victim Account'
+        && $reloadedVictimV4c->get('description') === 'BUG61_SECRET_ORACLE_TOKEN_XYZ';
+    $v4cEval = reproEvaluateBug61V4Outcome(
+        $v4cBlockedBy !== null,
+        is_string($v4cImportId) ? $v4cImportId : null,
+        $v4cImportStatus,
+        $v4cErrTuples,
+        $v4cUpdatedCount,
+        $v4cCreatedCount,
+        $v4cTargetUntouched,
+    );
+
+    $v4Repro = $v4Eval['repro'] || $v4bEval['repro'] || $v4cEval['repro'];
+    $v4OutcomeOk = $v4Eval['outcomeOk'] && $v4bEval['outcomeOk'] && $v4cEval['outcomeOk'];
 
     $controlsOk = $v1PosOk && $v2PosOk && $v3PosOk && $v4PosOk && $v3OutcomeOk && $v4OutcomeOk;
     $anyBug = $v1Repro || $v2LeakedHash || $v3Repro || $v4Repro;
@@ -27115,7 +27298,7 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
             . 'cannot distinguish forbidden records via description* LIKE oracle (V4).',
         'actual' => sprintf(
             'ctrls(v1Pos=%s,v2Pos=%s,v3Pos=%s,v4Pos=%s,v3Out=%s,v4Out=%s); V1_occDescLeak=%s(409=%s,nameOk=%s); V2_occPwdHashLeak=%s; '
-            . 'V3_floatCorrupt=%s(multi=%s/%s,alpha=%s/%s,space=%s/%s,errs=%d); V4_likeOracle=%s(row0=%s,row1=%s,upd=%d,untouched=%s).',
+            . 'V3_floatCorrupt=%s(multi=%s/%s,alpha=%s/%s,space=%s/%s,errs=%d); V4_likeOracle=%s(a=%s/%s,b=%s/%s,c=%s/%s,upd=%d/%d/%d,untouched=%s/%s/%s).',
             $v1PosOk ? 'Y' : 'N',
             $v2PosOk ? 'Y' : 'N',
             $v3PosOk ? 'Y' : 'N',
@@ -27137,8 +27320,16 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
             $v4Repro ? 'REPRO' : 'FIXED',
             $v4Row0Type,
             $v4Row1Type,
+            $v4bEval['row0Type'],
+            $v4bEval['row1Type'],
+            $v4cEval['row0Type'],
+            $v4cEval['row1Type'],
             $v4UpdatedCount,
+            $v4bUpdatedCount,
+            $v4cUpdatedCount,
             $v4VictimUntouched ? 'Y' : 'N',
+            $v4bTargetUntouched ? 'Y' : 'N',
+            $v4cTargetUntouched ? 'Y' : 'N',
         ),
         'evidence' => [
             'v1' => [
@@ -27173,6 +27364,30 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
                 'duplicateRowIndex' => $v4DuplicateRowIndex,
                 'victimUntouched' => $v4VictimUntouched,
                 'reproduced' => $v4Repro,
+                'v4bPlainDesc' => [
+                    'outcomeOk' => $v4bEval['outcomeOk'],
+                    'blockedBy' => $v4bBlockedBy,
+                    'importId' => $v4bImportId,
+                    'importStatus' => $v4bImportStatus,
+                    'row0ErrorType' => $v4bEval['row0Type'],
+                    'row1ErrorType' => $v4bEval['row1Type'],
+                    'updatedCount' => $v4bUpdatedCount,
+                    'createdCount' => $v4bCreatedCount,
+                    'targetUntouched' => $v4bTargetUntouched,
+                    'reproduced' => $v4bEval['repro'],
+                ],
+                'v4cPlainName' => [
+                    'outcomeOk' => $v4cEval['outcomeOk'],
+                    'blockedBy' => $v4cBlockedBy,
+                    'importId' => $v4cImportId,
+                    'importStatus' => $v4cImportStatus,
+                    'row0ErrorType' => $v4cEval['row0Type'],
+                    'row1ErrorType' => $v4cEval['row1Type'],
+                    'updatedCount' => $v4cUpdatedCount,
+                    'createdCount' => $v4cCreatedCount,
+                    'targetUntouched' => $v4cTargetUntouched,
+                    'reproduced' => $v4cEval['repro'],
+                ],
             ],
         ],
         'sourceFile' => $sourceFile,
@@ -27240,7 +27455,9 @@ function reproEvaluateBug61V4Outcome(
 
     $row0Type = $errorTypes[1] ?? 'NONE';
     $row1Type = $errorTypes[2] ?? 'NONE';
-    $repro = ($row0Type !== $row1Type) || ($updatedCount > 0) || ($createdCount > 0) || !$victimUntouched;
+    $hasWriteOrMutation = ($updatedCount > 0) || ($createdCount > 0) || !$victimUntouched;
+    $oracleDiverged = ($importStatus === ImportEntity::STATUS_COMPLETE) && ($row0Type !== $row1Type);
+    $repro = $oracleDiverged || $hasWriteOrMutation;
     $allowedUniformTypes = [
         ImportError::TYPE_NOT_FOUND,
         ImportError::TYPE_NO_ACCESS,

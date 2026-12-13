@@ -1190,35 +1190,9 @@ try {
             Add-Content -LiteralPath $consoleLogPath -Value $installCombined -Encoding UTF8
         }
 
-        $jsonStart = $installStdout.IndexOf('{')
-        $jsonEnd = $installStdout.LastIndexOf('}')
-        $installJsonText = if ($jsonStart -ge 0 -and $jsonEnd -ge $jsonStart) {
-            $installStdout.Substring($jsonStart, $jsonEnd - $jsonStart + 1)
-        }
-        else {
-            $installStdout
-        }
-
-        $installResult = $null
-        if (-not [string]::IsNullOrWhiteSpace($installJsonText)) {
-            try {
-                $installResult = $installJsonText | ConvertFrom-Json
-            }
-            catch {
-                throw "install-app.php produced invalid JSON (exit $installExit): $installCombined"
-            }
-        }
-        if ($null -eq $installResult) {
-            throw "install-app.php produced no JSON output (exit $installExit): $installCombined"
-        }
-
-        $rawInstalledFlag = Get-QaJsonProperty -Object $installResult -Name 'installed'
-        $installedFlag = ($rawInstalledFlag -is [bool]) -and $rawInstalledFlag
-        $installedAdminId = [string](Get-QaJsonProperty -Object $installResult -Name 'adminUserId')
-        $installElapsedMs = [int](Get-QaJsonProperty -Object $installResult -Name 'elapsedMs')
-        if ($installExit -ne 0 -or -not $installedFlag -or [string]::IsNullOrWhiteSpace($installedAdminId)) {
-            throw "Fresh install failed (exit $installExit): $installCombined"
-        }
+        $installResult = ConvertFrom-QaInstallAppOutput -StdoutText $installStdout -StderrText $installStderr -ExitCode $installExit -SafeDetailText $installCombined
+        $installedAdminId = [string]$installResult.adminUserId
+        $installElapsedMs = [long]$installResult.elapsedMs
 
         Write-QaSmokeLog "Fresh install succeeded (version=$espoVersion, adminUserId=$installedAdminId, elapsed=${installElapsedMs}ms)." 'Green'
 

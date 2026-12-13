@@ -2143,6 +2143,77 @@ function Format-QaOverlayExportedFile {
     }
 }
 
+function Remove-QaOverlayFileAndPruneEmptyParents {
+    param(
+        [Parameter(Mandatory = $true)][string]$PackageDir,
+        [Parameter(Mandatory = $true)][string]$FilePath
+    )
+
+    $pkgFull = [System.IO.Path]::GetFullPath($PackageDir).TrimEnd('\', '/')
+    $pkgPrefix = $pkgFull + [System.IO.Path]::DirectorySeparatorChar
+    $fileFull = [System.IO.Path]::GetFullPath($FilePath)
+    if (-not $fileFull.StartsWith($pkgPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to remove overlay path outside package root '$pkgFull': $FilePath"
+    }
+
+    $removed = $false
+    if (Test-Path -LiteralPath $fileFull -PathType Leaf) {
+        Remove-Item -LiteralPath $fileFull -Force
+        $removed = $true
+    }
+
+    $protectedRoots = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($pr in @(
+        'application',
+        'application\Espo',
+        'application\Espo\Modules',
+        'custom',
+        'custom\Espo',
+        'custom\Espo\Modules',
+        'custom\Espo\Custom',
+        'install',
+        'public',
+        'html',
+        'bin',
+        'client',
+        'client\custom'
+    )) {
+        [void]$protectedRoots.Add($pr)
+    }
+
+    $curDir = Split-Path -Parent $fileFull
+    while (-not [string]::IsNullOrWhiteSpace($curDir)) {
+        $curFull = [System.IO.Path]::GetFullPath($curDir).TrimEnd('\', '/')
+        if ([string]::Equals($curFull, $pkgFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+            break
+        }
+        if (-not $curFull.StartsWith($pkgPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            break
+        }
+        $relDir = $curFull.Substring($pkgPrefix.Length).Replace('/', '\')
+        if ($protectedRoots.Contains($relDir)) {
+            break
+        }
+        if (-not (Test-Path -LiteralPath $curFull -PathType Container)) {
+            $curDir = Split-Path -Parent $curFull
+            continue
+        }
+        $children = @(Get-ChildItem -LiteralPath $curFull -Force -ErrorAction SilentlyContinue)
+        if ($children.Count -gt 0) {
+            break
+        }
+        try {
+            [System.IO.Directory]::Delete($curFull, $false)
+        }
+        catch {
+            break
+        }
+        $curDir = Split-Path -Parent $curFull
+    }
+
+    return $removed
+}
+
 function Get-QaRepoBuildFingerprint {
     param(
         [string]$RepoRoot = (Get-QaRepoRoot)
@@ -4117,4 +4188,80 @@ function Assert-QaEnvironmentPreflight {
         PhpVersion = $phpVersion
         ExitCode   = $envExit
     }
+}
+
+function ConvertFrom-QaInstallAppOutput {
+    param(
+        [AllowEmptyString()][string]$StdoutText = '',
+        [AllowEmptyString()][string]$StderrText = '',
+        [int]$ExitCode = 0,
+        [AllowEmptyString()][string]$SafeDetailText = ''
+    )
+
+    $trimmedOut = $StdoutText.Trim()
+    $trimmedErr = $StderrText.Trim()
+    $detail = if (-not [string]::IsNullOrWhiteSpace($SafeDetailText)) {
+        $SafeDetailText
+    }
+    else {
+        (@($trimmedOut, $trimmedErr) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
+    }
+
+    if ($ExitCode -ne 0) {
+        throw "install-app.php exited with code ${ExitCode}: $detail"
+    }
+
+    if (
+        (-not [string]::IsNullOrWhiteSpace($trimmedErr)) -and
+        ($trimmedErr -match '(?im)(?:\b(?:Fatal error|Parse error|Core Error|Core Warning|Compile error|Unable to initialize module|Allowed memory size of \d+ bytes exhausted)\b|\b(?:PHP Startup|PHP Warning|PHP Notice|PHP Deprecated):|^\s*(?:Warning|Notice|Deprecated):|\bUncaught\s+[A-Za-z_\\][A-Za-z0-9_\\]*)')
+    ) {
+        $errSource = if (-not [string]::IsNullOrWhiteSpace($SafeDetailText)) { $SafeDetailText } else { $trimmedErr }
+        $errSnippet = if ($errSource.Length -gt 400) { $errSource.Substring(0, 400) + '...' } else { $errSource }
+        throw "install-app.php emitted PHP startup/warning/fatal/uncaught error on stderr (exit $ExitCode): $errSnippet"
+    }
+
+    if ([string]::IsNullOrWhiteSpace($trimmedOut) -or (-not $trimmedOut.StartsWith('{')) -or (-not $trimmedOut.EndsWith('}'))) {
+        throw "install-app.php emitted non-JSON stdout prefix/suffix or empty output (exit $ExitCode): $detail"
+    }
+
+    $parsed = $null
+    try {
+        $parsed = $trimmedOut | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        throw "install-app.php produced invalid JSON (exit $ExitCode): $detail"
+    }
+    if ($null -eq $parsed -or $parsed -isnot [PSCustomObject]) {
+        throw "install-app.php returned non-object JSON (exit $ExitCode): $detail"
+    }
+
+    if (-not $parsed.PSObject.Properties['installed'] -or ($parsed.installed -isnot [bool]) -or (-not $parsed.installed)) {
+        throw "Fresh install failed (installed != true, exit $ExitCode): $detail"
+    }
+    if ($parsed.PSObject.Properties['error'] -and $null -ne $parsed.error) {
+        if (($parsed.error -isnot [string]) -or (-not [string]::IsNullOrWhiteSpace($parsed.error))) {
+            throw "Fresh install reported top-level error alongside installed=true (exit $ExitCode): $detail"
+        }
+    }
+    if (-not $parsed.PSObject.Properties['adminUserId'] -or ($parsed.adminUserId -isnot [string]) -or [string]::IsNullOrWhiteSpace($parsed.adminUserId)) {
+        throw "Fresh install returned missing or non-string adminUserId (exit $ExitCode): $detail"
+    }
+    if (
+        -not $parsed.PSObject.Properties['version'] -or
+        ($parsed.version -isnot [string]) -or
+        [string]::IsNullOrWhiteSpace($parsed.version) -or
+        $parsed.version.Trim() -eq '@@version'
+    ) {
+        throw "Fresh install returned missing, placeholder, or non-string version (exit $ExitCode): $detail"
+    }
+    if (
+        -not $parsed.PSObject.Properties['elapsedMs'] -or
+        $null -eq $parsed.elapsedMs -or
+        ((-not ($parsed.elapsedMs -is [int])) -and (-not ($parsed.elapsedMs -is [long]))) -or
+        ([long]$parsed.elapsedMs -lt 0L)
+    ) {
+        throw "Fresh install returned missing, negative, or non-integer elapsedMs (exit $ExitCode): $detail"
+    }
+
+    return $parsed
 }

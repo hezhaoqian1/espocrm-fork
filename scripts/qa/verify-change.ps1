@@ -650,8 +650,7 @@ function Build-VcOverlayPackage {
                 [void]$syncedPaths.Add($dirtyRel)
                 $appliedCount++
             }
-            elseif (Test-Path -LiteralPath $destFile -PathType Leaf) {
-                Remove-Item -LiteralPath $destFile -Force
+            elseif (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $DestinationDir -FilePath $destFile) {
                 [void]$syncedPaths.Add($dirtyRel)
                 $appliedCount++
             }
@@ -671,8 +670,7 @@ function Build-VcOverlayPackage {
             $destFile = Join-Path $DestinationDir ($relPath -replace '/', '\')
 
             if ($st -eq 'D') {
-                if (Test-Path -LiteralPath $destFile -PathType Leaf) {
-                    Remove-Item -LiteralPath $destFile -Force
+                if (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $DestinationDir -FilePath $destFile) {
                     $appliedCount++
                 }
             }

@@ -191,22 +191,104 @@ function Test-LiveReproStdoutNoise {
         [AllowEmptyString()][string]$StderrText = ''
     )
 
+    $effectiveStart = -1
+    $effectiveEnd = -1
+    $effectiveSlice = ''
+
+    # Validate caller-supplied span first; if invalid (e.g. PHP stack trace `#0 {main}` or leading `{...}` warning
+    # hijacked naive IndexOf('{')/LastIndexOf('}')), scan balanced JSON-string-aware top-level `{...}` spans.
+    if ($JsonStart -ge 0 -and $JsonEnd -ge $JsonStart -and $JsonEnd -lt $StdoutText.Length) {
+        $cand = $StdoutText.Substring($JsonStart, $JsonEnd - $JsonStart + 1)
+        try {
+            $parsedCand = $cand | ConvertFrom-Json -ErrorAction Stop
+            if ($null -ne $parsedCand -and $parsedCand -is [PSCustomObject]) {
+                $effectiveStart = $JsonStart
+                $effectiveEnd = $JsonEnd
+                $effectiveSlice = $cand
+            }
+        }
+        catch {
+            $effectiveStart = -1
+        }
+    }
+
+    if ($effectiveStart -lt 0 -and -not [string]::IsNullOrWhiteSpace($StdoutText)) {
+        $len = $StdoutText.Length
+        $i = 0
+        while ($i -lt $len) {
+            if ($StdoutText[$i] -ne '{') {
+                $i++
+                continue
+            }
+            $depth = 0
+            $inStr = $false
+            $escaped = $false
+            $spanEnd = -1
+            for ($j = $i; $j -lt $len; $j++) {
+                $ch = $StdoutText[$j]
+                if ($inStr) {
+                    if ($escaped) {
+                        $escaped = $false
+                    }
+                    elseif ($ch -eq '\') {
+                        $escaped = $true
+                    }
+                    elseif ($ch -eq '"') {
+                        $inStr = $false
+                    }
+                    continue
+                }
+                if ($ch -eq '"') {
+                    $inStr = $true
+                }
+                elseif ($ch -eq '{') {
+                    $depth++
+                }
+                elseif ($ch -eq '}') {
+                    $depth--
+                    if ($depth -eq 0) {
+                        $spanEnd = $j
+                        break
+                    }
+                }
+            }
+            if ($spanEnd -ge $i) {
+                $candSpan = $StdoutText.Substring($i, $spanEnd - $i + 1)
+                try {
+                    $parsedSpan = $candSpan | ConvertFrom-Json -ErrorAction Stop
+                    if ($null -ne $parsedSpan -and $parsedSpan -is [PSCustomObject]) {
+                        $effectiveStart = $i
+                        $effectiveEnd = $spanEnd
+                        $effectiveSlice = $candSpan
+                        break
+                    }
+                }
+                catch {
+                }
+                $i++
+            }
+            else {
+                $i++
+            }
+        }
+    }
+
     $combinedParts = [System.Collections.Generic.List[string]]::new()
-    if ($JsonStart -lt 0 -or $JsonEnd -lt $JsonStart) {
+    if ($effectiveStart -lt 0 -or $effectiveEnd -lt $effectiveStart) {
         $wholeOut = $StdoutText.Trim()
         if (-not [string]::IsNullOrWhiteSpace($wholeOut)) {
             $combinedParts.Add($wholeOut)
         }
     }
     else {
-        if ($JsonStart -gt 0 -and $JsonStart -le $StdoutText.Length) {
-            $prefix = $StdoutText.Substring(0, $JsonStart).Trim()
+        if ($effectiveStart -gt 0 -and $effectiveStart -le $StdoutText.Length) {
+            $prefix = $StdoutText.Substring(0, $effectiveStart).Trim()
             if (-not [string]::IsNullOrWhiteSpace($prefix)) {
                 $combinedParts.Add($prefix)
             }
         }
-        if ($JsonEnd -ge 0 -and ($JsonEnd + 1) -lt $StdoutText.Length) {
-            $suffix = $StdoutText.Substring($JsonEnd + 1).Trim()
+        if ($effectiveEnd -ge 0 -and ($effectiveEnd + 1) -lt $StdoutText.Length) {
+            $suffix = $StdoutText.Substring($effectiveEnd + 1).Trim()
             if (-not [string]::IsNullOrWhiteSpace($suffix)) {
                 $combinedParts.Add($suffix)
             }
@@ -219,12 +301,15 @@ function Test-LiveReproStdoutNoise {
 
     $combinedNoise = ($combinedParts -join "`n").Trim()
     $hasNoise = -not [string]::IsNullOrWhiteSpace($combinedNoise)
-    $hasFatalNoise = $hasNoise -and ($combinedNoise -match '(?i)\b(?:Fatal error|Parse error|Uncaught\s+[A-Za-z0-9_\\]*(?:Error|Exception)|Core Warning|Compile error|Unable to initialize module)\b')
+    $hasFatalNoise = $hasNoise -and ($combinedNoise -match '(?i)(?:\b(?:Fatal error|Parse error|Core Error|Core Warning|Compile error|Unable to initialize module|Allowed memory size of \d+ bytes exhausted)\b|\bPHP Startup:|\bUncaught\s+[A-Za-z_\\][A-Za-z0-9_\\]*)')
 
     return [PSCustomObject]@{
         HasNoise      = $hasNoise
         HasFatalNoise = $hasFatalNoise
         NoiseExcerpt  = if ($combinedNoise.Length -gt 400) { $combinedNoise.Substring(0, 400) + '...' } else { $combinedNoise }
+        JsonStart     = $effectiveStart
+        JsonEnd       = $effectiveEnd
+        JsonSlice     = $effectiveSlice
     }
 }
 
@@ -584,8 +669,7 @@ try {
                         [void]$syncedPaths.Add($dirtyRel)
                         $overlaid++
                     }
-                    elseif (Test-Path -LiteralPath $destFile -PathType Leaf) {
-                        Remove-Item -LiteralPath $destFile -Force
+                    elseif (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $reproInstallDir -FilePath $destFile) {
                         [void]$syncedPaths.Add($dirtyRel)
                         $overlaid++
                     }
@@ -605,8 +689,7 @@ try {
                     if ($syncedPaths.Contains($relPath)) { continue }
                     $destFile = Join-Path $reproInstallDir ($relPath -replace '/', '\')
                     if ($st -eq 'D') {
-                        if (Test-Path -LiteralPath $destFile -PathType Leaf) {
-                            Remove-Item -LiteralPath $destFile -Force
+                        if (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $reproInstallDir -FilePath $destFile) {
                             $overlaid++
                         }
                     }
@@ -709,7 +792,10 @@ try {
             throw "verify-live-bugs.php emitted fatal/uncaught PHP noise on stdout/stderr (exit=$phpExitCode): $($stdoutNoise.NoiseExcerpt)"
         }
     }
-    $jsonSlice = if ($jsonStart -ge 0 -and $jsonEnd -ge $jsonStart) {
+    $jsonSlice = if (-not [string]::IsNullOrWhiteSpace($stdoutNoise.JsonSlice)) {
+        $stdoutNoise.JsonSlice
+    }
+    elseif ($jsonStart -ge 0 -and $jsonEnd -ge $jsonStart) {
         $stdoutText.Substring($jsonStart, $jsonEnd - $jsonStart + 1)
     }
     else {
