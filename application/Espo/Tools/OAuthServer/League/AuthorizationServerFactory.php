@@ -91,6 +91,8 @@ class AuthorizationServerFactory
             throw new Error("Error occurred.", previous: $e);
         }
 
+        $grant->setRefreshTokenTTL($this->configDataProvider->getRefreshTokenTtl());
+
         $server->enableGrantType(
             grantType: $grant,
             accessTokenTTL: $this->configDataProvider->getAccessTokenTtl(),

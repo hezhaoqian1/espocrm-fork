@@ -31,7 +31,9 @@ namespace Espo\Tools\OAuthServer\League\Repositories;
 
 use Espo\Core\Field\DateTime;
 use Espo\Core\Field\Link;
+use Espo\Core\Name\Field;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\OAuthServer\Entities\RefreshToken;
 use Espo\Tools\OAuthServer\League\Entities\AccessTokenEntity;
 use Espo\Tools\OAuthServer\League\Entities\RefreshTokenEntity;
@@ -40,6 +42,7 @@ use Espo\Tools\OAuthServer\Repository\RefreshTokenRepository as RefreshTokenRepo
 use Espo\Tools\OAuthServer\Utils\IdentifierHasher;
 use InvalidArgumentException;
 use League\OAuth2\Server\Entities\RefreshTokenEntityInterface;
+use League\OAuth2\Server\Exception\OAuthServerException;
 use League\OAuth2\Server\Repositories\RefreshTokenRepositoryInterface;
 use RuntimeException;
 use SensitiveParameter;
@@ -93,24 +96,51 @@ class RefreshTokenRepository implements RefreshTokenRepositoryInterface
     }
 
     /**
-     * @todo Delay?
+     * @throws OAuthServerException
      */
     public function revokeRefreshToken(#[SensitiveParameter] string $tokenId): void
     {
-        $token = $this->repository->getActiveByIdentifier($tokenId);
+        $hash = $this->hasher->hash($tokenId);
 
-        if (!$token || $token->isRevoked()) {
-            return;
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(RefreshToken::ENTITY_TYPE)
+            ->set([
+                RefreshToken::FIELD_STATUS => RefreshToken::STATUS_REVOKED,
+                Field::MODIFIED_AT => DateTime::createNow()->toString(),
+            ])
+            ->where([
+                RefreshToken::FIELD_HASH => $hash,
+                RefreshToken::FIELD_STATUS => RefreshToken::STATUS_ACTIVE,
+                Attribute::DELETED => false,
+            ])
+            ->build();
+
+        $sth = $this->entityManager->getQueryExecutor()->execute($query);
+
+        if ($sth->rowCount() !== 1) {
+            throw OAuthServerException::invalidRefreshToken('Refresh token has already been used or revoked.');
         }
-
-        $token->setRevoked();
-
-        $this->entityManager->saveEntity($token);
     }
 
     public function isRefreshTokenRevoked(#[SensitiveParameter] string $tokenId): bool
     {
-        $entity = $this->repository->getActiveByIdentifier($tokenId);
+        if ($this->entityManager->getTransactionManager()->getLevel() > 0) {
+            $hash = $this->hasher->hash($tokenId);
+
+            $entity = $this->entityManager
+                ->getRDBRepositoryByClass(RefreshToken::class)
+                ->select([Attribute::ID, RefreshToken::FIELD_STATUS])
+                ->where([
+                    RefreshToken::FIELD_HASH => $hash,
+                    RefreshToken::FIELD_STATUS => RefreshToken::STATUS_ACTIVE,
+                ])
+                ->forUpdate()
+                ->findOne();
+        } else {
+            $entity = $this->repository->getActiveByIdentifier($tokenId);
+        }
 
         if (!$entity) {
             return true;

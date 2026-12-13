@@ -29,11 +29,14 @@
 
 namespace Espo\Tools\OAuthServer\League\Repositories;
 
+use Espo\Entities\User;
+use Espo\ORM\EntityManager;
 use Espo\Tools\OAuthServer\League\Entities\ScopeEntity;
 use Espo\Tools\OAuthServer\Repository\ClientRepository as ClientRepositoryInternal;
 use Espo\Tools\OAuthServer\Scope\UserAvailableScopesFilter;
 use Espo\Tools\OAuthServer\Scope\ScopeValidator;
 use League\OAuth2\Server\Entities\ClientEntityInterface;
+use League\OAuth2\Server\Exception\OAuthServerException;
 use League\OAuth2\Server\Repositories\ScopeRepositoryInterface;
 
 class ScopeRepository implements ScopeRepositoryInterface
@@ -42,6 +45,7 @@ class ScopeRepository implements ScopeRepositoryInterface
         private ScopeValidator $scopeValidator,
         private UserAvailableScopesFilter $userAvailableScopesProvider,
         private ClientRepositoryInternal $clientRepository,
+        private EntityManager $entityManager,
     ) {}
 
     /**
@@ -58,6 +62,7 @@ class ScopeRepository implements ScopeRepositoryInterface
 
     /**
      * @inheritDoc
+     * @throws OAuthServerException
      */
     public function finalizeScopes(
         array $scopes,
@@ -70,19 +75,31 @@ class ScopeRepository implements ScopeRepositoryInterface
         $client = $this->clientRepository->getActiveByIdentifier($clientEntity->getIdentifier());
 
         if (!$client) {
-            return [];
+            throw OAuthServerException::invalidGrant('Client is not active.');
         }
 
         $scopes = array_filter($scopes, fn ($scope) => in_array($scope->getIdentifier(), $client->getScopes()));
         $scopes = array_values($scopes);
 
-        if (!$userIdentifier) {
+        if ($userIdentifier === null || $userIdentifier === '') {
             return $scopes;
+        }
+
+        $user = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->getById($userIdentifier);
+
+        if (
+            !$user ||
+            !$user->isActive() ||
+            !($user->isRegular() || $user->getType() === User::TYPE_ADMIN)
+        ) {
+            throw OAuthServerException::invalidGrant('User is not active or not allowed.');
         }
 
         $ids = array_map(fn ($it) => $it->getIdentifier(), $scopes);
 
-        $availableIds = $this->userAvailableScopesProvider->filter($userIdentifier, $ids);
+        $availableIds = $this->userAvailableScopesProvider->filterForUser($user, $ids);
 
         $scopes = array_filter($scopes, fn ($scope) => in_array($scope->getIdentifier(), $availableIds));
 

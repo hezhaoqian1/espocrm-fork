@@ -35,6 +35,7 @@ use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Entities\User;
+use Espo\ORM\EntityManager;
 use Espo\Tools\OAuthServer\Entities\Client;
 use Espo\Tools\OAuthServer\League\AuthorizationRequestStorage;
 use Espo\Tools\OAuthServer\League\AuthorizationServerFactory;
@@ -60,6 +61,7 @@ class AuthorizationService
         private ClientRepositoryInternal $clientRepository,
         private UserValidation $userValidation,
         private ScopeValidator $scopeValidator,
+        private EntityManager $entityManager,
     ) {}
 
     /**
@@ -136,7 +138,12 @@ class AuthorizationService
         $server = $this->authorizationServerFactory->create();
 
         try {
-            return $server->respondToAccessTokenRequest($request, $response);
+            /** @var ResponseInterface $tokenResponse */
+            $tokenResponse = $this->entityManager->getTransactionManager()->run(
+                fn (): ResponseInterface => $server->respondToAccessTokenRequest($request, $response)
+            );
+
+            return $tokenResponse;
         } catch (OAuthServerException $e) {
             return $e->generateHttpResponse($response);
         }
@@ -165,6 +172,10 @@ class AuthorizationService
         try {
             $this->userValidation->assertValid($user);
         } catch (Forbidden) {
+            $this->throwUserIsNotAllowed($authorizationRequest);
+        }
+
+        if (!$user->isActive()) {
             $this->throwUserIsNotAllowed($authorizationRequest);
         }
 
