@@ -76,7 +76,9 @@ class UpcomingService
     private const int MAX_BACKFILL_PAGES = 10;
     private const int MAX_SCAN_BATCH_SIZE = 50;
     private const int ZERO_MAX_SIZE_BATCH_SIZE = 20;
-    private const int MAX_TOTAL_SCAN_PAGES = 20;
+    private const int MAX_PRE_OFFSET_SCAN = 100;
+    private const int MAX_HYDRATION_OVERHEAD = 150;
+    private const int MAX_DIRECT_HYDRATION_BUDGET = 400;
 
     public function __construct(
         private WhereConverterFactory $whereConverterFactory,
@@ -203,7 +205,9 @@ class UpcomingService
             $seenKeys = [];
             $rawOffset = 0;
             $seenReadable = 0;
+            $deniedCount = 0;
             $reachedEnd = false;
+            $maxZeroScanRows = self::MAX_BACKFILL_PAGES * self::ZERO_MAX_SIZE_BATCH_SIZE;
 
             for ($page = 0; $page < self::MAX_BACKFILL_PAGES; $page++) {
                 $unionQuery = (clone $orderedBuilder)
@@ -239,6 +243,8 @@ class UpcomingService
                     $entity = $this->entityManager->getEntityById($itemEntityType, $itemId);
 
                     if (!$entity || !$this->acl->tryCheck($entity, Table::ACTION_READ)) {
+                        $deniedCount++;
+
                         continue;
                     }
 
@@ -246,6 +252,13 @@ class UpcomingService
                 }
 
                 $rawOffset += $batchCount;
+
+                // If totalCount exceeds the bounded probe window and zero rows in the first
+                // batch were denied/deleted, SQL strict access control is exact — return totalCount.
+                if ($page === 0 && $totalCount > $maxZeroScanRows && $deniedCount === 0 && $seenReadable > 0) {
+                    /** @var RecordCollection<Entity> */
+                    return RecordCollection::create($collection, $totalCount);
+                }
 
                 if ($batchCount < self::ZERO_MAX_SIZE_BATCH_SIZE || $rawOffset >= $totalCount || !$sawNewRow) {
                     $reachedEnd = $batchCount < self::ZERO_MAX_SIZE_BATCH_SIZE || $rawOffset >= $totalCount;
@@ -262,22 +275,126 @@ class UpcomingService
             return RecordCollection::create($collection, $effectiveTotal);
         }
 
+        // Fast direct-offset path for deep offsets (> MAX_PRE_OFFSET_SCAN): avoids hard
+        // 1,000-row truncation for authorized users and prevents 4,000-query N+1 DoS when
+        // offset exceeds totalCount.
+        if ($offset > self::MAX_PRE_OFFSET_SCAN) {
+            if ($offset >= $totalCount) {
+                /** @var RecordCollection<Entity> */
+                return RecordCollection::create($collection, $totalCount);
+            }
+
+            /** @var array<string, true> $seenKeys */
+            $seenKeys = [];
+            $rawOffset = $offset;
+            $deniedCount = 0;
+            $hydratedCount = 0;
+            $hasMoreReadable = false;
+            $reachedEnd = false;
+            $batchSize = min(max($maxSize + 1, 20), self::MAX_SCAN_BATCH_SIZE);
+            $maxHydrations = min($maxSize + 1 + self::MAX_HYDRATION_OVERHEAD, self::MAX_DIRECT_HYDRATION_BUDGET);
+
+            while ($hydratedCount < $maxHydrations) {
+                $remainingBudget = $maxHydrations - $hydratedCount;
+                $limit = min($batchSize, $remainingBudget);
+
+                $unionQuery = (clone $orderedBuilder)
+                    ->limit($rawOffset, $limit)
+                    ->build();
+
+                $sth = $this->entityManager->getQueryExecutor()->execute($unionQuery);
+                $rows = $sth->fetchAll(PDO::FETCH_ASSOC) ?: [];
+                $batchCount = count($rows);
+
+                if ($batchCount === 0) {
+                    $reachedEnd = true;
+
+                    break;
+                }
+
+                $sawNewRow = false;
+
+                foreach ($rows as $row) {
+                    /** @var string $itemEntityType */
+                    $itemEntityType = $row['entityType'];
+                    /** @var string $itemId */
+                    $itemId = $row['id'];
+                    $rowKey = $itemEntityType . ':' . $itemId;
+
+                    if (isset($seenKeys[$rowKey])) {
+                        continue;
+                    }
+
+                    $seenKeys[$rowKey] = true;
+                    $sawNewRow = true;
+                    $hydratedCount++;
+
+                    $entity = $this->entityManager->getEntityById($itemEntityType, $itemId);
+
+                    if (!$entity || !$this->acl->tryCheck($entity, Table::ACTION_READ)) {
+                        $deniedCount++;
+
+                        continue;
+                    }
+
+                    if (count($collection) < $maxSize) {
+                        if (
+                            $entity instanceof CoreEntity &&
+                            $entity->hasLinkParentField(Field::PARENT)
+                        ) {
+                            $this->loadParentNameSafely($entity, $itemEntityType);
+                        }
+
+                        $this->serviceContainer->get($itemEntityType)->prepareEntityForOutput($entity);
+
+                        $collection->append($entity);
+                    } else {
+                        $hasMoreReadable = true;
+
+                        break 2;
+                    }
+                }
+
+                $rawOffset += $batchCount;
+
+                if ($batchCount < $limit || $rawOffset >= $totalCount || !$sawNewRow) {
+                    $reachedEnd = $batchCount < $limit || $rawOffset >= $totalCount;
+
+                    break;
+                }
+            }
+
+            if ($deniedCount === 0) {
+                $effectiveTotal = $totalCount;
+            } elseif ($reachedEnd) {
+                $effectiveTotal = count($collection) > 0 ? $offset + count($collection) : 0;
+            } elseif ($hasMoreReadable) {
+                $effectiveTotal = count($collection) > 0 ? RecordCollection::TOTAL_HAS_MORE : 0;
+            } else {
+                $effectiveTotal = count($collection) > 0 ? RecordCollection::TOTAL_HAS_MORE : 0;
+            }
+
+            /** @var RecordCollection<Entity> */
+            return RecordCollection::create($collection, $effectiveTotal);
+        }
+
         /** @var array<string, true> $seenKeys */
         $seenKeys = [];
         $targetReadable = $offset + $maxSize + 1;
-        $batchSize = max($maxSize, min($targetReadable, self::MAX_SCAN_BATCH_SIZE));
-        $maxPages = min(
-            self::MAX_TOTAL_SCAN_PAGES,
-            (int) ceil($targetReadable / $batchSize) + self::MAX_BACKFILL_PAGES
-        );
+        $batchSize = min(max($maxSize + 1, 20), self::MAX_SCAN_BATCH_SIZE);
+        $maxHydrations = min($targetReadable + self::MAX_HYDRATION_OVERHEAD, self::MAX_DIRECT_HYDRATION_BUDGET);
         $rawOffset = 0;
         $seenReadable = 0;
+        $hydratedCount = 0;
         $hasMoreReadable = false;
         $reachedEnd = false;
 
-        for ($page = 0; $page < $maxPages; $page++) {
+        while ($hydratedCount < $maxHydrations) {
+            $remainingBudget = $maxHydrations - $hydratedCount;
+            $limit = min($batchSize, $remainingBudget);
+
             $unionQuery = (clone $orderedBuilder)
-                ->limit($rawOffset, $batchSize)
+                ->limit($rawOffset, $limit)
                 ->build();
 
             $sth = $this->entityManager->getQueryExecutor()->execute($unionQuery);
@@ -306,6 +423,7 @@ class UpcomingService
 
                 $seenKeys[$rowKey] = true;
                 $sawNewRow = true;
+                $hydratedCount++;
 
                 $entity = $this->entityManager->getEntityById($itemEntityType, $itemId);
 
@@ -337,8 +455,8 @@ class UpcomingService
 
             $rawOffset += $batchCount;
 
-            if ($batchCount < $batchSize || $rawOffset >= $totalCount || !$sawNewRow) {
-                $reachedEnd = $batchCount < $batchSize || $rawOffset >= $totalCount;
+            if ($batchCount < $limit || $rawOffset >= $totalCount || !$sawNewRow) {
+                $reachedEnd = $batchCount < $limit || $rawOffset >= $totalCount;
 
                 break;
             }

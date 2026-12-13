@@ -797,15 +797,32 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
             return;
         }
 
-        $targetType = $note->get($field . 'Type');
-
-        if (!is_string($targetType) || $targetType === '') {
-            return;
-        }
-
         $aclManager = $this->tryGetAclManager($user);
 
         if (!$aclManager) {
+            $note->clear($nameAttr);
+
+            return;
+        }
+
+        $noteForbiddenFields = $aclManager->getScopeForbiddenFieldList($user, Note::ENTITY_TYPE);
+        $noteForbiddenAttrs = $aclManager->getScopeForbiddenAttributeList($user, Note::ENTITY_TYPE);
+        $noteForbiddenLinks = $aclManager->getScopeForbiddenLinkList($user, Note::ENTITY_TYPE);
+
+        if (
+            !$aclManager->checkField($user, Note::ENTITY_TYPE, $field, Table::ACTION_READ) ||
+            in_array($field, $noteForbiddenFields, true) ||
+            in_array($nameAttr, $noteForbiddenAttrs, true) ||
+            in_array($field, $noteForbiddenLinks, true)
+        ) {
+            $note->clear($nameAttr);
+
+            return;
+        }
+
+        $targetType = $note->get($field . 'Type');
+
+        if (!is_string($targetType) || $targetType === '') {
             $note->clear($nameAttr);
 
             return;
@@ -849,7 +866,8 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
         }
 
         if ($this->metadata->get(['entityDefs', $entityType, 'fields', Field::NAME, 'type']) === 'personName') {
-            $format = $this->config?->get('personNameFormat');
+            $rawFormat = $this->config?->get('personNameFormat');
+            $format = is_string($rawFormat) && $rawFormat !== '' ? $rawFormat : 'firstLast';
             $nameParts = ($format === 'firstLast' || $format === 'lastFirst')
                 ? ['firstName', 'lastName']
                 : ['firstName', 'middleName', 'lastName'];
@@ -884,7 +902,8 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
         $forbiddenAttrs = $aclManager->getScopeForbiddenAttributeList($user, User::ENTITY_TYPE);
 
         $requiredFields = ['name', 'firstName', 'lastName'];
-        $personNameFormat = $this->config?->get('personNameFormat');
+        $rawFormat = $this->config?->get('personNameFormat');
+        $personNameFormat = is_string($rawFormat) && $rawFormat !== '' ? $rawFormat : 'firstLast';
 
         if (!in_array($personNameFormat, ['firstLast', 'lastFirst'], true)) {
             $requiredFields[] = 'middleName';

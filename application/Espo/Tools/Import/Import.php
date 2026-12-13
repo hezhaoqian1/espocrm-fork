@@ -1378,6 +1378,10 @@ class Import
      */
     private function transformFloatString(string $decimalMark, string $value): ?string
     {
+        if ($decimalMark === '') {
+            return null;
+        }
+
         $trimmed = trim($value);
 
         if ($trimmed === '') {
@@ -1387,7 +1391,7 @@ class Import
         $mantissaInput = $trimmed;
         $exponent = '';
 
-        if (preg_match('/^(.+?)([eE][+-]?\d+)$/', $trimmed, $expMatch) === 1) {
+        if (preg_match('/\A(.+?)([eE][+-]?\d+)\z/', $trimmed, $expMatch) === 1) {
             $mantissaInput = $expMatch[1];
             $exponent = $expMatch[2];
         }
@@ -1401,7 +1405,7 @@ class Import
         $left = $parts[0];
         $right = $parts[1] ?? null;
 
-        if ($right !== null && preg_match('/^\d+$/', $right) !== 1) {
+        if ($right !== null && preg_match('/\A\d+\z/', $right) !== 1) {
             return null;
         }
 
@@ -1418,7 +1422,7 @@ class Import
             }
 
             $leftDigits = '0';
-        } elseif (preg_match('/^\d+$/', $left) === 1) {
+        } elseif (preg_match('/\A\d+\z/', $left) === 1) {
             $leftDigits = $left;
         } else {
             if ($exponent !== '') {
@@ -1426,13 +1430,13 @@ class Import
             }
 
             $thousandSep = $decimalMark === '.' ? ',' : '.';
-            $groupPattern = '/^\d{1,3}(' . preg_quote($thousandSep, '/') . '| |\x{00A0})\d{3}(?:\1\d{3})*$/u';
+            $groupPattern = '/\A\d{1,3}(' . preg_quote($thousandSep, '/') . '| |\x{00A0}|\x{202F})\d{3}(?:\1\d{3})*\z/u';
 
             if (preg_match($groupPattern, $left) !== 1) {
                 return null;
             }
 
-            $leftDigits = str_replace([$thousandSep, ' ', "\u{00A0}"], '', $left);
+            $leftDigits = str_replace([$thousandSep, ' ', "\u{00A0}", "\u{202F}"], '', $left);
         }
 
         $normalized = $right !== null

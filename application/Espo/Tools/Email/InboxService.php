@@ -1476,6 +1476,50 @@ class InboxService implements ConfigAware
 
         sort($ids, SORT_STRING);
 
+        if (
+            $ids !== [] &&
+            !$this->aclManager->checkReadAll($user, GroupEmailFolder::ENTITY_TYPE)
+        ) {
+            $provisionalFolders = $this->entityManager
+                ->getRDBRepositoryByClass(GroupEmailFolder::class)
+                ->select($this->getOwnStorableAttributeList(GroupEmailFolder::ENTITY_TYPE, [
+                    Attribute::ID,
+                    'name',
+                    'order',
+                    'createdById',
+                    Attribute::DELETED,
+                ]))
+                ->where([Attribute::ID => $ids])
+                ->find();
+
+            /** @var array<string, GroupEmailFolder> $folderMap */
+            $folderMap = [];
+
+            foreach ($provisionalFolders as $folder) {
+                $folderMap['k:' . $folder->getId()] = $folder;
+            }
+
+            /** @var list<string> $authorizedIds */
+            $authorizedIds = [];
+
+            foreach ($ids as $gfId) {
+                $folder = $folderMap['k:' . $gfId] ?? null;
+                $isTarget = $targetGroupFolderId !== null && $gfId === $targetGroupFolderId;
+
+                if (!$folder || !$this->aclManager->checkEntityRead($user, $folder)) {
+                    throw new Forbidden(
+                        $isTarget
+                            ? "No access to group folder."
+                            : "No access to current group folder."
+                    );
+                }
+
+                $authorizedIds[] = $gfId;
+            }
+
+            return $authorizedIds;
+        }
+
         return $ids;
     }
 

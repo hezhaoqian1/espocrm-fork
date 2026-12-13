@@ -701,6 +701,51 @@ class Processor
         return $this->applicationConfig->getSiteUrl();
     }
 
+    private function canReadEntityName(AclManager $aclManager, User $user, string $entityType): bool
+    {
+        $forbiddenFields = $aclManager->getScopeForbiddenFieldList($user, $entityType);
+        $forbiddenAttrs = $aclManager->getScopeForbiddenAttributeList($user, $entityType);
+
+        if (
+            !$aclManager->checkField($user, $entityType, Field::NAME, Table::ACTION_READ) ||
+            in_array(Field::NAME, $forbiddenFields, true) ||
+            in_array(Field::NAME, $forbiddenAttrs, true)
+        ) {
+            return false;
+        }
+
+        if (
+            $entityType === Email::ENTITY_TYPE &&
+            (
+                !$aclManager->checkField($user, $entityType, 'subject', Table::ACTION_READ) ||
+                in_array('subject', $forbiddenFields, true) ||
+                in_array('subject', $forbiddenAttrs, true)
+            )
+        ) {
+            return false;
+        }
+
+        if ($this->metadata->get(['entityDefs', $entityType, 'fields', Field::NAME, 'type']) === 'personName') {
+            $rawFormat = $this->config->get('personNameFormat');
+            $format = is_string($rawFormat) && $rawFormat !== '' ? $rawFormat : 'firstLast';
+            $nameParts = ($format === 'firstLast' || $format === 'lastFirst')
+                ? ['firstName', 'lastName']
+                : ['firstName', 'middleName', 'lastName'];
+
+            foreach ($nameParts as $part) {
+                if (
+                    !$aclManager->checkField($user, $entityType, $part, Table::ACTION_READ) ||
+                    in_array($part, $forbiddenFields, true) ||
+                    in_array($part, $forbiddenAttrs, true)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
     protected function processNotificationNoteStatus(Note $note, User $user): void
     {
         if (!$user->isActive() || ($user->isPortal() && $note->isInternal())) {
@@ -746,13 +791,13 @@ class Processor
         $htmlizer = $this->getHtmlizer($user);
 
         $data['url'] = "{$this->getSiteUrl($user)}/#$parentType/view/$parentId";
-        $data['parentName'] = $aclManager->checkField($user, $parentType, Field::NAME) ?
+        $data['parentName'] = $this->canReadEntityName($aclManager, $user, $parentType) ?
             $parent->get(Field::NAME) :
             '';
         $data['parentType'] = $parentType;
         $data['parentId'] = $parentId;
         $data['superParentName'] = $canReadSuperParent &&
-            $aclManager->checkField($user, $superParent->getEntityType(), Field::NAME) ?
+            $this->canReadEntityName($aclManager, $user, $superParent->getEntityType()) ?
             $note->get('superParentName') :
             null;
         $data['superParentType'] = $canReadSuperParent ? $note->getSuperParentType() : null;

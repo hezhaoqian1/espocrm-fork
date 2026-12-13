@@ -1763,17 +1763,38 @@ class UserReactionSecurityTest extends TestCase
         $entityManager2->method('getEntityById')->with('Account', 'acc-1')->willReturn($parent);
         $acl2->method('tryCheck')->willReturn(true);
 
+        $transactionManager2 = $this->createMock(TransactionManager::class);
+        $transactionManager2->method('isStarted')->willReturn(false);
+        $transactionManager2->expects($this->once())->method('run')->willReturnCallback(
+            static fn (callable $callback): mixed => $callback()
+        );
+        $entityManager2->method('getTransactionManager')->willReturn($transactionManager2);
+
+        /** @var RDBSelectBuilder<User>&MockObject $userSelectBuilder2 */
+        $userSelectBuilder2 = $this->createMock(RDBSelectBuilder::class);
+        $userSelectBuilder2->method('select')->willReturnSelf();
+        $userSelectBuilder2->method('where')->willReturnSelf();
+        $userSelectBuilder2->method('forUpdate')->willReturnSelf();
+        $userSelectBuilder2->method('findOne')->willReturn(null);
+        /** @var RDBRepository<User>&MockObject $userRepo2 */
+        $userRepo2 = $this->createMock(RDBRepository::class);
+        $userRepo2->method('select')->willReturn($userSelectBuilder2);
+
         /** @var RDBSelectBuilder<UserReaction>&MockObject $unReactSelectBuilder */
         $unReactSelectBuilder = $this->createMock(RDBSelectBuilder::class);
         $unReactSelectBuilder->method('where')->willReturnSelf();
+        $unReactSelectBuilder->method('order')->willReturnSelf();
+        $unReactSelectBuilder->method('forUpdate')->willReturnSelf();
         $unReactSelectBuilder->method('findOne')->willReturn($existingReaction);
 
         /** @var RDBRepository<UserReaction>&MockObject $unReactRepo */
         $unReactRepo = $this->createMock(RDBRepository::class);
+        $unReactRepo->method('select')->willReturn($unReactSelectBuilder);
         $unReactRepo->method('where')->willReturn($unReactSelectBuilder);
-        $entityManager2->method('getRDBRepositoryByClass')
-            ->with(UserReaction::class)
-            ->willReturn($unReactRepo);
+        $entityManager2->method('getRDBRepositoryByClass')->willReturnMap([
+            [User::class, $userRepo2],
+            [UserReaction::class, $unReactRepo],
+        ]);
 
         $notificationService2->expects($this->once())->method('removeNoteUnread');
         $entityManager2->expects($this->once())->method('removeEntity')->with($existingReaction);

@@ -70,8 +70,7 @@ class MyReactionsService
             throw new Forbidden("Cannot react on non-post note.");
         }
 
-        /** @var bool $changed */
-        $changed = $this->entityManager->getTransactionManager()->run(function () use ($type, $note): bool {
+        $this->entityManager->getTransactionManager()->run(function () use ($type, $note): void {
             $this->entityManager
                 ->getRDBRepositoryByClass(User::class)
                 ->select([Attribute::ID])
@@ -100,7 +99,7 @@ class MyReactionsService
             }
 
             if (count($existing) === 1 && $existing[0]->getType() === $type) {
-                return false;
+                return;
             }
 
             $this->deleteAll($note);
@@ -115,15 +114,9 @@ class MyReactionsService
 
             $this->entityManager->saveEntity($reaction);
 
-            return true;
+            $this->notificationService->notifyNote($note, $type);
+            $this->webSocketSubmit($note);
         });
-
-        if (!$changed) {
-            return;
-        }
-
-        $this->webSocketSubmit($note);
-        $this->notificationService->notifyNote($note, $type);
     }
 
     /**
@@ -141,26 +134,38 @@ class MyReactionsService
             return;
         }
 
-        $repository = $this->entityManager->getRDBRepositoryByClass(UserReaction::class);
+        $this->entityManager->getTransactionManager()->run(function () use ($note, $type): void {
+            $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->select([Attribute::ID])
+                ->where([Attribute::ID => $this->user->getId()])
+                ->forUpdate()
+                ->findOne();
 
-        $reaction = $repository
-            ->where([
-                'userId' => $this->user->getId(),
-                'parentType' => $note->getEntityType(),
-                'parentId' => $note->getId(),
-                'type' => $type,
-            ])
-            ->findOne();
+            $repository = $this->entityManager->getRDBRepositoryByClass(UserReaction::class);
 
-        if (!$reaction) {
-            return;
-        }
+            $reaction = $repository
+                ->select([Attribute::ID, 'type'])
+                ->where([
+                    'userId' => $this->user->getId(),
+                    'parentType' => $note->getEntityType(),
+                    'parentId' => $note->getId(),
+                    'type' => $type,
+                ])
+                ->order(Attribute::ID)
+                ->forUpdate()
+                ->findOne();
 
-        $this->notificationService->removeNoteUnread($note, $this->user, $type);
+            if (!$reaction) {
+                return;
+            }
 
-        $this->entityManager->removeEntity($reaction);
+            $this->notificationService->removeNoteUnread($note, $this->user, $type);
 
-        $this->webSocketSubmit($note);
+            $this->entityManager->removeEntity($reaction);
+
+            $this->webSocketSubmit($note);
+        });
     }
 
     /**

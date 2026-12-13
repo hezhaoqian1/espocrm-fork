@@ -29,22 +29,31 @@
 
 namespace Espo\Hooks\Notification;
 
+use Espo\Core\Di\EntityManagerAware;
 use Espo\Core\Hook\Hook\AfterSave;
 use Espo\Entities\Notification;
 use Espo\ORM\Entity;
 use Espo\Core\WebSocket\Submission as WebSocketSubmission;
+use Espo\ORM\EntityManager;
 use Espo\ORM\Repository\Option\SaveOptions;
 
 /**
  * @implements AfterSave<Notification>
  */
-class WebSocketSubmit implements AfterSave
+class WebSocketSubmit implements AfterSave, EntityManagerAware
 {
     public static int $order = 20;
+
+    private ?EntityManager $entityManager = null;
 
     public function __construct(
         private WebSocketSubmission $webSocketSubmission,
     ) {}
+
+    public function setEntityManager(EntityManager $entityManager): void
+    {
+        $this->entityManager = $entityManager;
+    }
 
     public function afterSave(Entity $entity, SaveOptions $options): void
     {
@@ -58,6 +67,18 @@ class WebSocketSubmit implements AfterSave
             return;
         }
 
-        $this->webSocketSubmission->submit('newNotification', $userId);
+        $emit = function () use ($userId): void {
+            $this->webSocketSubmission->submit('newNotification', $userId);
+        };
+
+        $transactionManager = $this->entityManager?->getTransactionManager();
+
+        if ($transactionManager !== null && $transactionManager->isStarted()) {
+            $transactionManager->addAfterCommitCallback($emit);
+
+            return;
+        }
+
+        $emit();
     }
 }
