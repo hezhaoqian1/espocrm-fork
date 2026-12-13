@@ -35,6 +35,7 @@ use Espo\Core\Portal\AclManager as PortalAclManager;
 use Espo\Entities\PipelineStage;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
+use UnexpectedValueException;
 
 /**
  * @implements AccessEntityCREDChecker<PipelineStage>
@@ -87,20 +88,16 @@ class AccessChecker implements AccessEntityCREDChecker
 
     public function checkEntityRead(User $user, Entity $entity, ScopeData $data): bool
     {
-        if (!$data->isFalse()) {
+        if (!$data->isTrue()) {
             return false;
         }
 
-        $pipeline = $entity->getPipeline();
-
-        if (!$this->aclManager->checkScope($user, $pipeline->getTargetEntityType())) {
+        try {
+            $pipeline = $entity->getPipeline();
+        } catch (UnexpectedValueException) {
             return false;
         }
 
-        if ($pipeline->isAvailableForAll()) {
-            return true;
-        }
-
-        return false;
+        return $this->aclManager->checkEntityRead($user, $pipeline);
     }
 }

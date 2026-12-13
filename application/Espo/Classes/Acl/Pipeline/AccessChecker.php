@@ -30,7 +30,9 @@
 namespace Espo\Classes\Acl\Pipeline;
 
 use Espo\Core\Acl\AccessEntityCREDChecker;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\ScopeData;
+use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Entities\Pipeline;
 use Espo\Entities\User;
@@ -52,7 +54,7 @@ class AccessChecker implements AccessEntityCREDChecker
 
     public function checkCreate(User $user, ScopeData $data): bool
     {
-        return $user->isEffectiveAdmin();
+        return $data->isTrue() && $user->isEffectiveAdmin();
     }
 
     public function checkRead(User $user, ScopeData $data): bool
@@ -62,47 +64,72 @@ class AccessChecker implements AccessEntityCREDChecker
 
     public function checkEdit(User $user, ScopeData $data): bool
     {
-        return $user->isEffectiveAdmin();
+        return $data->isTrue() && $user->isEffectiveAdmin();
     }
 
     public function checkDelete(User $user, ScopeData $data): bool
     {
-        return $user->isEffectiveAdmin();
+        return $data->isTrue() && $user->isEffectiveAdmin();
     }
 
     public function checkEntityCreate(User $user, Entity $entity, ScopeData $data): bool
     {
-        return $user->isEffectiveAdmin();
+        return $data->isTrue() && $user->isEffectiveAdmin();
     }
 
     public function checkEntityDelete(User $user, Entity $entity, ScopeData $data): bool
     {
-        return $user->isEffectiveAdmin();
+        return $data->isTrue() && $user->isEffectiveAdmin();
     }
 
     public function checkEntityEdit(User $user, Entity $entity, ScopeData $data): bool
     {
-        return $user->isEffectiveAdmin();
+        return $data->isTrue() && $user->isEffectiveAdmin();
     }
 
     public function checkEntityRead(User $user, Entity $entity, ScopeData $data): bool
     {
-        if ($user->isEffectiveAdmin()) {
-            return true;
-        }
-
         if (!$data->isTrue()) {
             return false;
         }
 
-        if (!$this->aclManager->checkScope($user, $entity->getTargetEntityType())) {
-            return false;
-        }
-
-        if ($entity->isAvailableForAll()) {
+        if ($user->isEffectiveAdmin()) {
             return true;
         }
 
+        $targetEntityType = $entity->get(Pipeline::FIELD_ENTITY_TYPE);
+
+        if (!is_string($targetEntityType) || $targetEntityType === '') {
+            return false;
+        }
+
+        if (!$this->hasTargetEntityAccess($user, $targetEntityType)) {
+            return false;
+        }
+
+        if ((bool) $entity->get(Pipeline::FIELD_IS_AVAILABLE_FOR_ALL)) {
+            return true;
+        }
+
+        if ($user->isPortal()) {
+            return false;
+        }
+
         return array_intersect($user->getTeamIdList(), $entity->getTeams()->getIdList()) !== [];
+    }
+
+    private function hasTargetEntityAccess(User $user, string $entityType): bool
+    {
+        foreach ([Table::ACTION_READ, Table::ACTION_CREATE, Table::ACTION_EDIT] as $action) {
+            try {
+                if ($this->aclManager->checkScope($user, $entityType, $action)) {
+                    return true;
+                }
+            } catch (NotImplemented) {
+                continue;
+            }
+        }
+
+        return false;
     }
 }

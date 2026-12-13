@@ -35,6 +35,7 @@ use Espo\Core\AclManager;
 use Espo\Entities\PipelineStage;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
+use UnexpectedValueException;
 
 /**
  * @implements AccessEntityCREDChecker<PipelineStage>
@@ -52,7 +53,7 @@ class AccessChecker implements AccessEntityCREDChecker
 
     public function checkCreate(User $user, ScopeData $data): bool
     {
-        return $user->isEffectiveAdmin();
+        return $data->isTrue() && $user->isEffectiveAdmin();
     }
 
     public function checkRead(User $user, ScopeData $data): bool
@@ -62,49 +63,45 @@ class AccessChecker implements AccessEntityCREDChecker
 
     public function checkEdit(User $user, ScopeData $data): bool
     {
-        return $user->isEffectiveAdmin();
+        return $data->isTrue() && $user->isEffectiveAdmin();
     }
 
     public function checkDelete(User $user, ScopeData $data): bool
     {
-        return $user->isEffectiveAdmin();
+        return $data->isTrue() && $user->isEffectiveAdmin();
     }
 
     public function checkEntityCreate(User $user, Entity $entity, ScopeData $data): bool
     {
-        return $user->isEffectiveAdmin();
+        return $data->isTrue() && $user->isEffectiveAdmin();
     }
 
     public function checkEntityDelete(User $user, Entity $entity, ScopeData $data): bool
     {
-        return $user->isEffectiveAdmin();
+        return $data->isTrue() && $user->isEffectiveAdmin();
     }
 
     public function checkEntityEdit(User $user, Entity $entity, ScopeData $data): bool
     {
-        return $user->isEffectiveAdmin();
+        return $data->isTrue() && $user->isEffectiveAdmin();
     }
 
     public function checkEntityRead(User $user, Entity $entity, ScopeData $data): bool
     {
-        if ($user->isEffectiveAdmin()) {
-            return true;
-        }
-
         if (!$data->isTrue()) {
             return false;
         }
 
-        $pipeline = $entity->getPipeline();
-
-        if (!$this->aclManager->checkScope($user, $pipeline->getTargetEntityType())) {
-            return false;
-        }
-
-        if ($pipeline->isAvailableForAll()) {
+        if ($user->isEffectiveAdmin()) {
             return true;
         }
 
-        return array_intersect($user->getTeamIdList(), $pipeline->getTeams()->getIdList()) !== [];
+        try {
+            $pipeline = $entity->getPipeline();
+        } catch (UnexpectedValueException) {
+            return false;
+        }
+
+        return $this->aclManager->checkEntityRead($user, $pipeline);
     }
 }

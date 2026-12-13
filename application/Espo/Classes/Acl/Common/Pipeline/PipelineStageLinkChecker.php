@@ -29,29 +29,64 @@
 
 namespace Espo\Classes\Acl\Common\Pipeline;
 
+use Espo\Core\Acl;
 use Espo\Core\Acl\LinkChecker;
 use Espo\Core\Name\Field;
+use Espo\Entities\Pipeline;
 use Espo\Entities\PipelineStage;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
+use UnexpectedValueException;
 
 /**
  * @implements LinkChecker<Entity, PipelineStage>
  */
 class PipelineStageLinkChecker implements LinkChecker
 {
+    public function __construct(
+        private ?Acl $acl = null,
+    ) {}
+
     public function check(User $user, Entity $entity, Entity $foreignEntity): bool
     {
         $pipelineId = $entity->get(Field::PIPELINE . 'Id');
 
-        if (!$pipelineId) {
+        if (!is_string($pipelineId) || $pipelineId === '') {
             return false;
         }
 
-        if ($pipelineId !== $foreignEntity->getPipeline()->getId()) {
+        try {
+            $pipeline = $foreignEntity->getPipeline();
+        } catch (UnexpectedValueException) {
             return false;
         }
 
-        return true;
+        if ($pipelineId !== $pipeline->getId()) {
+            return false;
+        }
+
+        $targetEntityType = $pipeline->get(Pipeline::FIELD_ENTITY_TYPE);
+
+        if (!is_string($targetEntityType) || $targetEntityType !== $entity->getEntityType()) {
+            return false;
+        }
+
+        if ($user->isEffectiveAdmin()) {
+            return true;
+        }
+
+        if ($this->acl !== null && !$this->acl->checkEntityRead($foreignEntity)) {
+            return false;
+        }
+
+        if ((bool) $pipeline->get(Pipeline::FIELD_IS_AVAILABLE_FOR_ALL)) {
+            return true;
+        }
+
+        if ($user->isPortal()) {
+            return false;
+        }
+
+        return array_intersect($user->getTeamIdList(), $pipeline->getTeams()->getIdList()) !== [];
     }
 }

@@ -29,6 +29,7 @@
 
 namespace Espo\Classes\Acl\Common\Pipeline;
 
+use Espo\Core\Acl;
 use Espo\Core\Acl\LinkChecker;
 use Espo\Entities\Pipeline;
 use Espo\Entities\User;
@@ -39,17 +40,35 @@ use Espo\ORM\Entity;
  */
 class PipelineLinkChecker implements LinkChecker
 {
+    public function __construct(
+        private ?Acl $acl = null,
+    ) {}
+
     public function check(User $user, Entity $entity, Entity $foreignEntity): bool
     {
+        $targetEntityType = $foreignEntity->get(Pipeline::FIELD_ENTITY_TYPE);
+
+        if (!is_string($targetEntityType) || $targetEntityType !== $entity->getEntityType()) {
+            return false;
+        }
+
         if ($user->isEffectiveAdmin()) {
             return true;
         }
 
-        if ($foreignEntity->isAvailableForAll()) {
+        if ($this->acl !== null && !$this->acl->checkEntityRead($foreignEntity)) {
+            return false;
+        }
+
+        if ($foreignEntity->get(Pipeline::FIELD_STATUS) !== Pipeline::STATUS_ACTIVE) {
+            return false;
+        }
+
+        if ((bool) $foreignEntity->get(Pipeline::FIELD_IS_AVAILABLE_FOR_ALL)) {
             return true;
         }
 
-        if (!$user->isPortal()) {
+        if ($user->isPortal()) {
             return false;
         }
 

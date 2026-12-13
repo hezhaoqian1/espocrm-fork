@@ -30,6 +30,10 @@
 namespace Espo\Tools\Pipeline;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
+use Espo\Entities\Pipeline;
+use Espo\Entities\PipelineStage;
 use Espo\Entities\User;
 use Espo\Tools\Pipeline\Data\PipelineData;
 
@@ -50,30 +54,74 @@ class PipelineDataUserFilter
             return $data;
         }
 
+        if (!$this->canReadScope(Pipeline::ENTITY_TYPE)) {
+            return [];
+        }
+
+        $canReadStages = $this->canReadScope(PipelineStage::ENTITY_TYPE);
+
         foreach ($data as $entityType => $pipelines) {
-            if (!$this->acl->checkScope($entityType)) {
+            if (!$this->hasTargetEntityAccess($entityType)) {
                 unset($data[$entityType]);
 
                 continue;
             }
 
-            $filtered = array_filter($pipelines, function ($pipelineData) {
-                if ($pipelineData->isAvailableForAll) {
-                    return true;
+            $filtered = [];
+
+            foreach ($pipelines as $pipelineData) {
+                $allowed = $pipelineData->isAvailableForAll ||
+                    (
+                        !$this->user->isPortal() &&
+                        array_intersect($pipelineData->teamIds, $this->user->getTeamIdList()) !== []
+                    );
+
+                if (!$allowed) {
+                    continue;
                 }
 
-                if ($this->user->isPortal()) {
-                    return false;
+                if (!$canReadStages && $pipelineData->stages !== []) {
+                    $pipelineData = new PipelineData(
+                        id: $pipelineData->id,
+                        name: $pipelineData->name,
+                        entityType: $pipelineData->entityType,
+                        stages: [],
+                        isAvailableForAll: $pipelineData->isAvailableForAll,
+                        teamIds: $pipelineData->teamIds,
+                        color: $pipelineData->color,
+                    );
                 }
 
-                return array_intersect($pipelineData->teamIds, $this->user->getTeamIdList()) !== [];
-            });
-
-            $filtered = array_values($filtered);
+                $filtered[] = $pipelineData;
+            }
 
             $data[$entityType] = $filtered;
         }
 
         return $data;
+    }
+
+    private function canReadScope(string $scope): bool
+    {
+        try {
+            return $this->acl->checkScope($scope, Table::ACTION_READ);
+        } catch (NotImplemented) {
+            return false;
+        }
+    }
+
+    private function hasTargetEntityAccess(string $entityType): bool
+    {
+        foreach ([Table::ACTION_READ, Table::ACTION_CREATE, Table::ACTION_EDIT] as $action) {
+            try {
+                if ($this->acl->checkScope($entityType, $action)) {
+                    return true;
+                }
+            } catch (NotImplemented) {
+                continue;
+            }
+        }
+
+        return false;
     }
 }

@@ -54,19 +54,30 @@ class Mandatory implements Filter
         $data = $this->pipelineDataProvider->get();
         $data = $this->filter->filter($data);
 
-        $entityTypes = array_keys($data);
-
+        $entityTypes = [];
         $ids = [];
 
-        foreach ($data as $items) {
+        foreach ($data as $entityType => $items) {
+            if ($items === []) {
+                continue;
+            }
+
+            $entityTypes[] = $entityType;
+
             foreach ($items as $item) {
                 $ids[] = $item->id;
             }
         }
 
+        if ($ids === []) {
+            $queryBuilder->where([Attribute::ID => null]);
+
+            return;
+        }
+
         $queryBuilder->where([
-            Pipeline::FIELD_ENTITY_TYPE => $entityTypes,
-            Attribute::ID => $ids,
+            Pipeline::FIELD_ENTITY_TYPE => array_values(array_unique($entityTypes)),
+            Attribute::ID => array_values(array_unique($ids)),
         ]);
     }
 }

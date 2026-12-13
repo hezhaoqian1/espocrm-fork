@@ -29,6 +29,9 @@
 
 namespace Espo\Classes\Select\PipelineStage\AccessControlFilters;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\Select\AccessControl\Filter;
 use Espo\Entities\Pipeline;
 use Espo\Entities\PipelineStage;
@@ -44,6 +47,7 @@ class Mandatory implements Filter
         private User $user,
         private PipelineDataProvider $pipelineDataProvider,
         private PipelineDataUserFilter $filter,
+        private ?Acl $acl = null,
     ) {}
 
     public function apply(SelectBuilder $queryBuilder): void
@@ -52,17 +56,34 @@ class Mandatory implements Filter
             return;
         }
 
+        if ($this->acl !== null && !$this->canReadPipelineStage()) {
+            $queryBuilder->where([Attribute::ID => null]);
+
+            return;
+        }
+
         $data = $this->pipelineDataProvider->get();
         $data = $this->filter->filter($data);
 
-        $entityTypes = array_keys($data);
-
+        $entityTypes = [];
         $ids = [];
 
-        foreach ($data as $items) {
+        foreach ($data as $entityType => $items) {
+            if ($items === []) {
+                continue;
+            }
+
+            $entityTypes[] = $entityType;
+
             foreach ($items as $item) {
                 $ids[] = $item->id;
             }
+        }
+
+        if ($ids === []) {
+            $queryBuilder->where([Attribute::ID => null]);
+
+            return;
         }
 
         $alias = 'pipelineAccess';
@@ -70,8 +91,21 @@ class Mandatory implements Filter
         $queryBuilder
             ->join(PipelineStage::FIELD_PIPELINE, $alias)
             ->where([
-                $alias . '.' . Pipeline::FIELD_ENTITY_TYPE => $entityTypes,
-                $alias . '.' . Attribute::ID => $ids,
+                $alias . '.' . Pipeline::FIELD_ENTITY_TYPE => array_values(array_unique($entityTypes)),
+                $alias . '.' . Attribute::ID => array_values(array_unique($ids)),
             ]);
+    }
+
+    private function canReadPipelineStage(): bool
+    {
+        if ($this->acl === null) {
+            return true;
+        }
+
+        try {
+            return $this->acl->checkScope(PipelineStage::ENTITY_TYPE, Table::ACTION_READ);
+        } catch (NotImplemented) {
+            return false;
+        }
     }
 }

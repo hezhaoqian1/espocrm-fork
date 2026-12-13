@@ -30,6 +30,7 @@
 namespace Espo\Tools\Pipeline\Api;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
@@ -55,8 +56,13 @@ class PostStageMove implements Action
 
     public function process(Request $request): Response
     {
-        $entity = $this->getEntity($request);
+        if (!$this->acl->checkScope(PipelineStage::ENTITY_TYPE, Table::ACTION_EDIT)) {
+            throw new Forbidden();
+        }
+
+        $id = $this->fetchId($request);
         $type = $this->fetchType($request);
+        $entity = $this->getEntity($id);
 
         if ($type === MoveService::TYPE_UP) {
             $this->moveService->moveUp($entity);
@@ -69,17 +75,24 @@ class PostStageMove implements Action
 
     /**
      * @throws BadRequest
+     */
+    private function fetchId(Request $request): string
+    {
+        $id = $request->getRouteParam('id');
+
+        if (!is_string($id) || trim($id) === '') {
+            throw new BadRequest("Bad id.");
+        }
+
+        return $id;
+    }
+
+    /**
      * @throws Forbidden
      * @throws NotFound
      */
-    private function getEntity(Request $request): PipelineStage
+    private function getEntity(string $id): PipelineStage
     {
-        $id = $request->getRouteParam('id') ?? throw new BadRequest();
-
-        if (!$this->acl->checkScope(PipelineStage::ENTITY_TYPE)) {
-            throw new Forbidden();
-        }
-
         $entity = $this->entityProvider->getByClass(PipelineStage::class, $id);
 
         if (!$this->acl->checkEntityEdit($entity)) {
@@ -98,10 +111,14 @@ class PostStageMove implements Action
         $type = $request->getRouteParam('type') ?? throw new BadRequest();
 
         if (
-            !in_array($type, [
-                MoveService::TYPE_UP,
-                MoveService::TYPE_DOWN,
-            ])
+            !in_array(
+                $type,
+                [
+                    MoveService::TYPE_UP,
+                    MoveService::TYPE_DOWN,
+                ],
+                true
+            )
         ) {
             throw new BadRequest("Not supported type.");
         }
