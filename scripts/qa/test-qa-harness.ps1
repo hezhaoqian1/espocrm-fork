@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -24162,7 +24162,9 @@ try {
         }
         else {
             $b60 = $bug60M98.Value
-            if ($b60 -match '\$served\s*<\s*2' -or $b60 -notmatch '\$served\s*<\s*1') { $q5802Fail.Add('v2-server-not-single-serve') }
+            $expectedServeCap98 = if ($b60 -match '/token-rotate') { 2 } else { 1 }
+            $overCap98 = $expectedServeCap98 + 1
+            if ($b60 -match "\`$served\s*<\s*$overCap98\b" -or $b60 -notmatch "\`$served\s*<\s*$expectedServeCap98\b") { $q5802Fail.Add("v2-server-serve-cap-mismatch(expect=$expectedServeCap98)") }
             if ($b60 -notmatch '\$loopChildEnv\[''TEMP''\]' -or $b60 -notmatch '\$loopChildEnv\[''TMP''\]' -or $b60 -notmatch '\$loopChildEnv\[''TMPDIR''\]' -or $b60 -notmatch 'proc_open\(\$cmd\s*,[^\r\n;]*,\s*\$pipes\s*,\s*null\s*,\s*\$loopChildEnv\)') { $q5802Fail.Add('v2-missing-explicit-temp-child-env') }
             if ($b60 -notmatch 'proc_get_status\(\$proc\)') { $q5802Fail.Add('v2-missing-graceful-exit-wait') }
             if ($b60 -notmatch 'RecursiveDirectoryIterator' -and $b60 -notmatch 'reproRemoveDirRecursive') { $q5802Fail.Add('v2-missing-recursive-tmp-cleanup') }
@@ -27783,6 +27785,252 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T109-AUDIT-7201' -Name 'AUDIT-7201 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T110-AUDIT-7301:
+#   Q73-01: verify-live-bugs.php BUG-59 V2 uses genuine Note::TYPE_EMAIL_RECEIVED with relatedType=Email, relatedId=$secretEmail->getId(), and stale usersIds=[$user->getId()] after reassigning $secretEmail to $peer (no synthetic TYPE_POST without relatedId).
+#   Q73-02: verify-live-bugs.php BUG-61 V1 & V2 use pure reproEvaluateBug61V1V2Outcome rejecting partial redactions (values->description=null key-presence oracle, values->password=null, or 'password' in fieldList) as REPRODUCED, and V2 positive control checks in_array('lastName', $optResult->fieldList, true).
+#   Q73-03: verify-live-bugs.php BUG-60 V2 adds rotated refresh_token positive control (/token-rotate) AND case-insensitive Windows proxy env isolation (reproSnapshotAndIsolateLoopbackProxyEnv / reproRestoreLoopbackProxyEnv covering HTTPS_PROXY & mixed-case Http_Proxy/Https_Proxy without key-casing mutation).
+#   Q73-04: verify-change.ps1 maps Tools/Pipeline/MoveService.php, Core/FieldProcessing/MultiEnum/Saver.php, and Core/Record/Service.php to full QA regression suites; verify-change.ps1 & common.ps1 reject Windows drive-relative rooted paths (IsPathFullyQualified); verify-change/run-live-repros/run-regression reject existing directories for -OutputJson/-ReportPath up front.
+#   Q73-05: TimezoneDateFilterRegressionTest couples spring-forward & fall-back all-day DST mode symmetry ($springMode === $fallMode); docs/WINDOWS.md syncs Core DEV_ENV.md 2ee2b60ffb (#202-#203 624.4s + 4 pitfalls); docs/QA.md updated to 110 T1..T110.
+try {
+    $t110Dir = Join-Path $defaults.TmpRoot ("qa-harness-t110-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t110Dir -Force | Out-Null
+    try {
+        # Q73-01, Q73-02, Q73-03: PHP 8.4 token + behavioral evaluator probes for verify-live-bugs.php (BUG-59 V2, BUG-61 V1/V2, BUG-60 V2)
+        $q7301Fail = [System.Collections.Generic.List[string]]::new()
+        $q7302Fail = [System.Collections.Generic.List[string]]::new()
+        $q7303Fail = [System.Collections.Generic.List[string]]::new()
+        $probe7301 = Join-Path $t110Dir 'probe-vlb-110.php'
+        [System.IO.File]::WriteAllText($probe7301, @'
+<?php
+declare(strict_types=1);
+$src = file_get_contents($argv[1]);
+if (!is_string($src)) { exit(2); }
+$tokens = token_get_all($src);
+$clean = '';
+foreach ($tokens as $tok) {
+    if (is_array($tok)) {
+        if ($tok[0] === T_COMMENT || $tok[0] === T_DOC_COMMENT) { continue; }
+        $clean .= $tok[1];
+    } else {
+        $clean .= $tok;
+    }
+}
+$extractFn = static function (string $code, string $fnName): string {
+    $toks = token_get_all($code);
+    $n = count($toks);
+    for ($i = 0; $i < $n; $i++) {
+        if (is_array($toks[$i]) && $toks[$i][0] === T_FUNCTION) {
+            $j = $i + 1;
+            while ($j < $n && is_array($toks[$j]) && $toks[$j][0] === T_WHITESPACE) { $j++; }
+            if ($j < $n && is_array($toks[$j]) && $toks[$j][0] === T_STRING && $toks[$j][1] === $fnName) {
+                $out = ''; $depth = 0; $started = false;
+                for ($k = $i; $k < $n; $k++) {
+                    $t = $toks[$k]; $txt = is_array($t) ? $t[1] : $t; $out .= $txt;
+                    if ($txt === '{' || (is_array($t) && ($t[0] === T_CURLY_OPEN || $t[0] === T_DOLLAR_OPEN_CURLY_BRACES))) { $depth++; $started = true; }
+                    elseif ($txt === '}') { $depth--; if ($started && $depth === 0) { return $out; } }
+                }
+            }
+        }
+    }
+    return '';
+};
+
+$b59 = $extractFn($clean, 'runBug59NotificationNonNoteStreamOraclesAndPrepareNoteRelatedLeak');
+$b60 = $extractFn($clean, 'runBug60PipelineOAuthForUpdateDrainAndEmailBodyPlainResurrection');
+$b61 = $extractFn($clean, 'runBug61OptimisticConflictAndImportFloatLikeAclBypass');
+$b61V1V2Eval = $extractFn($clean, 'reproEvaluateBug61V1V2Outcome');
+$proxySnapFn = $extractFn($clean, 'reproSnapshotAndIsolateLoopbackProxyEnv');
+$proxyRestFn = $extractFn($clean, 'reproRestoreLoopbackProxyEnv');
+
+$b59V2RealEmailNote = str_contains($b59, 'Note::TYPE_EMAIL_RECEIVED')
+    && preg_match('/\$emailNote\s*=\s*\$em->createEntity\(Note::ENTITY_TYPE,\s*\[[^\]]*Note::TYPE_EMAIL_RECEIVED[^\]]*\'relatedType\'\s*=>\s*Email::ENTITY_TYPE[^\]]*\'relatedId\'\s*=>\s*\$secretEmail->getId\(\)/s', $b59) === 1
+    && str_contains($b59, "'usersIds' => [\$user->getId()]")
+    && str_contains($b59, "UPDATE `note` SET `created_at` = '2025-01-01 00:00:00'")
+    && str_contains($b59, "\$secretEmail->set('usersIds', [\$peer->getId()])")
+    && str_contains($b59, '$v2SecretEmailUnreadable')
+    && str_contains($b59, '!$userAcl->checkEntityRead($v2ReloadedSecretEmail)');
+
+$b61EvalOk = false;
+if ($b61V1V2Eval !== '') {
+    eval("namespace QaT110B61;\n" . $b61V1V2Eval . "\n");
+    // Partial V1 redaction (values->description = null, key still present) MUST be repro=true
+    $rV1Key = \QaT110B61\reproEvaluateBug61V1V2Outcome(true, true, null, 'SEC', false, false, false);
+    // Partial V2 redaction (password in values as null OR in fieldList) MUST be repro=true
+    $rV2Val = \QaT110B61\reproEvaluateBug61V1V2Outcome(true, false, null, 'SEC', true, false, false);
+    $rV2Fld = \QaT110B61\reproEvaluateBug61V1V2Outcome(true, false, null, 'SEC', false, true, false);
+    // Full omission MUST be repro=false
+    $rFixed = \QaT110B61\reproEvaluateBug61V1V2Outcome(true, false, null, 'SEC', false, false, false);
+    $b61EvalOk = ($rV1Key['v1Repro'] === true && $rV1Key['v2Repro'] === false
+        && $rV2Val['v1Repro'] === false && $rV2Val['v2Repro'] === true
+        && $rV2Fld['v1Repro'] === false && $rV2Fld['v2Repro'] === true
+        && $rFixed['v1Repro'] === false && $rFixed['v2Repro'] === false);
+}
+
+$proxyHelperOk = false;
+if ($proxySnapFn !== '' && $proxyRestFn !== '') {
+    eval("namespace QaT110Proxy;\n" . $proxySnapFn . "\n" . $proxyRestFn . "\n");
+    // Simulate Windows mixed-case Http_Proxy & Https_Proxy in process env + $_SERVER + $_ENV
+    putenv('Http_Proxy=http://127.0.0.1:9991');
+    putenv('Https_Proxy=http://127.0.0.1:9992');
+    $_SERVER['Http_Proxy'] = 'http://127.0.0.1:9991';
+    $_SERVER['Https_Proxy'] = 'http://127.0.0.1:9992';
+    $_ENV['Http_Proxy'] = 'http://127.0.0.1:9991';
+    $_ENV['Https_Proxy'] = 'http://127.0.0.1:9992';
+    $snap = \QaT110Proxy\reproSnapshotAndIsolateLoopbackProxyEnv();
+    $clearedDuring = !isset($_SERVER['Http_Proxy']) && !isset($_SERVER['Https_Proxy'])
+        && !isset($_ENV['Http_Proxy']) && !isset($_ENV['Https_Proxy'])
+        && getenv('Http_Proxy') === false && getenv('Https_Proxy') === false
+        && getenv('HTTPS_PROXY') === false && getenv('HTTP_PROXY') === false
+        && ($_SERVER['NO_PROXY'] ?? '') === '127.0.0.1,localhost';
+    \QaT110Proxy\reproRestoreLoopbackProxyEnv($snap);
+    $restoredAfter = ($_SERVER['Http_Proxy'] ?? '') === 'http://127.0.0.1:9991'
+        && ($_SERVER['Https_Proxy'] ?? '') === 'http://127.0.0.1:9992'
+        && ($_ENV['Http_Proxy'] ?? '') === 'http://127.0.0.1:9991'
+        && ($_ENV['Https_Proxy'] ?? '') === 'http://127.0.0.1:9992'
+        && getenv('Http_Proxy') === 'http://127.0.0.1:9991'
+        && getenv('Https_Proxy') === 'http://127.0.0.1:9992';
+    // Clean up our synthetic test env keys
+    putenv('Http_Proxy'); putenv('Https_Proxy');
+    unset($_SERVER['Http_Proxy'], $_SERVER['Https_Proxy'], $_ENV['Http_Proxy'], $_ENV['Https_Proxy']);
+    $proxyHelperOk = $clearedDuring && $restoredAfter;
+}
+
+echo json_encode([
+    'b59V2RealEmailNote' => $b59V2RealEmailNote,
+    'b61CallsV1V2Eval' => $b61V1V2Eval !== '' && str_contains($b61, 'reproEvaluateBug61V1V2Outcome(') && str_contains($b61, "in_array('lastName', \$optResult->fieldList, true)"),
+    'b61EvalOk' => $b61EvalOk,
+    'b60HasRotateCtrl' => str_contains($b60, '/token-rotate') && str_contains($b60, 'bug60-rotated-refresh-token') && str_contains($b60, '$v2RotatePosOk'),
+    'b60UsesProxyHelpers' => str_contains($b60, 'reproSnapshotAndIsolateLoopbackProxyEnv(') && str_contains($b60, 'reproRestoreLoopbackProxyEnv('),
+    'proxyHelperOk' => $proxyHelperOk,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevN7301 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw7301 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe7301 (Join-Path $PSScriptRoot 'repros\verify-live-bugs.php') 2>&1)
+            $ec7301 = $LASTEXITCODE
+            $out7301 = (@($raw7301 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN7301 }
+        $obj7301 = try { if ($ec7301 -eq 0 -and $out7301.IndexOf('{') -ge 0) { $out7301.Substring($out7301.IndexOf('{')) | ConvertFrom-Json } else { $null } } catch { $null }
+        if ($null -eq $obj7301) {
+            $q7301Fail.Add("probe-failed(ec=$ec7301)")
+            $q7302Fail.Add("probe-failed(ec=$ec7301)")
+            $q7303Fail.Add("probe-failed(ec=$ec7301)")
+        }
+        else {
+            if (-not [bool]$obj7301.b59V2RealEmailNote) { $q7301Fail.Add('bug59-v2-not-using-real-TYPE_EMAIL_RECEIVED-fixture') }
+            if (-not [bool]$obj7301.b61CallsV1V2Eval) { $q7302Fail.Add('bug61-missing-v1v2-eval-or-lastName-fieldList-ctrl') }
+            if (-not [bool]$obj7301.b61EvalOk) { $q7302Fail.Add('bug61-v1v2-eval-truth-table-failed') }
+            if (-not [bool]$obj7301.b60HasRotateCtrl) { $q7303Fail.Add('bug60-missing-v2-rotate-refresh-positive-control') }
+            if (-not [bool]$obj7301.b60UsesProxyHelpers) { $q7303Fail.Add('bug60-not-using-case-insensitive-proxy-helpers') }
+            if (-not [bool]$obj7301.proxyHelperOk) { $q7303Fail.Add('bug60-proxy-helper-mixed-case-https-test-failed') }
+        }
+        $q7301Ok = ($q7301Fail.Count -eq 0)
+        $q7302Ok = ($q7302Fail.Count -eq 0)
+        $q7303Ok = ($q7303Fail.Count -eq 0)
+
+        # Q73-04: verify-change.ps1 impact mapping (Pipeline/MoveService, MultiEnum/Saver, Record/Service) + IsPathFullyQualified + dir OutputJson/ReportPath guards
+        $q7304Fail = [System.Collections.Generic.List[string]]::new()
+        $vcPath110 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $rlrPath110 = Join-Path $PSScriptRoot 'run-live-repros.ps1'
+        $rrPath110 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $fnMap110 = Get-AstFunctionDefinition -ScriptPath $vcPath110 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnMap110) {
+            $q7304Fail.Add('missing-Resolve-VcImpactMapping')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnMap110.Extent.Text))
+                $mPipe = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Tools/Pipeline/MoveService.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                $mPipeNorm = @($mPipe.Files | ForEach-Object { $_.Replace('\', '/') })
+                if (-not ($mPipeNorm | Where-Object { $_ -like '*BackgroundJobsAndRestoreRegressionTest.php' })) { $q7304Fail.Add('map-Pipeline-MoveService-missing-BackgroundJobsAndRestore') }
+                if (-not ($mPipeNorm | Where-Object { $_ -like '*ConcurrentWriteRegressionTest.php' })) { $q7304Fail.Add('map-Pipeline-MoveService-missing-ConcurrentWrite') }
+
+                $mMulti = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/FieldProcessing/MultiEnum/Saver.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                $mMultiNorm = @($mMulti.Files | ForEach-Object { $_.Replace('\', '/') })
+                if (-not ($mMultiNorm | Where-Object { $_ -like '*OrmSelectAndAliasRegressionTest.php' })) { $q7304Fail.Add('map-MultiEnum-Saver-missing-OrmSelectAndAlias') }
+
+                $mRec = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Record/Service.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                $mRecNorm = @($mRec.Files | ForEach-Object { $_.Replace('\', '/') })
+                if (-not ($mRecNorm | Where-Object { $_ -like '*AclPermissionRegressionTest.php' })) { $q7304Fail.Add('map-Core-Record-Service-missing-AclPermission') }
+                if (-not ($mRecNorm | Where-Object { $_ -like '*MultiProcessConcurrentWriteRegressionTest.php' })) { $q7304Fail.Add('map-Core-Record-Service-missing-MultiProcessConcurrentWrite') }
+            }
+        }
+        # Drive-relative rooted path rejection (including leading-whitespace variants) in common.ps1 Get-QaDiscoveredTestFiles & verify-change.ps1
+        $drive110 = $repoRoot.Substring(0, 2)
+        foreach ($drSample in @("${drive110}tests\integration\Espo\QaRegression", " ${drive110}tests\integration\Espo\QaRegression")) {
+            $discThrew110 = $false
+            try {
+                $null = Get-QaDiscoveredTestFiles -RepoRoot $repoRoot -TargetPaths @($drSample)
+            }
+            catch {
+                if ($_.Exception.Message -match 'drive-relative|fully qualified') { $discThrew110 = $true }
+            }
+            if (-not $discThrew110) { $q7304Fail.Add("common-Get-QaDiscoveredTestFiles-accepted-drive-relative($drSample)") }
+        }
+        foreach ($vcDrSample in @("${drive110}tests\integration\Espo\QaRegression\Dummy.php", " ${drive110}tests\integration\Espo\QaRegression\Dummy.php")) {
+            $vcDrThrew110 = $false
+            try {
+                & $vcPath110 -BaseRef 'HEAD~1' -TargetRef 'HEAD' -ReproTestPath $vcDrSample -DbHost 'invalid host!' *>&1 | Out-Null
+            }
+            catch {
+                if ($_.Exception.Message -match 'drive-relative|fully qualified') { $vcDrThrew110 = $true }
+            }
+            if (-not $vcDrThrew110) { $q7304Fail.Add("verify-change-ReproTestPath-accepted-drive-relative($vcDrSample)") }
+        }
+
+        # Existing directory rejection up front (before Resolve-QaManagedDbHost / DB startup) for -OutputJson / -ReportPath across verify-change, run-live-repros, run-regression
+        foreach ($dirCase in @(
+            @{ Tag = 'vc-outjson';  Path = $vcPath110;  Args = @{ BaseRef = 'HEAD~1'; TargetRef = 'HEAD'; OutputJson = $t110Dir; DbHost = 'invalid host!' }; Pat = 'OutputJson.*directory|existing directory' },
+            @{ Tag = 'vc-report';   Path = $vcPath110;  Args = @{ BaseRef = 'HEAD~1'; TargetRef = 'HEAD'; ReportPath = $t110Dir; DbHost = 'invalid host!' }; Pat = 'ReportPath.*directory|existing directory' },
+            @{ Tag = 'rlr-outjson'; Path = $rlrPath110; Args = @{ OutputJson = $t110Dir; DbHost = 'invalid host!' }; Pat = 'OutputJson.*directory|existing directory' },
+            @{ Tag = 'rr-report';   Path = $rrPath110;  Args = @{ ReportPath = $t110Dir; DbHost = 'invalid host!' }; Pat = 'ReportPath.*directory|existing directory' }
+        )) {
+            $threwDir = $false
+            try {
+                $splat = $dirCase.Args
+                & $dirCase.Path @splat *>&1 | Out-Null
+            }
+            catch {
+                if ($_.Exception.Message -match $dirCase.Pat) { $threwDir = $true }
+            }
+            if (-not $threwDir) { $q7304Fail.Add("did-not-reject-dir-$($dirCase.Tag)") }
+        }
+        $q7304Ok = ($q7304Fail.Count -eq 0)
+
+        # Q73-05: TimezoneDateFilterRegressionTest spring/fall DST symmetry + docs/WINDOWS.md 2ee2b60ffb sync + docs/QA.md 110 count
+        $q7305Fail = [System.Collections.Generic.List[string]]::new()
+        $tzSrc110 = Get-Content -LiteralPath (Join-Path $repoRoot 'tests\integration\Espo\QaRegression\TimezoneDateFilterRegressionTest.php') -Raw -Encoding UTF8
+        if ($tzSrc110 -notmatch '\$springMode' -or $tzSrc110 -notmatch '\$fallMode' -or $tzSrc110 -notmatch 'assertSame\(\s*\$springMode,\s*\$fallMode') {
+            $q7305Fail.Add('tz-test-missing-spring-fall-DST-symmetry-assertion')
+        }
+        $qaDoc110 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc110 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        foreach ($tok in @('2ee2b60ffb', '1887baec86', '624\.4s', 'getPartiallyLoadedForeignEntity', 'pin-super-admin', 'JSON_OBJECT')) {
+            if ($winDoc110 -notmatch $tok) { $q7305Fail.Add("win-doc-missing-2ee2b60ffb-$tok") }
+        }
+        if ($qaDoc110 -notmatch '(?:11[0-9]|1[2-9][0-9])\s*项\s*`?T1\.\.T(?:11[0-9]|1[2-9][0-9])`?') {
+            $q7305Fail.Add('qa-doc-missing-110-count')
+        }
+        $q7305Ok = ($q7305Fail.Count -eq 0)
+
+        $ok110 = $q7301Ok -and $q7302Ok -and $q7303Ok -and $q7304Ok -and $q7305Ok
+        Add-HarnessTestResult `
+            -Id 'T110-AUDIT-7301' `
+            -Name 'AUDIT-7301 Q73-01..Q73-05 (BUG-59 V2 real TYPE_EMAIL_RECEIVED fixture; BUG-61 V1/V2 reproEvaluateBug61V1V2Outcome key-presence & fieldList checks; BUG-60 V2 rotated refresh_token control & case-insensitive HTTPS_PROXY isolation; verify-change Pipeline/MultiEnum/Record mapping, IsPathFullyQualified & dir OutputJson/ReportPath guards; TimezoneDateFilter DST symmetry, DEV_ENV 2ee2b60ffb sync & docs110)' `
+            -Passed $ok110 `
+            -Detail "q7301=$q7301Ok([$($q7301Fail -join ';')]), q7302=$q7302Ok([$($q7302Fail -join ';')]), q7303=$q7303Ok([$($q7303Fail -join ';')]), q7304=$q7304Ok([$($q7304Fail -join ';')]), q7305=$q7305Ok([$($q7305Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t110Dir) { Remove-Item -LiteralPath $t110Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T110-AUDIT-7301' -Name 'AUDIT-7301 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

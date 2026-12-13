@@ -141,10 +141,22 @@ foreach ($rawId in @($ReproBugIds)) {
 $resolvedReportPath = ''
 if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
     $resolvedReportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
+    if (Test-Path -LiteralPath $resolvedReportPath -PathType Container) {
+        throw "Parameter -ReportPath '$resolvedReportPath' refers to an existing directory."
+    }
 }
 $resolvedOutputJson = ''
 if (-not [string]::IsNullOrWhiteSpace($OutputJson)) {
     $resolvedOutputJson = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputJson)
+    if (Test-Path -LiteralPath $resolvedOutputJson -PathType Container) {
+        throw "Parameter -OutputJson '$resolvedOutputJson' refers to an existing directory."
+    }
+}
+if (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) {
+    $reproTrimmedEarly = $ReproTestPath.Trim()
+    if ([System.IO.Path]::IsPathRooted($reproTrimmedEarly) -and (-not [System.IO.Path]::IsPathFullyQualified($reproTrimmedEarly))) {
+        throw "Parameter -ReproTestPath '$ReproTestPath' must be a repository-relative or fully qualified path (drive-relative paths are not allowed)."
+    }
 }
 
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -1463,6 +1475,10 @@ function Resolve-VcImpactMapping {
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'MultiProcessConcurrentWriteRegressionTest.php') $norm 'QA Multi-process concurrency regression (ConcurrencyControl)')
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (ConcurrencyControl)')
             }
+            if ($norm -match '^application/Espo/Core/Record/Service\.php$') {
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Core/Record/Service)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'MultiProcessConcurrentWriteRegressionTest.php') $norm 'QA Multi-process concurrency regression (Core/Record/Service)')
+            }
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ConcurrentWriteRegressionTest.php') $norm 'QA Concurrency/OCC regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteOrphanRegressionTest.php') $norm 'QA Cascade/Orphan regression')
         }
@@ -2066,7 +2082,7 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ConcurrentWriteRegressionTest.php') $norm 'QA Concurrency/OCC regression (Core/Repositories/Database)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'MultiProcessConcurrentWriteRegressionTest.php') $norm 'QA Multi-process concurrency regression (Core/Repositories/Database)')
         }
-        if ($norm -match '^application/Espo/(Repositories/ArrayValue\.php$|Entities/ArrayValue\.php$|Resources/metadata/entityDefs/ArrayValue\.json$)') {
+        if ($norm -match '^application/Espo/(Repositories/ArrayValue\.php$|Entities/ArrayValue\.php$|Resources/metadata/entityDefs/ArrayValue\.json$|Core/FieldProcessing/MultiEnum/Saver\.php$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests (ArrayValue)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\ORM') $norm 'Core/ORM integration tests (ArrayValue)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Select') $norm 'Core/Select integration tests (ArrayValue)')
@@ -2428,6 +2444,11 @@ function Resolve-VcImpactMapping {
             if ($norm -match 'UniqueId|NextNumber') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests (UniqueId/NextNumber)')
             }
+        }
+        if ($norm -match '^application/Espo/Tools/Pipeline/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Pipeline') $norm 'Tools/Pipeline integration tests (Tools/Pipeline)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA Pipeline restore regression (Tools/Pipeline)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ConcurrentWriteRegressionTest.php') $norm 'QA Concurrency regression (Tools/Pipeline)')
         }
         if ($norm -match '^application/Espo/(Modules/Crm/)?Resources/metadata/(entityDefs|scopes|selectDefs|logicDefs|notificationDefs)/([A-Za-z0-9_]+)\.json$') {
             $metaKind = $Matches[2]
@@ -3960,15 +3981,20 @@ try {
     $reproExportedFromTarget = $false
     $reproTargetObjType = ''
     if (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) {
-        if ([System.IO.Path]::IsPathRooted($ReproTestPath)) {
-            $fullReproNorm = [System.IO.Path]::GetFullPath($ReproTestPath)
+        $reproTrimmed = $ReproTestPath.Trim()
+        $effectiveReproTestTarget = $reproTrimmed
+        if ([System.IO.Path]::IsPathRooted($reproTrimmed) -and (-not [System.IO.Path]::IsPathFullyQualified($reproTrimmed))) {
+            throw "Parameter -ReproTestPath '$ReproTestPath' must be a repository-relative or fully qualified path (drive-relative paths are not allowed)."
+        }
+        if ([System.IO.Path]::IsPathFullyQualified($reproTrimmed)) {
+            $fullReproNorm = [System.IO.Path]::GetFullPath($reproTrimmed)
             $rootNormSlash = [System.IO.Path]::GetFullPath($repoRoot).TrimEnd('\', '/') + '\'
             if ($fullReproNorm.StartsWith($rootNormSlash, [System.StringComparison]::OrdinalIgnoreCase)) {
                 $reproRelPath = [System.IO.Path]::GetRelativePath($repoRoot, $fullReproNorm).Replace('\', '/')
             }
         }
         else {
-            $reproRelPath = $ReproTestPath.Trim().Replace('\', '/')
+            $reproRelPath = $reproTrimmed.Replace('\', '/')
             while ($reproRelPath.StartsWith('./')) {
                 $reproRelPath = $reproRelPath.Substring(2)
             }
@@ -4002,9 +4028,11 @@ try {
             }
         }
 
-        if (-not $reproExportedFromTarget -and -not [System.IO.Path]::IsPathRooted($effectiveReproTestTarget)) {
-            $repoAnchoredRepro = Join-Path $repoRoot ($reproRelPath -replace '/', '\')
-            if (Test-Path -LiteralPath $repoAnchoredRepro) {
+        if (-not $reproExportedFromTarget -and -not [System.IO.Path]::IsPathFullyQualified($effectiveReproTestTarget)) {
+            $repoAnchoredRepro = if (-not [string]::IsNullOrWhiteSpace($reproRelPath)) {
+                Join-Path $repoRoot ($reproRelPath -replace '/', '\')
+            } else { '' }
+            if (-not [string]::IsNullOrWhiteSpace($repoAnchoredRepro) -and (Test-Path -LiteralPath $repoAnchoredRepro)) {
                 $effectiveReproTestTarget = [System.IO.Path]::GetFullPath($repoAnchoredRepro)
             }
             else {

@@ -36,6 +36,14 @@ if ($InstallDbName -cnotmatch '\A[A-Za-z0-9_]+\z') {
     throw "Invalid -InstallDbName '$InstallDbName': only [A-Za-z0-9_] characters are allowed."
 }
 
+if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
+    $resolvedEarlyReportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
+    if (Test-Path -LiteralPath $resolvedEarlyReportPath -PathType Container) {
+        throw "Parameter -ReportPath '$resolvedEarlyReportPath' refers to an existing directory."
+    }
+    $ReportPath = $resolvedEarlyReportPath
+}
+
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $DbHost = Resolve-QaManagedDbHost -DbHost $DbHost -UseExistingDb:$UseExistingDb

@@ -2853,11 +2853,15 @@ function Get-QaDiscoveredTestFiles {
         if ([string]::IsNullOrWhiteSpace($target)) {
             continue
         }
-        $fullPath = if ([System.IO.Path]::IsPathRooted($target)) {
-            [System.IO.Path]::GetFullPath($target)
+        $targetTrimmed = $target.Trim()
+        if ([System.IO.Path]::IsPathRooted($targetTrimmed) -and (-not [System.IO.Path]::IsPathFullyQualified($targetTrimmed))) {
+            throw "Test target path '$target' must be a repository-relative or fully qualified path (drive-relative paths are not allowed)."
+        }
+        $fullPath = if ([System.IO.Path]::IsPathFullyQualified($targetTrimmed)) {
+            [System.IO.Path]::GetFullPath($targetTrimmed)
         }
         else {
-            [System.IO.Path]::GetFullPath((Join-Path $RepoRoot $target))
+            [System.IO.Path]::GetFullPath((Join-Path $RepoRoot $targetTrimmed))
         }
 
         if (-not (Test-Path -LiteralPath $fullPath)) {

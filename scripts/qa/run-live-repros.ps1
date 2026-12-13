@@ -124,6 +124,9 @@ if ($Only.Count -gt 0 -and $requestedIds.Count -eq 0) {
 $resolvedOutputJson = ''
 if (-not [string]::IsNullOrWhiteSpace($OutputJson)) {
     $resolvedOutputJson = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputJson)
+    if (Test-Path -LiteralPath $resolvedOutputJson -PathType Container) {
+        throw "Parameter -OutputJson '$resolvedOutputJson' refers to an existing directory."
+    }
 }
 
 . (Join-Path $PSScriptRoot 'common.ps1')

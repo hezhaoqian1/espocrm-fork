@@ -26278,8 +26278,8 @@ function runBug59NotificationNonNoteStreamOraclesAndPrepareNoteRelatedLeak(
     $secretEmail = $em->createEntity(Email::ENTITY_TYPE, [
         'name' => 'BUG59 Secret Email Subject',
         'status' => Email::STATUS_ARCHIVED,
-        'assignedUserId' => $peer->getId(),
-        'createdById' => $peer->getId(),
+        'assignedUserId' => $user->getId(),
+        'createdById' => $user->getId(),
     ]);
     $secretAtt = $em->getRDBRepositoryByClass(Attachment::class)->getNew();
     $secretAtt
@@ -26290,19 +26290,34 @@ function runBug59NotificationNonNoteStreamOraclesAndPrepareNoteRelatedLeak(
     $em->saveEntity($secretAtt);
 
     $emailNote = $em->createEntity(Note::ENTITY_TYPE, [
-        'type' => Note::TYPE_POST,
-        'post' => 'BUG59 Post referencing secret Email via data.emailId',
+        'type' => Note::TYPE_EMAIL_RECEIVED,
         'parentType' => Account::ENTITY_TYPE,
         'parentId' => $ownAcct->getId(),
+        'relatedType' => Email::ENTITY_TYPE,
+        'relatedId' => $secretEmail->getId(),
+        'usersIds' => [$user->getId()],
         'data' => (object) [
             'emailId' => $secretEmail->getId(),
             'emailName' => 'BUG59 Secret Email Subject',
+            'hasAttachment' => true,
         ],
         'attachmentsIds' => [$secretAtt->getId()],
     ]);
     $secretAtt->set('parentType', Note::ENTITY_TYPE);
     $secretAtt->set('parentId', $emailNote->getId());
     $em->saveEntity($secretAtt);
+
+    // Age $emailNote past NoteAcl\Processor::NOTE_ACL_PERIOD (3 days) so reassigning $secretEmail
+    // leaves a genuine production stale note_user link while revoking live Email read=own access.
+    $em->getSqlExecutor()->execute(
+        "UPDATE `note` SET `created_at` = '2025-01-01 00:00:00' WHERE `id` = " . $em->getPDO()->quote($emailNote->getId())
+    );
+
+    // Revoke $user's Email read=own access (including email_user link) while retaining stale note_user link.
+    $secretEmail->set('assignedUserId', $peer->getId());
+    $secretEmail->set('createdById', $peer->getId());
+    $secretEmail->set('usersIds', [$peer->getId()]);
+    $em->saveEntity($secretEmail);
 
     // V3 fixtures: Case with readable scope but Case.name read=no, linked via Note.related on readable Account.
     $secretCaseName = 'BUG59_SECRET_CASE_TITLE_999';
@@ -26348,6 +26363,13 @@ function runBug59NotificationNonNoteStreamOraclesAndPrepareNoteRelatedLeak(
     $v1PosOk = in_array($ownNotif->getId(), $returnedNotifIds, true);
     $v1Repro = in_array($revokedNotif->getId(), $returnedNotifIds, true);
 
+    /** @var Acl $userAcl */
+    $userAcl = $userApp->getContainer()->getByClass(Acl::class);
+    /** @var EntityManager $userEm */
+    $userEm = $userApp->getContainer()->getByClass(EntityManager::class);
+    $v2ReloadedSecretEmail = $userEm->getEntityById(Email::ENTITY_TYPE, $secretEmail->getId());
+    $v2SecretEmailUnreadable = $v2ReloadedSecretEmail !== null && !$userAcl->checkEntityRead($v2ReloadedSecretEmail);
+
     /** @var StreamRecordService $streamSvc */
     $streamSvc = $userApp->getInjectableFactory()->create(StreamRecordService::class);
     $attList = $streamSvc->findAttachments($ownAcct, SearchParams::create()->withMaxSize(50));
@@ -26355,7 +26377,7 @@ function runBug59NotificationNonNoteStreamOraclesAndPrepareNoteRelatedLeak(
     foreach ($attList->getCollection() as $attItem) {
         $returnedAttIds[] = $attItem->getId();
     }
-    $v2PosOk = in_array($publicAtt->getId(), $returnedAttIds, true);
+    $v2PosOk = $v2SecretEmailUnreadable && in_array($publicAtt->getId(), $returnedAttIds, true);
     $v2Repro = in_array($secretAtt->getId(), $returnedAttIds, true);
 
     /** @var ServiceContainer $svcContainer */
@@ -26412,7 +26434,11 @@ function runBug59NotificationNonNoteStreamOraclesAndPrepareNoteRelatedLeak(
         ),
         'evidence' => [
             'v1' => ['posOk' => $v1PosOk, 'revokedNotifReturned' => $v1Repro],
-            'v2' => ['posOk' => $v2PosOk, 'secretAttReturned' => $v2Repro],
+            'v2' => [
+                'posOk' => $v2PosOk,
+                'secretEmailUnreadable' => $v2SecretEmailUnreadable,
+                'secretAttReturned' => $v2Repro,
+            ],
             'v3' => [
                 'posOk' => $v3PosOk,
                 'directCaseName' => $directCaseName,
@@ -26449,6 +26475,121 @@ function reproStripCaseInsensitiveTempEnvKeys(array $env): array
     }
 
     return $clean;
+}
+
+/**
+ * Snapshot and clear all case-insensitive HTTP/HTTPS/ALL/NO proxy env keys across
+ * getenv(), $_SERVER, and $_ENV while isolating loopback traffic (127.0.0.1,localhost).
+ *
+ * @return array{
+ *     env: array<string, string>,
+ *     server: array<string, mixed>,
+ *     envArr: array<string, mixed>
+ * }
+ */
+function reproSnapshotAndIsolateLoopbackProxyEnv(): array
+{
+    $proxyCanonical = ['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'];
+    $savedEnv = [];
+    $savedServer = [];
+    $savedEnvArr = [];
+
+    $rawEnv = getenv();
+    if (is_array($rawEnv)) {
+        foreach ($rawEnv as $k => $v) {
+            $kStr = (string) $k;
+            if (in_array(strtolower($kStr), $proxyCanonical, true)) {
+                $savedEnv[$kStr] = $v;
+                if (function_exists('putenv')) {
+                    putenv($kStr);
+                }
+            }
+        }
+    }
+    foreach (['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'] as $ck) {
+        if (function_exists('putenv')) {
+            putenv($ck);
+        }
+    }
+    foreach (array_keys($_SERVER) as $sk) {
+        $skStr = (string) $sk;
+        if (in_array(strtolower($skStr), $proxyCanonical, true)) {
+            $savedServer[$skStr] = $_SERVER[$sk];
+            unset($_SERVER[$sk]);
+        }
+    }
+    foreach (array_keys($_ENV) as $ek) {
+        $ekStr = (string) $ek;
+        if (in_array(strtolower($ekStr), $proxyCanonical, true)) {
+            $savedEnvArr[$ekStr] = $_ENV[$ek];
+            unset($_ENV[$ek]);
+        }
+    }
+
+    if (function_exists('putenv')) {
+        putenv('NO_PROXY=127.0.0.1,localhost');
+        putenv('no_proxy=127.0.0.1,localhost');
+    }
+    $_SERVER['NO_PROXY'] = '127.0.0.1,localhost';
+    $_SERVER['no_proxy'] = '127.0.0.1,localhost';
+    $_ENV['NO_PROXY'] = '127.0.0.1,localhost';
+    $_ENV['no_proxy'] = '127.0.0.1,localhost';
+
+    return [
+        'env' => $savedEnv,
+        'server' => $savedServer,
+        'envArr' => $savedEnvArr,
+    ];
+}
+
+/**
+ * Restore case-preserved proxy env snapshot captured by reproSnapshotAndIsolateLoopbackProxyEnv().
+ *
+ * @param array{
+ *     env: array<string, string>,
+ *     server: array<string, mixed>,
+ *     envArr: array<string, mixed>
+ * } $snapshot
+ */
+function reproRestoreLoopbackProxyEnv(array $snapshot): void
+{
+    $proxyCanonical = ['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'];
+    $rawEnv = getenv();
+    if (is_array($rawEnv)) {
+        foreach (array_keys($rawEnv) as $k) {
+            $kStr = (string) $k;
+            if (in_array(strtolower($kStr), $proxyCanonical, true) && function_exists('putenv')) {
+                putenv($kStr);
+            }
+        }
+    }
+    foreach (['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'] as $ck) {
+        if (function_exists('putenv')) {
+            putenv($ck);
+        }
+    }
+    foreach (array_keys($_SERVER) as $sk) {
+        if (in_array(strtolower((string) $sk), $proxyCanonical, true)) {
+            unset($_SERVER[$sk]);
+        }
+    }
+    foreach (array_keys($_ENV) as $ek) {
+        if (in_array(strtolower((string) $ek), $proxyCanonical, true)) {
+            unset($_ENV[$ek]);
+        }
+    }
+
+    if (function_exists('putenv')) {
+        foreach ($snapshot['env'] as $k => $v) {
+            putenv($k . '=' . $v);
+        }
+    }
+    foreach ($snapshot['server'] as $k => $v) {
+        $_SERVER[$k] = $v;
+    }
+    foreach ($snapshot['envArr'] as $k => $v) {
+        $_ENV[$k] = $v;
+    }
 }
 
 /**
@@ -26566,19 +26707,8 @@ function runBug60PipelineOAuthForUpdateDrainAndEmailBodyPlainResurrection(Applic
     // Unfixed 10.1.4 executes 0 FOR UPDATE SQL so reOrder() returns without hitting 1205 lock timeout!
     $v1Repro = !$v1LockTimeoutHit;
 
-    // --- V2: OAuth\TokensProvider::get() against real ephemeral loopback /token omitting refresh_token (RFC 6749 §6) ---
-    $proxyEnvKeys = ['NO_PROXY', 'no_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
-    /** @var array<string, array{env: string|false, serverExisted: bool, serverVal: mixed, envArrExisted: bool, envArrVal: mixed}> $savedProxyState */
-    $savedProxyState = [];
-    foreach ($proxyEnvKeys as $pk) {
-        $savedProxyState[$pk] = [
-            'env' => getenv($pk),
-            'serverExisted' => array_key_exists($pk, $_SERVER),
-            'serverVal' => $_SERVER[$pk] ?? null,
-            'envArrExisted' => array_key_exists($pk, $_ENV),
-            'envArrVal' => $_ENV[$pk] ?? null,
-        ];
-    }
+    // --- V2: OAuth\TokensProvider::get() against real ephemeral loopback /token-omit & /token-rotate (RFC 6749 §6) ---
+    $savedProxySnapshot = null;
     $loopTmpDir = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'bug60-oauth-' . bin2hex(random_bytes(4));
     @mkdir($loopTmpDir, 0777, true);
     $serverScript = $loopTmpDir . DIRECTORY_SEPARATOR . 'oauth-token-server.php';
@@ -26595,7 +26725,7 @@ fwrite(STDOUT, "PORT:{$port}\n");
 fflush(STDOUT);
 $deadline = microtime(true) + 15.0;
 $served = 0;
-while (microtime(true) < $deadline && $served < 1) {
+while (microtime(true) < $deadline && $served < 2) {
     $read = [$sock];
     $write = null;
     $except = null;
@@ -26621,8 +26751,12 @@ while (microtime(true) < $deadline && $served < 1) {
             break;
         }
     }
+    $reqPath = '/token-omit';
     if ($headerEnd !== false) {
         $headersPart = substr($raw, 0, $headerEnd);
+        if (preg_match('/^[A-Z]+\s+(\S+)/', $headersPart, $pm) === 1) {
+            $reqPath = $pm[1];
+        }
         $bodySoFar = strlen($raw) - ($headerEnd + 4);
         if (preg_match('/^content-length:\s*(\d+)/im', $headersPart, $clm) === 1) {
             $expectedLen = min(1048576, (int) $clm[1]);
@@ -26635,7 +26769,11 @@ while (microtime(true) < $deadline && $served < 1) {
             }
         }
     }
-    $body = '{"access_token":"bug60-refreshed-access","token_type":"Bearer","expires_in":3600}';
+    if (str_contains($reqPath, '/token-rotate')) {
+        $body = '{"access_token":"bug60-rotated-access","refresh_token":"bug60-rotated-refresh-token","token_type":"Bearer","expires_in":3600}';
+    } else {
+        $body = '{"access_token":"bug60-refreshed-access","token_type":"Bearer","expires_in":3600}';
+    }
     $resp = "HTTP/1.1 200 OK\r\n"
         . "Content-Type: application/json\r\n"
         . "Content-Length: " . strlen($body) . "\r\n"
@@ -26652,24 +26790,14 @@ PHP;
     $proc = null;
     $pipes = [];
     $v2PosOk = false;
+    $v2RotatePosOk = false;
     $v2Repro = false;
     $v2ReturnedRefresh = null;
     $v2DbRefreshDecrypted = null;
+    $v2RotatedReturnedRefresh = null;
+    $v2RotatedDbRefreshDecrypted = null;
     try {
-        if (function_exists('putenv')) {
-            putenv('NO_PROXY=127.0.0.1,localhost');
-            putenv('no_proxy=127.0.0.1,localhost');
-            putenv('HTTP_PROXY');
-            putenv('http_proxy');
-            putenv('ALL_PROXY');
-            putenv('all_proxy');
-        }
-        $_SERVER['NO_PROXY'] = '127.0.0.1,localhost';
-        $_SERVER['no_proxy'] = '127.0.0.1,localhost';
-        $_ENV['NO_PROXY'] = '127.0.0.1,localhost';
-        $_ENV['no_proxy'] = '127.0.0.1,localhost';
-        unset($_SERVER['HTTP_PROXY'], $_SERVER['http_proxy'], $_SERVER['ALL_PROXY'], $_SERVER['all_proxy']);
-        unset($_ENV['HTTP_PROXY'], $_ENV['http_proxy'], $_ENV['ALL_PROXY'], $_ENV['all_proxy']);
+        $savedProxySnapshot = reproSnapshotAndIsolateLoopbackProxyEnv();
         $cmd = [
             PHP_BINARY,
             '-d', 'opcache.enable_cli=0',
@@ -26720,17 +26848,17 @@ PHP;
         }
 
         $oauthProvider = $em->createEntity(OAuthProvider::ENTITY_TYPE, [
-            'name' => 'BUG60 Loopback Provider',
+            'name' => 'BUG60 Loopback Provider Omit',
             'isActive' => true,
             'clientId' => 'bug60-client-id',
             'clientSecret' => $crypt->encrypt('bug60-client-secret'),
-            'tokenEndpoint' => "http://127.0.0.1:{$port}/token",
+            'tokenEndpoint' => "http://127.0.0.1:{$port}/token-omit",
             'authorizationEndpoint' => 'http://127.0.0.1/auth',
             'authorizationPrompt' => 'consent',
         ]);
         $origRefreshPlain = 'bug60-original-refresh-token';
         $oauthAccount = $em->createEntity(OAuthAccount::ENTITY_TYPE, [
-            'name' => 'BUG60 OAuth Account',
+            'name' => 'BUG60 OAuth Account Omit',
             'providerId' => $oauthProvider->getId(),
             'accessToken' => $crypt->encrypt('bug60-expired-access'),
             'refreshToken' => $crypt->encrypt($origRefreshPlain),
@@ -26738,33 +26866,44 @@ PHP;
         ]);
 
         $tokens = $tokensProvider->get($oauthAccount->getId());
-        $v2PosOk = $tokens->getAccessToken() === 'bug60-refreshed-access';
         $v2ReturnedRefresh = $tokens->getRefreshToken();
 
         $reloadedOAuth = $em->getRDBRepositoryByClass(OAuthAccount::class)->getById($oauthAccount->getId());
         $dbRefreshEnc = $reloadedOAuth instanceof OAuthAccount ? $reloadedOAuth->getRefreshToken() : null;
         $v2DbRefreshDecrypted = is_string($dbRefreshEnc) && $dbRefreshEnc !== '' ? $crypt->decrypt($dbRefreshEnc) : null;
 
+        // Positive control for refresh_token rotation: /token-rotate returns a brand-new refresh_token which MUST persist.
+        $oauthProviderRotate = $em->createEntity(OAuthProvider::ENTITY_TYPE, [
+            'name' => 'BUG60 Loopback Provider Rotate',
+            'isActive' => true,
+            'clientId' => 'bug60-client-id-rot',
+            'clientSecret' => $crypt->encrypt('bug60-client-secret-rot'),
+            'tokenEndpoint' => "http://127.0.0.1:{$port}/token-rotate",
+            'authorizationEndpoint' => 'http://127.0.0.1/auth',
+            'authorizationPrompt' => 'consent',
+        ]);
+        $oauthAccountRotate = $em->createEntity(OAuthAccount::ENTITY_TYPE, [
+            'name' => 'BUG60 OAuth Account Rotate',
+            'providerId' => $oauthProviderRotate->getId(),
+            'accessToken' => $crypt->encrypt('bug60-expired-access-rot'),
+            'refreshToken' => $crypt->encrypt('bug60-pre-rotate-refresh-token'),
+            'expiresAt' => DateTime::createNow()->modify('-60 seconds')->getString(),
+        ]);
+        $rotTokens = $tokensProvider->get($oauthAccountRotate->getId());
+        $v2RotatedReturnedRefresh = $rotTokens->getRefreshToken();
+        $reloadedOAuthRot = $em->getRDBRepositoryByClass(OAuthAccount::class)->getById($oauthAccountRotate->getId());
+        $rotDbRefreshEnc = $reloadedOAuthRot instanceof OAuthAccount ? $reloadedOAuthRot->getRefreshToken() : null;
+        $v2RotatedDbRefreshDecrypted = is_string($rotDbRefreshEnc) && $rotDbRefreshEnc !== '' ? $crypt->decrypt($rotDbRefreshEnc) : null;
+
+        $v2RotatePosOk = $rotTokens->getAccessToken() === 'bug60-rotated-access'
+            && $v2RotatedReturnedRefresh === 'bug60-rotated-refresh-token'
+            && $v2RotatedDbRefreshDecrypted === 'bug60-rotated-refresh-token';
+        $v2PosOk = $tokens->getAccessToken() === 'bug60-refreshed-access' && $v2RotatePosOk;
+
         $v2Repro = $v2ReturnedRefresh !== $origRefreshPlain || $v2DbRefreshDecrypted !== $origRefreshPlain;
     } finally {
-        foreach ($savedProxyState as $pk => $st) {
-            if (function_exists('putenv')) {
-                if ($st['env'] === false) {
-                    putenv($pk);
-                } else {
-                    putenv($pk . '=' . $st['env']);
-                }
-            }
-            if ($st['serverExisted']) {
-                $_SERVER[$pk] = $st['serverVal'];
-            } else {
-                unset($_SERVER[$pk]);
-            }
-            if ($st['envArrExisted']) {
-                $_ENV[$pk] = $st['envArrVal'];
-            } else {
-                unset($_ENV[$pk]);
-            }
+        if ($savedProxySnapshot !== null) {
+            reproRestoreLoopbackProxyEnv($savedProxySnapshot);
         }
         foreach ($pipes as $p) {
             if (is_resource($p)) {
@@ -26890,8 +27029,11 @@ PHP;
             'v1' => ['posOk' => $v1PosOk, 'preGapOk' => $v1PreGapOk, 'lockTimeoutHit' => $v1LockTimeoutHit, 'err' => $v1ErrMsg],
             'v2' => [
                 'posOk' => $v2PosOk,
+                'rotatePosOk' => $v2RotatePosOk,
                 'returnedRefresh' => $v2ReturnedRefresh,
                 'dbRefresh' => $v2DbRefreshDecrypted,
+                'rotatedReturnedRefresh' => $v2RotatedReturnedRefresh,
+                'rotatedDbRefresh' => $v2RotatedDbRefreshDecrypted,
                 'wiped' => $v2Repro,
             ],
             'v3' => [
@@ -26993,6 +27135,7 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
 
     $v1ConflictThrown = false;
     $v1HasReadableNameInConflict = false;
+    $v1DescKeyPresent = false;
     $v1LeakedDesc = null;
     try {
         $v1AcctSvc->update(
@@ -27013,6 +27156,7 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
                     $v1HasReadableNameInConflict = true;
                 }
                 if (property_exists($decoded->values, 'description')) {
+                    $v1DescKeyPresent = true;
                     $rawDesc = $decoded->values->description;
                     $v1LeakedDesc = is_string($rawDesc) ? $rawDesc : null;
                 }
@@ -27020,20 +27164,21 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
         }
     }
     $v1PosOk = ($vNew > $vOld) && ($directRead->get('description') === null) && $v1ConflictThrown && $v1HasReadableNameInConflict;
-    $v1Repro = $v1ConflictThrown && $v1LeakedDesc === $secretDescV2;
 
-    // --- V2: OptimisticProcessor::process() leaks raw bcrypt User.password hash ---
+    // --- V2: OptimisticProcessor::process() leaks raw bcrypt User.password hash or key/fieldList ---
     $loadedUser = $em->getRDBRepositoryByClass(User::class)->getById($v1User->getId());
     $origHashRaw = $loadedUser instanceof User ? $loadedUser->get('password') : null;
     $origHash = is_string($origHashRaw) ? $origHashRaw : '';
     $origLastNameRaw = $loadedUser instanceof User ? $loadedUser->get('lastName') : null;
     $origLastName = is_string($origLastNameRaw) ? $origLastNameRaw : '';
     $v2PosOk = false;
-    $v2LeakedHash = false;
+    $v2HashMatched = false;
+    $v2PasswordInValues = false;
+    $v2PasswordInFieldList = false;
     if ($loadedUser instanceof User && str_starts_with($origHash, '$') && $origLastName !== '') {
         $loadedUser->setFetched('versionNumber', 2);
         // Mutate readable lastName alongside password so OptimisticProcessor MUST emit a non-null conflict
-        // carrying lastName === $origLastName (preventing a vacuous null return from faking FIXED).
+        // carrying lastName === $origLastName in both values and fieldList (preventing a vacuous null return from faking FIXED).
         $loadedUser->set('lastName', 'BUG61_V2_CONFLICT_LASTNAME');
         $loadedUser->set('password', 'bug61-new-password-attempt');
         /** @var OptimisticProcessor $optProcessor */
@@ -27041,15 +27186,27 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
         $optResult = $optProcessor->process($loadedUser, 1);
         $v2PosOk = $optResult !== null
             && property_exists($optResult->values, 'lastName')
-            && $optResult->values->lastName === $origLastName;
-        if (
-            $optResult !== null
-            && property_exists($optResult->values, 'password')
-            && $optResult->values->password === $origHash
-        ) {
-            $v2LeakedHash = true;
+            && $optResult->values->lastName === $origLastName
+            && in_array('lastName', $optResult->fieldList, true);
+        if ($optResult !== null) {
+            $v2PasswordInValues = property_exists($optResult->values, 'password');
+            $v2PasswordInFieldList = in_array('password', $optResult->fieldList, true);
+            if ($v2PasswordInValues && $optResult->values->password === $origHash) {
+                $v2HashMatched = true;
+            }
         }
     }
+    $v1v2Eval = reproEvaluateBug61V1V2Outcome(
+        $v1ConflictThrown,
+        $v1DescKeyPresent,
+        $v1LeakedDesc,
+        $secretDescV2,
+        $v2PasswordInValues,
+        $v2PasswordInFieldList,
+        $v2HashMatched,
+    );
+    $v1Repro = $v1v2Eval['v1Repro'];
+    $v2LeakedHash = $v1v2Eval['v2Repro'];
 
     // --- V3 & V4: Import float decimalMark=',' silent corruption + updateBy description* SQL LIKE blind oracle ---
     $impFieldData = json_decode(
@@ -27486,10 +27643,17 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
                 'vOld' => $vOld,
                 'vNew' => $vNew,
                 'conflictThrown' => $v1ConflictThrown,
+                'descKeyPresent' => $v1DescKeyPresent,
                 'leakedDescription' => $v1LeakedDesc,
                 'reproduced' => $v1Repro,
             ],
-            'v2' => ['posOk' => $v2PosOk, 'leakedHash' => $v2LeakedHash],
+            'v2' => [
+                'posOk' => $v2PosOk,
+                'passwordInValues' => $v2PasswordInValues,
+                'passwordInFieldList' => $v2PasswordInFieldList,
+                'hashMatched' => $v2HashMatched,
+                'leakedHash' => $v2LeakedHash,
+            ],
             'v3' => [
                 'posOk' => $v3PosOk,
                 'validAmt' => $v3ValidAmt,
@@ -27540,6 +27704,27 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
             ],
         ],
         'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * Pure evaluator for BUG-61 V1 & V2 (OCC 409 ConflictSilent & OptimisticProcessor leak checks).
+ * Rejects partial redactions that keep 'description' in 409 values or 'password' in values/fieldList.
+ *
+ * @return array{v1Repro: bool, v2Repro: bool}
+ */
+function reproEvaluateBug61V1V2Outcome(
+    bool $v1ConflictThrown,
+    bool $v1DescKeyPresent,
+    ?string $v1LeakedDesc,
+    string $secretDescV2,
+    bool $v2PasswordInValues,
+    bool $v2PasswordInFieldList,
+    bool $v2HashMatched,
+): array {
+    return [
+        'v1Repro' => $v1ConflictThrown && ($v1DescKeyPresent || $v1LeakedDesc === $secretDescV2),
+        'v2Repro' => $v2HashMatched || $v2PasswordInValues || $v2PasswordInFieldList,
     ];
 }
 

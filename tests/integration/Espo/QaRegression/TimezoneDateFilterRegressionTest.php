@@ -1047,11 +1047,13 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             $reloadedNySpring = $this->getEntityManager()->getRDBRepositoryByClass(Meeting::class)->getById($nySpringMeeting->getId());
             $this->assertNotNull($reloadedNySpring);
             $this->assertSame('2026-03-08 05:00:00', $reloadedNySpring->get(Meeting::FIELD_DATE_START));
+            $springEnd = $reloadedNySpring->get(Meeting::FIELD_DATE_END);
             $this->assertContains(
-                $reloadedNySpring->get(Meeting::FIELD_DATE_END),
+                $springEnd,
                 ['2026-03-09 04:00:00', '2026-03-09 05:00:00'],
                 'Spring-forward NY all-day end must be 04:00:00Z (DST-aware hardening) or 05:00:00Z (10.1.4 UTC +1d).'
             );
+            $springMode = $springEnd === '2026-03-09 04:00:00' ? 'dst-aware' : 'utc-plus-1d';
 
             $nyEdtMeeting = $this->getEntityManager()->createEntity(Meeting::ENTITY_TYPE, [
                 Field::NAME => 'QA All-Day Post-Spring EDT NY',
@@ -1076,10 +1078,17 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             $reloadedNyFall = $this->getEntityManager()->getRDBRepositoryByClass(Meeting::class)->getById($nyFallMeeting->getId());
             $this->assertNotNull($reloadedNyFall);
             $this->assertSame('2026-11-01 04:00:00', $reloadedNyFall->get(Meeting::FIELD_DATE_START));
+            $fallEnd = $reloadedNyFall->get(Meeting::FIELD_DATE_END);
             $this->assertContains(
-                $reloadedNyFall->get(Meeting::FIELD_DATE_END),
+                $fallEnd,
                 ['2026-11-02 05:00:00', '2026-11-02 04:00:00'],
                 'Fall-back NY all-day end must be 05:00:00Z (DST-aware hardening) or 04:00:00Z (10.1.4 UTC +1d).'
+            );
+            $fallMode = $fallEnd === '2026-11-02 05:00:00' ? 'dst-aware' : 'utc-plus-1d';
+            $this->assertSame(
+                $springMode,
+                $fallMode,
+                'Spring-forward and fall-back all-day DST handling must be symmetric (both dst-aware or both legacy 10.1.4 utc-plus-1d).'
             );
 
             $nyEstMeeting = $this->getEntityManager()->createEntity(Meeting::ENTITY_TYPE, [
