@@ -75,11 +75,30 @@ class MoveToFolder implements MassAction, AclAware
             throw new BadRequest("No folder ID.");
         }
 
+        if ($folderId === '') {
+            throw new Forbidden("Folder not found.");
+        }
+
+        if ($folderId === 'group:') {
+            throw new Forbidden("Group folder not found.");
+        }
+
         if (
             $folderId !== Folder::INBOX &&
             $folderId !== Folder::ARCHIVE &&
             !str_starts_with($folderId, 'group:')
         ) {
+            /** @var ?Acl $acl */
+            $acl = $this->acl;
+
+            if (
+                $this->user->isPortal() ||
+                $acl === null ||
+                !$acl->checkScope(EmailFolder::ENTITY_TYPE, Table::ACTION_READ)
+            ) {
+                throw new Forbidden("Folder not found.");
+            }
+
             $folder = $this->entityManager
                 ->getRDBRepositoryByClass(EmailFolder::class)
                 ->where([
@@ -88,12 +107,12 @@ class MoveToFolder implements MassAction, AclAware
                 ])
                 ->findOne();
 
-            if (!$folder) {
+            if (!$folder || !$acl->checkEntityRead($folder)) {
                 throw new Forbidden("Folder not found.");
             }
         }
 
-        if ($folderId && str_starts_with($folderId, 'group:')) {
+        if (str_starts_with($folderId, 'group:')) {
             /** @var ?Acl $acl */
             $acl = $this->acl;
 

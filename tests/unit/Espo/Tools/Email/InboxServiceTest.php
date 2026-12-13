@@ -95,6 +95,7 @@ class InboxServiceTest extends TestCase
     {
         $this->aclManager->method('checkScope')->willReturnMap([
             [$this->user, Email::ENTITY_TYPE, Table::ACTION_READ, true],
+            [$this->user, EmailFolder::ENTITY_TYPE, Table::ACTION_READ, false],
             [$this->user, GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ, false],
         ]);
 
@@ -160,6 +161,7 @@ class InboxServiceTest extends TestCase
     {
         $this->aclManager->method('checkScope')->willReturnMap([
             [$this->user, Email::ENTITY_TYPE, Table::ACTION_READ, true],
+            [$this->user, EmailFolder::ENTITY_TYPE, Table::ACTION_READ, false],
             [$this->user, GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ, false],
         ]);
         $this->aclManager->method('checkReadAll')

@@ -142,8 +142,12 @@ class GetNoteReactors implements Action, ConfigAware
         $canReadName =
             $this->acl->checkField(User::ENTITY_TYPE, Field::NAME) &&
             !in_array(Field::NAME, $forbiddenAttributeList, true) &&
+            $this->acl->checkField(User::ENTITY_TYPE, 'firstName') &&
             !in_array('firstName', $forbiddenAttributeList, true) &&
-            !in_array('lastName', $forbiddenAttributeList, true);
+            $this->acl->checkField(User::ENTITY_TYPE, 'lastName') &&
+            !in_array('lastName', $forbiddenAttributeList, true) &&
+            $this->acl->checkField(User::ENTITY_TYPE, 'middleName') &&
+            !in_array('middleName', $forbiddenAttributeList, true);
 
         $canReadUserName =
             $this->acl->checkField(User::ENTITY_TYPE, User::FIELD_USER_NAME) &&

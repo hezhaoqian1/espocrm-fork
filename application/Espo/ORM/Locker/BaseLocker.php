@@ -296,6 +296,28 @@ class BaseLocker implements Locker
         try {
             while ($framesToCommit !== []) {
                 $topFrame = array_pop($framesToCommit);
+                $currentLevel = $this->transactionManager->getLevel();
+
+                if (
+                    $topFrame['level'] > $currentLevel ||
+                    (
+                        $topFrame['token'] !== null &&
+                        $this->transactionManager->getFrameTokenAtLevel($topFrame['level']) !== $topFrame['token']
+                    )
+                ) {
+                    continue;
+                }
+
+                if ($topFrame['level'] < $currentLevel) {
+                    $remainingOuter = array_merge($framesToCommit, [$topFrame]);
+                    $this->openedFrames = array_merge($remainingOuter, $this->openedFrames);
+                    $this->trackTransactionLevel = true;
+                    $this->isLocked = true;
+
+                    throw new RuntimeException(
+                        "Cannot commit lock: an inner transaction or savepoint is still open."
+                    );
+                }
 
                 try {
                     $this->transactionManager->commit();
@@ -386,6 +408,8 @@ class BaseLocker implements Locker
                 if ($topFrame['level'] < $currentLevel) {
                     $remainingOuter = array_merge($framesToRollback, [$topFrame]);
                     $this->openedFrames = array_merge($remainingOuter, $this->openedFrames);
+                    $this->trackTransactionLevel = true;
+                    $this->isLocked = true;
                     $firstException ??= new RuntimeException(
                         "Cannot rollback lock: an inner transaction or savepoint is still open."
                     );
@@ -439,6 +463,8 @@ class BaseLocker implements Locker
             if ($topFrame['level'] < $currentLevel) {
                 $remainingOuter = array_merge($framesToClean, [$topFrame]);
                 $this->openedFrames = array_merge($remainingOuter, $this->openedFrames);
+                $this->trackTransactionLevel = true;
+                $this->isLocked = true;
 
                 break;
             }

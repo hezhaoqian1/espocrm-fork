@@ -444,7 +444,11 @@ class FollowerRecordService
         $entity = $this->loadEntityOrNull($entityType, $id);
 
         if (!$entity) {
-            if ($this->canExposeMissingRecordForBooleanAclScope($entityType)) {
+            if ($this->hasCustomAccessRestrictionForNonAdmin($entityType)) {
+                throw new Forbidden("No 'read' access.");
+            }
+
+            if ($this->metadata->get(['scopes', $entityType, 'acl']) === 'boolean') {
                 if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_READ)) {
                     throw new Forbidden("No 'read' access.");
                 }
@@ -485,7 +489,11 @@ class FollowerRecordService
         $entity = $this->loadEntityOrNull($entityType, $id);
 
         if (!$entity) {
-            if ($this->canExposeMissingRecordForBooleanAclScope($entityType)) {
+            if ($this->hasCustomAccessRestrictionForNonAdmin($entityType)) {
+                throw new Forbidden("No 'edit' access.");
+            }
+
+            if ($this->metadata->get(['scopes', $entityType, 'acl']) === 'boolean') {
                 if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_EDIT)) {
                     throw new Forbidden("No 'edit' access.");
                 }
@@ -517,25 +525,21 @@ class FollowerRecordService
         return $entity;
     }
 
-    private function canExposeMissingRecordForBooleanAclScope(string $entityType): bool
+    private function hasCustomAccessRestrictionForNonAdmin(string $entityType): bool
     {
-        if ($this->metadata->get(['scopes', $entityType, 'acl']) !== 'boolean') {
-            return false;
-        }
-
         if ($this->user->isEffectiveAdmin()) {
-            return true;
+            return false;
         }
 
         if ($this->metadata->get(['aclDefs', $entityType, 'accessCheckerClassName'])) {
-            return false;
+            return true;
         }
 
         if ($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory'])) {
-            return false;
+            return true;
         }
 
-        return true;
+        return false;
     }
 
     /**

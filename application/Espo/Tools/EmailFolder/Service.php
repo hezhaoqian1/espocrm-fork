@@ -30,6 +30,7 @@
 namespace Espo\Tools\EmailFolder;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Binding\BindingContainerBuilder;
@@ -51,8 +52,10 @@ use Espo\Entities\Email;
 use Espo\Entities\EmailFolder;
 use Espo\Entities\GroupEmailFolder;
 use Espo\Entities\User;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\Email\Folder;
 use RuntimeException;
 
@@ -76,6 +79,7 @@ class Service implements InjectableFactoryAware, AclManagerAware
 
     private const int FOLDER_MAX_COUNT = 100;
     private const int FOLDER_MAX_LIMIT = 1000;
+    private const int MAX_FILTER_PAGES = 10;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -131,6 +135,10 @@ class Service implements InjectableFactoryAware, AclManagerAware
             $userId !== $this->user->getId() &&
             !$this->acl->checkEntityRead($user)
         ) {
+            throw new ForbiddenSilent();
+        }
+
+        if ($user->isPortal()) {
             throw new ForbiddenSilent();
         }
 
@@ -213,10 +221,29 @@ class Service implements InjectableFactoryAware, AclManagerAware
      */
     private function fetchPersonalFolders(User $targetUser, int $limit): array
     {
+        if ($targetUser->isPortal()) {
+            return [];
+        }
+
+        $isOtherUser = $targetUser->getId() !== $this->user->getId();
+
+        /** @var ?AclManager $aclManager */
+        $aclManager = $this->aclManager;
+
+        if (
+            $isOtherUser &&
+            $aclManager !== null &&
+            !$aclManager->checkScope($targetUser, EmailFolder::ENTITY_TYPE, Table::ACTION_READ)
+        ) {
+            return [];
+        }
+
         $repo = $this->entityManager->getRDBRepositoryByClass(EmailFolder::class);
 
         /** @var ?InjectableFactory $injectableFactory */
         $injectableFactory = $this->injectableFactory;
+
+        $selectQuery = null;
 
         if ($injectableFactory !== null) {
             try {
@@ -230,34 +257,65 @@ class Service implements InjectableFactoryAware, AclManagerAware
                     ->from(EmailFolder::ENTITY_TYPE)
                     ->withAccessControlFilter()
                     ->build();
-
-                $rawList = $repo
-                    ->clone($selectQuery)
-                    ->where(['assignedUserId' => $targetUser->getId()])
-                    ->order('order')
-                    ->limit(0, $limit)
-                    ->find();
-            } catch (Forbidden) {
+            } catch (Forbidden|NotAvailable) {
                 return [];
             } catch (BadRequest $e) {
                 throw new RuntimeException($e->getMessage(), 0, $e);
             }
-        } else {
-            $rawList = $repo
-                ->where(['assignedUserId' => $targetUser->getId()])
-                ->order('order')
-                ->limit(0, $limit)
-                ->find();
         }
 
         $result = [];
+        /** @var array<string, true> $seenIds */
+        $seenIds = [];
+        $offset = 0;
 
-        foreach ($rawList as $folder) {
-            if (!$this->acl->checkEntityRead($folder)) {
-                continue;
+        for ($page = 0; $page < self::MAX_FILTER_PAGES && count($result) < $limit; $page++) {
+            $rawList = $selectQuery !== null ?
+                $repo
+                    ->clone($selectQuery)
+                    ->where(['assignedUserId' => $targetUser->getId()])
+                    ->order('order')
+                    ->order(Attribute::ID)
+                    ->limit($offset, $limit)
+                    ->find() :
+                $repo
+                    ->where(['assignedUserId' => $targetUser->getId()])
+                    ->order('order')
+                    ->order(Attribute::ID)
+                    ->limit($offset, $limit)
+                    ->find();
+
+            $batchCount = 0;
+            $sawNewId = false;
+
+            foreach ($rawList as $folder) {
+                $batchCount++;
+                $folderId = $folder->getId();
+                $seenKey = 'k:' . $folderId;
+
+                if (isset($seenIds[$seenKey])) {
+                    continue;
+                }
+
+                $seenIds[$seenKey] = true;
+                $sawNewId = true;
+
+                if (!$this->acl->checkEntityRead($folder)) {
+                    continue;
+                }
+
+                $result[] = $folder;
+
+                if (count($result) >= $limit) {
+                    break;
+                }
             }
 
-            $result[] = $folder;
+            if ($batchCount < $limit || !$sawNewId) {
+                break;
+            }
+
+            $offset += $batchCount;
         }
 
         return $result;
@@ -268,6 +326,10 @@ class Service implements InjectableFactoryAware, AclManagerAware
      */
     private function fetchGroupFolders(User $targetUser, int $limit): array
     {
+        if ($targetUser->isPortal()) {
+            return [];
+        }
+
         if (!$this->acl->checkScope(GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ)) {
             return [];
         }
@@ -290,6 +352,10 @@ class Service implements InjectableFactoryAware, AclManagerAware
         /** @var ?InjectableFactory $injectableFactory */
         $injectableFactory = $this->injectableFactory;
 
+        $selectQuery = null;
+        /** @var ?list<string> $teamIdList */
+        $teamIdList = null;
+
         if ($injectableFactory !== null) {
             try {
                 $selectQuery = $injectableFactory
@@ -302,49 +368,84 @@ class Service implements InjectableFactoryAware, AclManagerAware
                     ->from(GroupEmailFolder::ENTITY_TYPE)
                     ->withAccessControlFilter()
                     ->build();
-
-                $rawList = $repo
-                    ->clone($selectQuery)
-                    ->order('order')
-                    ->limit(0, $limit)
-                    ->find();
-            } catch (Forbidden) {
+            } catch (Forbidden|NotAvailable) {
                 return [];
             } catch (BadRequest $e) {
                 throw new RuntimeException($e->getMessage(), 0, $e);
             }
         } else {
+            if ($isOtherUser && $aclManager === null) {
+                return [];
+            }
+
             $teamIdList = $targetUser->isEffectiveAdmin() ? null : $targetUser->getTeamIdList();
 
             if ($teamIdList !== null && $teamIdList === []) {
                 return [];
             }
-
-            $rawList = $repo
-                ->distinct()
-                ->leftJoin(Field::TEAMS)
-                ->where(
-                    $teamIdList === null ?
-                        ['id!=' => null] :
-                        ['teams.id' => $teamIdList]
-                )
-                ->order('order')
-                ->limit(0, $limit)
-                ->find();
         }
 
         $result = [];
+        /** @var array<string, true> $seenIds */
+        $seenIds = [];
+        $offset = 0;
 
-        foreach ($rawList as $folder) {
-            if (!$this->acl->checkEntityRead($folder)) {
-                continue;
+        for ($page = 0; $page < self::MAX_FILTER_PAGES && count($result) < $limit; $page++) {
+            $rawList = $selectQuery !== null ?
+                $repo
+                    ->clone($selectQuery)
+                    ->order('order')
+                    ->order(Attribute::ID)
+                    ->limit($offset, $limit)
+                    ->find() :
+                $repo
+                    ->distinct()
+                    ->leftJoin(Field::TEAMS)
+                    ->where(
+                        $teamIdList === null ?
+                            ['id!=' => null] :
+                            ['teams.id' => $teamIdList]
+                    )
+                    ->order('order')
+                    ->order(Attribute::ID)
+                    ->limit($offset, $limit)
+                    ->find();
+
+            $batchCount = 0;
+            $sawNewId = false;
+
+            foreach ($rawList as $folder) {
+                $batchCount++;
+                $folderId = $folder->getId();
+                $seenKey = 'k:' . $folderId;
+
+                if (isset($seenIds[$seenKey])) {
+                    continue;
+                }
+
+                $seenIds[$seenKey] = true;
+                $sawNewId = true;
+
+                if (!$this->acl->checkEntityRead($folder)) {
+                    continue;
+                }
+
+                if ($isOtherUser && $aclManager !== null && !$aclManager->checkEntityRead($targetUser, $folder)) {
+                    continue;
+                }
+
+                $result[] = $folder;
+
+                if (count($result) >= $limit) {
+                    break;
+                }
             }
 
-            if ($isOtherUser && $aclManager !== null && !$aclManager->checkEntityRead($targetUser, $folder)) {
-                continue;
+            if ($batchCount < $limit || !$sawNewId) {
+                break;
             }
 
-            $result[] = $folder;
+            $offset += $batchCount;
         }
 
         return $result;
@@ -381,40 +482,7 @@ class Service implements InjectableFactoryAware, AclManagerAware
      */
     public function moveUp(string $id): void
     {
-        $entity = $this->entityManager->getEntityById(EmailFolder::ENTITY_TYPE, $id);
-
-        if (!$entity) {
-            throw new NotFound();
-        }
-
-        if (!$this->acl->check($entity, 'edit')) {
-            throw new Forbidden();
-        }
-
-        $currentIndex = $entity->get('order');
-
-        if (!is_int($currentIndex)) {
-            throw new Error();
-        }
-
-        $previousEntity = $this->entityManager
-            ->getRDBRepositoryByClass(EmailFolder::class)
-            ->where([
-                'order<' => $currentIndex,
-                'assignedUserId' => $entity->get('assignedUserId'),
-            ])
-            ->order('order', true)
-            ->findOne();
-
-        if (!$previousEntity) {
-            return;
-        }
-
-        $entity->set('order', $previousEntity->get('order'));
-        $previousEntity->set('order', $currentIndex);
-
-        $this->entityManager->saveEntity($entity);
-        $this->entityManager->saveEntity($previousEntity);
+        $this->move($id, true);
     }
 
     /**
@@ -424,39 +492,189 @@ class Service implements InjectableFactoryAware, AclManagerAware
      */
     public function moveDown(string $id): void
     {
-        $entity = $this->entityManager->getEntityById(EmailFolder::ENTITY_TYPE, $id);
+        $this->move($id, false);
+    }
 
-        if (!$entity) {
-            throw new NotFound();
-        }
-
-        if (!$this->acl->checkEntityEdit($entity)) {
+    /**
+     * @throws Forbidden
+     * @throws Error
+     * @throws NotFound
+     */
+    private function move(string $id, bool $isUp): void
+    {
+        if (
+            $this->user->isPortal() ||
+            !$this->acl->checkScope(EmailFolder::ENTITY_TYPE, Table::ACTION_EDIT)
+        ) {
             throw new Forbidden();
         }
 
-        $currentIndex = $entity->get('order');
+        if ($id === '') {
+            if (!$this->acl->checkReadAll(EmailFolder::ENTITY_TYPE)) {
+                throw new Forbidden();
+            }
 
-        if (!is_int($currentIndex)) {
+            throw new NotFound();
+        }
+
+        /** @var ?EmailFolder $provisional */
+        $provisional = $this->entityManager->getEntityById(EmailFolder::ENTITY_TYPE, $id);
+
+        if (!$provisional) {
+            if (!$this->acl->checkReadAll(EmailFolder::ENTITY_TYPE)) {
+                throw new Forbidden();
+            }
+
+            throw new NotFound();
+        }
+
+        if (!$this->acl->checkEntityEdit($provisional)) {
+            throw new Forbidden();
+        }
+
+        if (!is_int($provisional->get('order'))) {
             throw new Error();
         }
 
-        $nextEntity = $this->entityManager
-            ->getRDBRepositoryByClass(EmailFolder::class)
-            ->where([
-                'order>' => $currentIndex,
-                'assignedUserId' => $entity->get('assignedUserId'),
-            ])
-            ->order('order', false)
-            ->findOne();
+        $assignedUserId = $provisional->get('assignedUserId');
+        $ownSelect = $this->getOwnStorableAttributeList();
 
-        if (!$nextEntity) {
-            return;
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($id, $assignedUserId, $isUp, $ownSelect): void {
+                $repo = $this->entityManager->getRDBRepositoryByClass(EmailFolder::class);
+
+                $lockedCollection = $repo
+                    ->select($ownSelect)
+                    ->where(['assignedUserId' => $assignedUserId])
+                    ->order(Attribute::ID)
+                    ->forUpdate()
+                    ->find();
+
+                /** @var list<EmailFolder> $lockedRows */
+                $lockedRows = [];
+                /** @var ?EmailFolder $entity */
+                $entity = null;
+
+                foreach ($lockedCollection as $row) {
+                    $lockedRows[] = $row;
+
+                    if ($row->getId() === $id) {
+                        $entity = $row;
+                    }
+                }
+
+                if ($entity === null) {
+                    $fresh = $this->entityManager->getEntityById(EmailFolder::ENTITY_TYPE, $id);
+
+                    if (!$fresh) {
+                        if (!$this->acl->checkReadAll(EmailFolder::ENTITY_TYPE)) {
+                            throw new Forbidden();
+                        }
+
+                        throw new NotFound();
+                    }
+
+                    throw new Forbidden();
+                }
+
+                if (!$this->acl->checkEntityEdit($entity)) {
+                    throw new Forbidden();
+                }
+
+                $currentIndex = $entity->get('order');
+
+                if (!is_int($currentIndex)) {
+                    throw new Error();
+                }
+
+                /** @var ?EmailFolder $sibling */
+                $sibling = null;
+                /** @var ?int $siblingIndex */
+                $siblingIndex = null;
+
+                foreach ($lockedRows as $row) {
+                    if ($row->getId() === $id) {
+                        continue;
+                    }
+
+                    $rowOrder = $row->get('order');
+
+                    if (!is_int($rowOrder)) {
+                        continue;
+                    }
+
+                    if ($isUp) {
+                        if ($rowOrder < $currentIndex && ($siblingIndex === null || $rowOrder > $siblingIndex)) {
+                            $sibling = $row;
+                            $siblingIndex = $rowOrder;
+                        }
+                    } else {
+                        if ($rowOrder > $currentIndex && ($siblingIndex === null || $rowOrder < $siblingIndex)) {
+                            $sibling = $row;
+                            $siblingIndex = $rowOrder;
+                        }
+                    }
+                }
+
+                if ($sibling === null || $siblingIndex === null) {
+                    return;
+                }
+
+                if (!$this->acl->checkEntityEdit($sibling)) {
+                    throw new Forbidden();
+                }
+
+                $entity->set('order', $siblingIndex);
+                $sibling->set('order', $currentIndex);
+
+                if (strcmp($entity->getId(), $sibling->getId()) <= 0) {
+                    $this->entityManager->saveEntity($entity);
+                    $this->entityManager->saveEntity($sibling);
+                } else {
+                    $this->entityManager->saveEntity($sibling);
+                    $this->entityManager->saveEntity($entity);
+                }
+            }
+        );
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function getOwnStorableAttributeList(): array
+    {
+        $entityDefs = $this->entityManager->getDefs()->tryGetEntity(EmailFolder::ENTITY_TYPE);
+
+        if ($entityDefs === null) {
+            return [
+                Attribute::ID,
+                'name',
+                'order',
+                'assignedUserId',
+                'skipNotifications',
+                'createdAt',
+                'modifiedAt',
+                'createdById',
+                'modifiedById',
+                Attribute::DELETED,
+            ];
         }
 
-        $entity->set('order', $nextEntity->get('order'));
-        $nextEntity->set('order', $currentIndex);
+        /** @var list<string> $list */
+        $list = [];
 
-        $this->entityManager->saveEntity($entity);
-        $this->entityManager->saveEntity($nextEntity);
+        foreach ($entityDefs->getAttributeList() as $attr) {
+            if (
+                $attr->isNotStorable() ||
+                $attr->getType() === Entity::FOREIGN ||
+                $attr->getParam('select') !== null
+            ) {
+                continue;
+            }
+
+            $list[] = $attr->getName();
+        }
+
+        return $list !== [] ? $list : [Attribute::ID, 'order', 'assignedUserId', Attribute::DELETED];
     }
 }
