@@ -38,7 +38,6 @@ use PDO;
 use PDOException;
 use RuntimeException;
 use Throwable;
-use WeakReference;
 
 class BaseLocker implements Locker
 {
@@ -46,8 +45,8 @@ class BaseLocker implements Locker
     private int $lockDepth = 0;
     private int $baseTransactionLevel = 0;
     private bool $trackTransactionLevel = false;
-    /** @var list<int> */
-    private array $openedLevels = [];
+    /** @var list<array{level: int, token: ?int}> */
+    private array $openedFrames = [];
 
     public function __construct(
         private PDO $pdo,
@@ -87,32 +86,77 @@ class BaseLocker implements Locker
             return;
         }
 
-        if ($this->openedLevels === []) {
-            $this->lockDepth = 0;
-            $this->baseTransactionLevel = 0;
-            $this->isLocked = false;
-            $this->trackTransactionLevel = false;
+        if ($this->openedFrames === []) {
+            $this->resetTrackedState();
 
             return;
         }
 
         $currentLevel = $this->transactionManager->getLevel();
 
-        while ($this->openedLevels !== [] && end($this->openedLevels) > $currentLevel) {
-            array_pop($this->openedLevels);
+        while ($this->openedFrames !== []) {
+            $topFrame = end($this->openedFrames);
+
+            if ($topFrame['level'] > $currentLevel) {
+                array_pop($this->openedFrames);
+
+                continue;
+            }
+
+            if (
+                $topFrame['token'] !== null &&
+                $this->transactionManager->getFrameTokenAtLevel($topFrame['level']) !== $topFrame['token']
+            ) {
+                array_pop($this->openedFrames);
+
+                continue;
+            }
+
+            break;
         }
 
-        $this->lockDepth = count($this->openedLevels);
+        $this->lockDepth = count($this->openedFrames);
 
-        if ($this->openedLevels === []) {
-            $this->baseTransactionLevel = 0;
-            $this->isLocked = false;
-            $this->trackTransactionLevel = false;
+        if ($this->openedFrames === []) {
+            $this->resetTrackedState();
 
             return;
         }
 
-        $this->baseTransactionLevel = $this->openedLevels[0] - 1;
+        $this->baseTransactionLevel = $this->openedFrames[0]['level'] - 1;
+    }
+
+    private function resetTrackedState(): void
+    {
+        $this->lockDepth = 0;
+        $this->baseTransactionLevel = 0;
+        $this->isLocked = false;
+        $this->trackTransactionLevel = false;
+        $this->openedFrames = [];
+    }
+
+    private function areOpenedFramesContiguousAtTop(): bool
+    {
+        if ($this->openedFrames === []) {
+            return false;
+        }
+
+        $currentLevel = $this->transactionManager->getLevel();
+        $topFrame = end($this->openedFrames);
+
+        if ($currentLevel !== $topFrame['level']) {
+            return false;
+        }
+
+        $count = count($this->openedFrames);
+
+        for ($i = 1; $i < $count; $i++) {
+            if ($this->openedFrames[$i]['level'] !== $this->openedFrames[$i - 1]['level'] + 1) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function lock(string $entityType, bool $exclusive): void
@@ -132,17 +176,21 @@ class BaseLocker implements Locker
         if ($this->lockDepth === 0) {
             $this->baseTransactionLevel = $levelBefore;
             $this->trackTransactionLevel = false;
-            $this->openedLevels = [];
+            $this->openedFrames = [];
         }
 
         $this->transactionManager->start();
 
         $levelAfter = $this->transactionManager->getLevel();
-        $openedTrackedLevel = null;
+        /** @var ?array{level: int, token: ?int} $openedTrackedFrame */
+        $openedTrackedFrame = null;
 
         if ($levelAfter > $levelBefore) {
             $this->trackTransactionLevel = true;
-            $openedTrackedLevel = $levelAfter;
+            $openedTrackedFrame = [
+                'level' => $levelAfter,
+                'token' => $this->transactionManager->getFrameTokenAtLevel($levelAfter),
+            ];
         }
 
         try {
@@ -165,9 +213,7 @@ class BaseLocker implements Locker
                     }
                 }
 
-                $this->baseTransactionLevel = 0;
-                $this->trackTransactionLevel = false;
-                $this->openedLevels = [];
+                $this->resetTrackedState();
             }
 
             if ($this->isDeadlockException($e)) {
@@ -177,21 +223,14 @@ class BaseLocker implements Locker
             throw $e;
         }
 
-        if ($openedTrackedLevel !== null) {
-            $this->openedLevels[] = $openedTrackedLevel;
-            $this->lockDepth = count($this->openedLevels);
+        if ($openedTrackedFrame !== null) {
+            $this->openedFrames[] = $openedTrackedFrame;
+            $this->lockDepth = count($this->openedFrames);
         } else {
             $this->lockDepth++;
         }
 
         $this->isLocked = true;
-
-        if ($this->trackTransactionLevel) {
-            $selfRef = WeakReference::create($this);
-            $this->transactionManager->addAfterRollbackCallback(static function () use ($selfRef): void {
-                $selfRef->get()?->syncWithTransactionManager();
-            });
-        }
     }
 
     private function isDeadlockException(Throwable $e): bool
@@ -241,54 +280,38 @@ class BaseLocker implements Locker
 
                 throw $e;
             } finally {
-                $this->lockDepth = 0;
-                $this->baseTransactionLevel = 0;
-                $this->isLocked = false;
-                $this->trackTransactionLevel = false;
-                $this->openedLevels = [];
+                $this->resetTrackedState();
             }
 
             return;
         }
 
-        $hasUnclosedInner = false;
-
-        try {
-            while ($this->openedLevels !== []) {
-                $topLevel = end($this->openedLevels);
-                $currentLevel = $this->transactionManager->getLevel();
-
-                if ($currentLevel < $topLevel) {
-                    array_pop($this->openedLevels);
-                    $this->lockDepth = count($this->openedLevels);
-
-                    continue;
-                }
-
-                if ($currentLevel > $topLevel) {
-                    $hasUnclosedInner = true;
-
-                    break;
-                }
-
-                $this->transactionManager->commit();
-                array_pop($this->openedLevels);
-                $this->lockDepth = count($this->openedLevels);
-            }
-        } catch (Throwable $e) {
-            $this->cleanupAfterFailedTrackedCommit();
-
-            if ($this->isDeadlockException($e)) {
-                throw new DeadlockException($e->getMessage(), previous: $e);
-            }
-
-            throw $e;
-        } finally {
-            $this->syncWithTransactionManager();
+        if (!$this->areOpenedFramesContiguousAtTop()) {
+            throw new RuntimeException("Cannot commit lock: an inner transaction or savepoint is still open.");
         }
 
-        if ($hasUnclosedInner) {
-            throw new RuntimeException("Cannot commit lock: an inner transaction or savepoint is still open.");
+        $framesToCommit = $this->openedFrames;
+        $this->resetTrackedState();
+
+        try {
+            while ($framesToCommit !== []) {
+                $topFrame = array_pop($framesToCommit);
+
+                try {
+                    $this->transactionManager->commit();
+                } catch (Throwable $e) {
+                    $framesToCommit[] = $topFrame;
+                    $this->cleanupAfterFailedTrackedCommit($framesToCommit);
+
+                    if ($this->isDeadlockException($e)) {
+                        throw new DeadlockException($e->getMessage(), previous: $e);
+                    }
+
+                    throw $e;
+                }
+            }
+        } finally {
+            $this->syncWithTransactionManager();
         }
     }
 
@@ -331,39 +354,33 @@ class BaseLocker implements Locker
                     throw $firstException;
                 }
             } finally {
-                $this->lockDepth = 0;
-                $this->baseTransactionLevel = 0;
-                $this->isLocked = false;
-                $this->trackTransactionLevel = false;
-                $this->openedLevels = [];
+                $this->resetTrackedState();
             }
 
             return;
         }
 
+        if (!$this->areOpenedFramesContiguousAtTop()) {
+            throw new RuntimeException("Cannot rollback lock: an inner transaction or savepoint is still open.");
+        }
+
+        $framesToRollback = $this->openedFrames;
+        $this->resetTrackedState();
         $firstException = null;
-        $hasUnclosedInner = false;
 
         try {
-            while ($this->openedLevels !== []) {
-                $topLevel = end($this->openedLevels);
-                $currentLevel = $this->transactionManager->getLevel();
+            while ($framesToRollback !== []) {
+                $topFrame = array_pop($framesToRollback);
 
-                if ($currentLevel < $topLevel) {
-                    array_pop($this->openedLevels);
-                    $this->lockDepth = count($this->openedLevels);
-
+                if (
+                    $topFrame['level'] > $this->transactionManager->getLevel() ||
+                    (
+                        $topFrame['token'] !== null &&
+                        $this->transactionManager->getFrameTokenAtLevel($topFrame['level']) !== $topFrame['token']
+                    )
+                ) {
                     continue;
                 }
-
-                if ($currentLevel > $topLevel) {
-                    $hasUnclosedInner = true;
-
-                    break;
-                }
-
-                array_pop($this->openedLevels);
-                $this->lockDepth = count($this->openedLevels);
 
                 try {
                     $this->transactionManager->rollback();
@@ -372,7 +389,7 @@ class BaseLocker implements Locker
                 }
             }
 
-            if ($firstException !== null && $this->openedLevels === [] && !$this->transactionManager->isStarted()) {
+            if ($firstException !== null && $this->openedFrames === [] && !$this->transactionManager->isStarted()) {
                 try {
                     if ($this->pdo->inTransaction()) {
                         $this->pdo->rollBack();
@@ -384,34 +401,28 @@ class BaseLocker implements Locker
             if ($firstException !== null) {
                 throw $firstException;
             }
-
-            if ($hasUnclosedInner) {
-                throw new RuntimeException("Cannot rollback lock: an inner transaction or savepoint is still open.");
-            }
         } finally {
             $this->syncWithTransactionManager();
         }
     }
 
-    private function cleanupAfterFailedTrackedCommit(): void
+    /**
+     * @param list<array{level: int, token: ?int}> $framesToClean
+     */
+    private function cleanupAfterFailedTrackedCommit(array $framesToClean): void
     {
-        while ($this->openedLevels !== []) {
-            $topLevel = end($this->openedLevels);
-            $currentLevel = $this->transactionManager->getLevel();
+        while ($framesToClean !== []) {
+            $topFrame = array_pop($framesToClean);
 
-            if ($currentLevel < $topLevel) {
-                array_pop($this->openedLevels);
-                $this->lockDepth = count($this->openedLevels);
-
+            if (
+                $topFrame['level'] > $this->transactionManager->getLevel() ||
+                (
+                    $topFrame['token'] !== null &&
+                    $this->transactionManager->getFrameTokenAtLevel($topFrame['level']) !== $topFrame['token']
+                )
+            ) {
                 continue;
             }
-
-            if ($currentLevel > $topLevel) {
-                break;
-            }
-
-            array_pop($this->openedLevels);
-            $this->lockDepth = count($this->openedLevels);
 
             try {
                 $this->transactionManager->rollback();
@@ -421,7 +432,7 @@ class BaseLocker implements Locker
 
         $this->syncWithTransactionManager();
 
-        if ($this->openedLevels === [] && !$this->transactionManager->isStarted()) {
+        if ($this->openedFrames === [] && !$this->transactionManager->isStarted()) {
             try {
                 if ($this->pdo->inTransaction()) {
                     $this->pdo->rollBack();

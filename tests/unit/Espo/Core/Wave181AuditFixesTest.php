@@ -114,8 +114,8 @@ class Wave181AuditFixesTest extends TestCase
             return [$tx, $locker];
         };
 
-        // 1a. Interleaved caller savepoint on commit(): must commit level 4, refuse to steal caller's level 3,
-        // keep level 2 tracked (isLocked === true), and cleanly close level 2 once caller finishes level 3.
+        // 1a. Interleaved caller savepoint on commit(): must reject atomically BEFORE mutating level 4
+        // or caller's level 3, keeping locks tracked until inner savepoints close.
         [$tx1, $locker1] = $makeRealTxAndLocker();
         $tx1->start(); // level 1 (outer caller tx)
         $locker1->lockExclusive('Account'); // level 2 (locker #1)
@@ -133,15 +133,26 @@ class Wave181AuditFixesTest extends TestCase
             $threwOnInterleavedCommit,
             'Defect 1a: commit() must throw instead of silently committing interleaved caller savepoint (level 3).'
         );
-        $this->assertSame(3, $tx1->getLevel(), 'Defect 1a: Caller savepoint at level 3 must remain open.');
+        $this->assertSame(4, $tx1->getLevel(), 'Defect 1a: Must reject atomically without mutating level 4 or level 3.');
         $this->assertTrue($locker1->isLocked(), 'Defect 1a: Outer lock at level 2 must remain tracked (not leaked).');
 
-        // Caller finishes level 3 -> level 2, then commits remaining lock at level 2 -> level 1.
-        $tx1->commit();
-        $this->assertSame(2, $tx1->getLevel());
-        $locker1->commit();
-        $this->assertSame(1, $tx1->getLevel());
-        $this->assertFalse($locker1->isLocked());
+        // Also verify unclosed caller savepoint sitting directly above lock level 2:
+        [$tx1b, $locker1b] = $makeRealTxAndLocker();
+        $tx1b->start(); // level 1
+        $locker1b->lockExclusive('Account'); // level 2
+        $tx1b->start(); // level 3 (caller savepoint above lock)
+        $threwAboveLock = false;
+        try {
+            $locker1b->commit();
+        } catch (RuntimeException) {
+            $threwAboveLock = true;
+        }
+        $this->assertTrue($threwAboveLock);
+        $this->assertSame(3, $tx1b->getLevel());
+        $tx1b->commit(); // caller finishes level 3 -> level 2
+        $locker1b->commit(); // cleanly closes level 2 -> level 1
+        $this->assertSame(1, $tx1b->getLevel());
+        $this->assertFalse($locker1b->isLocked());
 
         // 1b. External rollback of level 4 -> level 3: sync must pop ONLY level 4 (not stay at depth 2).
         [$tx2, $locker2] = $makeRealTxAndLocker();
@@ -160,8 +171,7 @@ class Wave181AuditFixesTest extends TestCase
         $this->assertSame(1, $tx2->getLevel(), 'Defect 1b: After external level-4 rollback, commit() must unwind ONLY level 2 (leaving outer tx level 1 open).');
         $this->assertFalse($locker2->isLocked());
 
-        // 1c. Interleaved caller savepoint on rollback(): must rollback level 4, refuse to discard caller's level 3,
-        // and keep level 2 tracked.
+        // 1c. Interleaved caller savepoint on rollback(): must reject atomically without mutating level 4 or level 3.
         [$tx3, $locker3] = $makeRealTxAndLocker();
         $tx3->start(); // level 1
         $locker3->lockExclusive('Account'); // level 2
@@ -178,10 +188,11 @@ class Wave181AuditFixesTest extends TestCase
             $threwOnInterleavedRollback,
             'Defect 1c: rollback() must throw instead of silently discarding caller savepoint at level 3.'
         );
-        $this->assertSame(3, $tx3->getLevel());
+        $this->assertSame(4, $tx3->getLevel());
         $this->assertTrue($locker3->isLocked());
-        $tx3->rollback();
-        $locker3->rollback();
+        $tx3->rollback(); // unwinds level 4 -> 3
+        $tx3->rollback(); // unwinds caller level 3 -> 2
+        $locker3->rollback(); // cleanly rolls back level 2 -> 1
         $this->assertSame(1, $tx3->getLevel());
         $this->assertFalse($locker3->isLocked());
     }
