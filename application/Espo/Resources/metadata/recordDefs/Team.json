@@ -8,6 +8,10 @@
     "afterUpdateHookClassNameList": [
         "Espo\\Classes\\RecordHooks\\Team\\AfterUpdate"
     ],
+    "afterDeleteHookClassNameList": [
+        "Espo\\Classes\\RecordHooks\\Team\\AfterDelete"
+    ],
+    "deletedRestorerClassName": "Espo\\Classes\\Record\\Team\\DeletedRestorer",
     "beforeLinkHookClassNameList": [
         "Espo\\Classes\\RecordHooks\\Team\\BeforeLinkUserCheck"
     ],

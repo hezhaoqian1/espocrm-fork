@@ -1428,7 +1428,18 @@ class Import
             return null;
         }
 
-        $validated = filter_var($plain, FILTER_VALIDATE_INT);
+        $sign = '';
+        $digits = $plain;
+
+        if ($plain[0] === '+' || $plain[0] === '-') {
+            $sign = $plain[0];
+            $digits = substr($plain, 1);
+        }
+
+        $digits = ltrim($digits, '0');
+        $canonical = $digits === '' ? '0' : ($sign === '-' ? '-' . $digits : $digits);
+
+        $validated = filter_var($canonical, FILTER_VALIDATE_INT);
 
         return is_int($validated) ? $validated : null;
     }

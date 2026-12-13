@@ -29,23 +29,34 @@
 
 namespace Espo\Classes\Record\User;
 
+use Espo\Core\Di\EntityManagerAware;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Record\Deleted\DefaultRestorer;
 use Espo\Core\Record\Deleted\Restorer;
 use Espo\Entities\User;
+use Espo\Entities\UserData;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\User\UserUtil;
 
 /**
  * @implements Restorer<User>
  */
-class DeletedRestorer implements Restorer
+class DeletedRestorer implements Restorer, EntityManagerAware
 {
+    private ?EntityManager $entityManager = null;
+
     public function __construct(
         private DefaultRestorer $defaultRestorer,
         private UserUtil $userUtil,
     ) {}
 
+    public function setEntityManager(EntityManager $entityManager): void
+    {
+        $this->entityManager = $entityManager;
+    }
 
     /**
      * @inheritDoc
@@ -54,7 +65,53 @@ class DeletedRestorer implements Restorer
     {
         $this->processUserExistsChecking($entity);
 
-        $this->defaultRestorer->restore($entity);
+        if ($this->entityManager === null) {
+            $this->defaultRestorer->restore($entity);
+
+            return;
+        }
+
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($entity): void {
+                $this->defaultRestorer->restore($entity);
+                $this->restoreUserData($entity->getId());
+            }
+        );
+    }
+
+    private function restoreUserData(string $userId): void
+    {
+        if ($this->entityManager === null) {
+            return;
+        }
+
+        $userDataRepo = $this->entityManager->getRDBRepositoryByClass(UserData::class);
+
+        $active = $userDataRepo
+            ->where(['userId' => $userId])
+            ->findOne();
+
+        if ($active !== null) {
+            return;
+        }
+
+        $deletedUserData = $userDataRepo
+            ->clone(
+                SelectBuilder::create()
+                    ->from(UserData::ENTITY_TYPE)
+                    ->where([
+                        'userId' => $userId,
+                        Attribute::DELETED => true,
+                    ])
+                    ->withDeleted()
+                    ->order(Attribute::ID, 'DESC')
+                    ->build()
+            )
+            ->findOne();
+
+        if ($deletedUserData !== null) {
+            $userDataRepo->restoreDeleted($deletedUserData->getId());
+        }
     }
 
     /**

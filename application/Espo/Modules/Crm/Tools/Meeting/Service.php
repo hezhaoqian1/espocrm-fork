@@ -30,6 +30,7 @@
 namespace Espo\Modules\Crm\Tools\Meeting;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
@@ -229,8 +230,9 @@ class Service
             Meeting::LINK_LEADS,
         ];
 
-        $linkList = array_filter($linkList, function ($item) use ($entityType) {
-            return $this->acl->checkField($item, $entityType);
+        $linkList = array_filter($linkList, function (string $item) use ($entityType): bool {
+            return $this->acl->checkField($entityType, $item, Table::ACTION_READ) &&
+                $this->acl->checkLink($entityType, $item, Table::ACTION_READ);
         });
 
         $linkList = array_values($linkList);

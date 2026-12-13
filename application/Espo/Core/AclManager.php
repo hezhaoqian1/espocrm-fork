@@ -174,6 +174,13 @@ class AclManager
 
     protected function clearUserCache(string $userId): void
     {
+        if ($userId === '*') {
+            $this->tableHashMap = [];
+            $this->mapHashMap = [];
+
+            return;
+        }
+
         $prefix = $userId . ':scopes:';
 
         unset($this->tableHashMap[$userId]);

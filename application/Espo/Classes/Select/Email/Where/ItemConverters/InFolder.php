@@ -127,7 +127,8 @@ class InFolder implements ItemConverter
             [
                 'OR' => [
                     'groupFolderId' => null,
-                    'groupFolderId!=' => Email::GROUP_STATUS_FOLDER_TRASH,
+                    'groupStatusFolder' => null,
+                    'groupStatusFolder!=' => Email::GROUP_STATUS_FOLDER_TRASH,
                 ]
             ]
         ]);

@@ -34,6 +34,8 @@ use Espo\Core\Field\LinkMultipleItem;
 use Espo\Core\Hook\Hook\AfterRelate;
 use Espo\Core\Hook\Hook\AfterSave;
 use Espo\Core\Hook\Hook\BeforeSave;
+use Espo\Core\Name\Field;
+use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
@@ -118,9 +120,19 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate
         }
 
         if (!$entity->getAccount() && $entity->getAccountsLinkMultiple()->getList()) {
-            $first = $entity->getAccountsLinkMultiple()->getList()[0];
+            foreach ($entity->getAccountsLinkMultiple()->getList() as $item) {
+                $activeAccount = $this->entityManager->getEntityById(Account::ENTITY_TYPE, $item->getId());
 
-            $entity->setAccount(Link::create($first->getId(), $first->getName()));
+                if ($activeAccount !== null) {
+                    $name = $activeAccount->get(Field::NAME);
+                    $entity->setAccount(Link::create(
+                        $activeAccount->getId(),
+                        is_string($name) ? $name : $item->getName()
+                    ));
+
+                    return;
+                }
+            }
         }
     }
 

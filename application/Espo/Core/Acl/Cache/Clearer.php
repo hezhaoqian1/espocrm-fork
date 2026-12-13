@@ -54,6 +54,7 @@ class Clearer
         $this->fileManager->removeInDir('data/cache/application/aclMap');
 
         $this->bumpSystemStateVersionNumber();
+        $this->eventDispatcher->dispatch(new UserRoleUpdate('*'));
     }
 
     public function clearForAllPortalUsers(): void

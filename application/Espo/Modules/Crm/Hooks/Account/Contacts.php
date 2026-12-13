@@ -29,13 +29,23 @@
 
 namespace Espo\Modules\Crm\Hooks\Account;
 
-use Espo\ORM\{
-    Entity,
-    EntityManager,
-};
+use Espo\Core\Hook\Hook\AfterRemove;
+use Espo\Core\Name\Field;
+use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\Contact;
+use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Repository\Option\RemoveOptions;
 
-class Contacts
+/**
+ * @implements AfterRemove<Account>
+ */
+class Contacts implements AfterRemove
 {
+    private const int REMOVE_BATCH_SIZE = 200;
+
     /**
      * @var EntityManager
      */
@@ -78,6 +88,63 @@ class Contacts
                 $foreignEntity->set('accountId', null);
 
                 $this->entityManager->saveEntity($foreignEntity);
+            }
+        }
+    }
+
+    public function afterRemove(Entity $entity, RemoveOptions $options): void
+    {
+        $deletedAccountId = $entity->getId();
+        $contactRepo = $this->entityManager->getRDBRepository(Contact::ENTITY_TYPE);
+        $lastId = null;
+
+        while (true) {
+            $where = [Contact::ATTR_ACCOUNT_ID => $deletedAccountId];
+
+            if ($lastId !== null) {
+                $where[Attribute::ID . '>'] = $lastId;
+            }
+
+            $collection = $contactRepo
+                ->where($where)
+                ->order(Attribute::ID)
+                ->limit(0, self::REMOVE_BATCH_SIZE)
+                ->find();
+
+            /** @var list<Entity> $batch */
+            $batch = [];
+
+            foreach ($collection as $contact) {
+                $batch[] = $contact;
+            }
+
+            if ($batch === []) {
+                break;
+            }
+
+            $lastId = $batch[count($batch) - 1]->getId();
+
+            foreach ($batch as $contact) {
+                $nextAccount = $this->entityManager
+                    ->getRelation($contact, Contact::FIELD_ACCOUNTS)
+                    ->select([Attribute::ID, Field::NAME])
+                    ->where([Attribute::ID . '!=' => $deletedAccountId])
+                    ->order(Attribute::ID)
+                    ->findOne();
+
+                if ($nextAccount !== null) {
+                    $contact->set(Contact::ATTR_ACCOUNT_ID, $nextAccount->getId());
+                    $contact->set('accountName', $nextAccount->get(Field::NAME));
+                } else {
+                    $contact->set(Contact::ATTR_ACCOUNT_ID, null);
+                    $contact->set('accountName', null);
+                }
+
+                $this->entityManager->saveEntity($contact, [SaveOption::SILENT => true]);
+            }
+
+            if (count($batch) < self::REMOVE_BATCH_SIZE) {
+                break;
             }
         }
     }
