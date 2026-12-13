@@ -46,6 +46,7 @@ use Espo\Modules\Crm\Tools\MassEmail\Util as MassEmailUtil;
 use Espo\ORM\Collection;
 use Espo\ORM\Entity;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
+use RuntimeException;
 
 class UnsubscribeService
 {
@@ -64,6 +65,8 @@ class UnsubscribeService
     {
         [$queueItem, $campaign, $massEmail, $target] = $this->getRecords($queueItemId);
 
+        $link = $this->getLinkByEntityType($target->getEntityType());
+
         if ($massEmail->optOutEntirely()) {
             $emailAddress = $target->get('emailAddress');
 
@@ -76,8 +79,6 @@ class UnsubscribeService
                 }
             }
         }
-
-        $link = $this->util->getLinkByEntityType($target->getEntityType());
 
         /** @var Collection<TargetList> $targetListList */
         $targetListList = $this->entityManager
@@ -123,7 +124,9 @@ class UnsubscribeService
      */
     public function subscribeAgain(string $queueItemId): void
     {
-        [, $campaign, $massEmail, $target] = $this->getRecords($queueItemId);
+        [$queueItem, $campaign, $massEmail, $target] = $this->getRecords($queueItemId);
+
+        $link = $this->getLinkByEntityType($target->getEntityType());
 
         if ($massEmail->optOutEntirely()) {
             $emailAddress = $target->get('emailAddress');
@@ -137,8 +140,6 @@ class UnsubscribeService
                 }
             }
         }
-
-        $link = $this->util->getLinkByEntityType($target->getEntityType());
 
         /** @var Collection<TargetList> $targetListList */
         $targetListList = $this->entityManager
@@ -175,6 +176,7 @@ class UnsubscribeService
                 ->where([
                     'queueItemId' => $queueItemId,
                     'action' => CampaignLogRecord::ACTION_OPTED_OUT,
+                    'isTest' => $queueItem->isTest(),
                 ])
                 ->order(Field::CREATED_AT, true)
                 ->findOne();
@@ -235,6 +237,8 @@ class UnsubscribeService
     {
         [,, $massEmail, $target] = $this->getRecords($queueItemId);
 
+        $link = $this->getLinkByEntityType($target->getEntityType());
+
         if ($massEmail->optOutEntirely()) {
             $emailAddress = $target->get(Field::EMAIL_ADDRESS);
 
@@ -246,8 +250,6 @@ class UnsubscribeService
                 }
             }
         }
-
-        $link = $this->util->getLinkByEntityType($target->getEntityType());
 
         foreach ($massEmail->getTargetLists() as $targetList) {
             $relation = $this->entityManager->getRelation($targetList, $link);
@@ -295,11 +297,22 @@ class UnsubscribeService
         }
 
         $campaign = $massEmail->getCampaign();
-        $targetType = $queueItem->getTargetType();
-        $targetId = $queueItem->getTargetId();
 
         if ($campaign && $campaign->getType() === Campaign::TYPE_INFORMATIONAL_EMAIL) {
             throw new NotFound("Campaign is informational.");
+        }
+
+        $targetType = $queueItem->get('targetType');
+        $targetId = $queueItem->get('targetId');
+
+        if (
+            !is_string($targetType) ||
+            $targetType === '' ||
+            !is_string($targetId) ||
+            $targetId === '' ||
+            !$this->entityManager->hasRepository($targetType)
+        ) {
+            throw new NotFoundSilent("Target not found.");
         }
 
         $target = $this->entityManager->getEntityById($targetType, $targetId);
@@ -309,6 +322,18 @@ class UnsubscribeService
         }
 
         return [$queueItem, $campaign, $massEmail, $target];
+    }
+
+    /**
+     * @throws NotFoundSilent
+     */
+    private function getLinkByEntityType(string $entityType): string
+    {
+        try {
+            return $this->util->getLinkByEntityType($entityType);
+        } catch (RuntimeException) {
+            throw new NotFoundSilent("Target type not supported.");
+        }
     }
 
     /**
