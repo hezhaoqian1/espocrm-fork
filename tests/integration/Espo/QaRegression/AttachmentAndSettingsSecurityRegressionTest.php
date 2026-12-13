@@ -89,6 +89,7 @@ use Espo\Tools\Attachment\DetailsObtainer;
 use Espo\Tools\Attachment\FieldData;
 use Espo\Tools\Attachment\Service as AttachmentToolService;
 use Espo\Tools\Attachment\UploadUrlService;
+use Espo\Tools\Currency\SyncManager as CurrencySyncManager;
 use Espo\Tools\Pdf\Data as PdfData;
 use Espo\Tools\Pdf\Dompdf\HtmlComposer;
 use Espo\Tools\Pdf\Dompdf\ImageSourceProvider;
@@ -2166,6 +2167,7 @@ PHP;
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    #[NoTransaction] // @phpstan-ignore attribute.notFound
     public function testSettingsCurrencyListIso4217AndBtcRoundTrip(): void
     {
         $config = $this->getConfig();
@@ -2318,6 +2320,7 @@ PHP;
             ]);
             $this->getConfig()->update();
             $this->getDataManager()->clearCache();
+            $this->getInjectableFactory()->create(CurrencySyncManager::class)->sync();
             $this->getInjectableFactory()->create(DatabasePopulator::class)->process();
         }
     }

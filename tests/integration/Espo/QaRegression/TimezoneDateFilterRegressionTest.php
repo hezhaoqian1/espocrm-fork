@@ -504,93 +504,97 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
         }
 
         // 1. Exact per-timezone [-1s, 00:00:00, 23:59:59, +1s] boundary check as authenticated user.
-        foreach (self::TARGET_TIMEZONES as $tzName) {
-            $this->authenticate($userNamesByTz[$tzName]);
+        try {
+            foreach (self::TARGET_TIMEZONES as $tzName) {
+                $this->authenticate($userNamesByTz[$tzName]);
 
-            $tz = new DateTimeZone($tzName);
+                $tz = new DateTimeZone($tzName);
 
-            [$matchedIds, $expectedIds] = $this->runWithoutMidnightRollover(
-                $tz,
-                function (DateTimeImmutable $nowLocal) use ($utc): array {
-                    $startUtc = $nowLocal->setTime(0, 0, 0)->setTimezone($utc);
-                    $endUtc = $nowLocal->setTime(23, 59, 59)->setTimezone($utc);
+                [$matchedIds, $expectedIds] = $this->runWithoutMidnightRollover(
+                    $tz,
+                    function (DateTimeImmutable $nowLocal) use ($utc): array {
+                        $startUtc = $nowLocal->setTime(0, 0, 0)->setTimezone($utc);
+                        $endUtc = $nowLocal->setTime(23, 59, 59)->setTimezone($utc);
 
-                    $beforeStart = $this->createTimedMeeting('today-before', $startUtc->modify('-1 second'));
-                    $atStart = $this->createTimedMeeting('today-start', $startUtc);
-                    $atEnd = $this->createTimedMeeting('today-end', $endUtc);
-                    $afterEnd = $this->createTimedMeeting('today-after', $endUtc->modify('+1 second'));
+                        $beforeStart = $this->createTimedMeeting('today-before', $startUtc->modify('-1 second'));
+                        $atStart = $this->createTimedMeeting('today-start', $startUtc);
+                        $atEnd = $this->createTimedMeeting('today-end', $endUtc);
+                        $afterEnd = $this->createTimedMeeting('today-after', $endUtc->modify('+1 second'));
 
-                    $allIds = [
-                        $beforeStart->getId(),
-                        $atStart->getId(),
-                        $atEnd->getId(),
-                        $afterEnd->getId(),
-                    ];
+                        $allIds = [
+                            $beforeStart->getId(),
+                            $atStart->getId(),
+                            $atEnd->getId(),
+                            $afterEnd->getId(),
+                        ];
 
-                    $matched = $this->findMeetingIdsUsingAuthenticatedTodaysFilter($allIds);
+                        $matched = $this->findMeetingIdsUsingAuthenticatedTodaysFilter($allIds);
+
+                        return [
+                            $matched,
+                            [$atStart->getId(), $atEnd->getId()],
+                        ];
+                    }
+                );
+
+                $this->assertEqualsCanonicalizing(
+                    $expectedIds,
+                    $matchedIds,
+                    "Authenticated 'todays' filter for user timezone $tzName must match [00:00:00, 23:59:59] local only."
+                );
+            }
+
+            // 2. Simultaneous cross-timezone isolation between Asia/Tokyo (+09:00) and America/New_York (-05:00/-04:00):
+            // At any instant, Tokyo's [00:00:00..23:59:59] UTC window and New York's [00:00:00..23:59:59] UTC window
+            // are shifted by 10..14 hours relative to each other (depending on whether they share a calendar date or
+            // Tokyo is already on the next date), so each timezone always has an exclusive non-overlapping window.
+            $tokyoTz = new DateTimeZone('Asia/Tokyo');
+            $nyTz = new DateTimeZone('America/New_York');
+
+            [$tokyoMatched, $nyMatched, $tokyoOnlyId, $nyOnlyId] = $this->runWithoutMidnightRolloverMultiple(
+                [$tokyoTz, $nyTz],
+                function () use ($tokyoTz, $nyTz, $utc, $userNamesByTz): array {
+                    $tokyoNow = new DateTimeImmutable('now', $tokyoTz);
+                    $nyNow = new DateTimeImmutable('now', $nyTz);
+
+                    $tokyoStartUtc = $tokyoNow->setTime(0, 0, 0)->setTimezone($utc);
+                    $tokyoEndUtc = $tokyoNow->setTime(23, 59, 59)->setTimezone($utc);
+                    $nyStartUtc = $nyNow->setTime(0, 0, 0)->setTimezone($utc);
+                    $nyEndUtc = $nyNow->setTime(23, 59, 59)->setTimezone($utc);
+
+                    if ($tokyoStartUtc < $nyStartUtc) {
+                        $tokyoOnlyUtc = $tokyoStartUtc->modify('+1 hour');
+                        $nyOnlyUtc = $nyEndUtc->modify('-1 hour');
+                    } else {
+                        $nyOnlyUtc = $nyStartUtc->modify('+1 hour');
+                        $tokyoOnlyUtc = $tokyoEndUtc->modify('-1 hour');
+                    }
+
+                    $tokyoOnlyMeeting = $this->createTimedMeeting('tokyo-exclusive-today', $tokyoOnlyUtc);
+                    $nyOnlyMeeting = $this->createTimedMeeting('ny-exclusive-today', $nyOnlyUtc);
+
+                    $pairIds = [$tokyoOnlyMeeting->getId(), $nyOnlyMeeting->getId()];
+
+                    $this->authenticate($userNamesByTz['Asia/Tokyo']);
+                    $matchedForTokyo = $this->findMeetingIdsUsingAuthenticatedTodaysFilter($pairIds);
+
+                    $this->authenticate($userNamesByTz['America/New_York']);
+                    $matchedForNy = $this->findMeetingIdsUsingAuthenticatedTodaysFilter($pairIds);
 
                     return [
-                        $matched,
-                        [$atStart->getId(), $atEnd->getId()],
+                        $matchedForTokyo,
+                        $matchedForNy,
+                        $tokyoOnlyMeeting->getId(),
+                        $nyOnlyMeeting->getId(),
                     ];
                 }
             );
 
-            $this->assertEqualsCanonicalizing(
-                $expectedIds,
-                $matchedIds,
-                "Authenticated 'todays' filter for user timezone $tzName must match [00:00:00, 23:59:59] local only."
-            );
+            $this->assertSame([$tokyoOnlyId], $tokyoMatched);
+            $this->assertSame([$nyOnlyId], $nyMatched);
+        } finally {
+            $this->authenticate(null);
         }
-
-        // 2. Simultaneous cross-timezone isolation between Asia/Tokyo (+09:00) and America/New_York (-05:00/-04:00):
-        // At any instant, Tokyo's [00:00:00..23:59:59] UTC window and New York's [00:00:00..23:59:59] UTC window
-        // are shifted by 10..14 hours relative to each other (depending on whether they share a calendar date or
-        // Tokyo is already on the next date), so each timezone always has an exclusive non-overlapping window.
-        $tokyoTz = new DateTimeZone('Asia/Tokyo');
-        $nyTz = new DateTimeZone('America/New_York');
-
-        [$tokyoMatched, $nyMatched, $tokyoOnlyId, $nyOnlyId] = $this->runWithoutMidnightRolloverMultiple(
-            [$tokyoTz, $nyTz],
-            function () use ($tokyoTz, $nyTz, $utc, $userNamesByTz): array {
-                $tokyoNow = new DateTimeImmutable('now', $tokyoTz);
-                $nyNow = new DateTimeImmutable('now', $nyTz);
-
-                $tokyoStartUtc = $tokyoNow->setTime(0, 0, 0)->setTimezone($utc);
-                $tokyoEndUtc = $tokyoNow->setTime(23, 59, 59)->setTimezone($utc);
-                $nyStartUtc = $nyNow->setTime(0, 0, 0)->setTimezone($utc);
-                $nyEndUtc = $nyNow->setTime(23, 59, 59)->setTimezone($utc);
-
-                if ($tokyoStartUtc < $nyStartUtc) {
-                    $tokyoOnlyUtc = $tokyoStartUtc->modify('+1 hour');
-                    $nyOnlyUtc = $nyEndUtc->modify('-1 hour');
-                } else {
-                    $nyOnlyUtc = $nyStartUtc->modify('+1 hour');
-                    $tokyoOnlyUtc = $tokyoEndUtc->modify('-1 hour');
-                }
-
-                $tokyoOnlyMeeting = $this->createTimedMeeting('tokyo-exclusive-today', $tokyoOnlyUtc);
-                $nyOnlyMeeting = $this->createTimedMeeting('ny-exclusive-today', $nyOnlyUtc);
-
-                $pairIds = [$tokyoOnlyMeeting->getId(), $nyOnlyMeeting->getId()];
-
-                $this->authenticate($userNamesByTz['Asia/Tokyo']);
-                $matchedForTokyo = $this->findMeetingIdsUsingAuthenticatedTodaysFilter($pairIds);
-
-                $this->authenticate($userNamesByTz['America/New_York']);
-                $matchedForNy = $this->findMeetingIdsUsingAuthenticatedTodaysFilter($pairIds);
-
-                return [
-                    $matchedForTokyo,
-                    $matchedForNy,
-                    $tokyoOnlyMeeting->getId(),
-                    $nyOnlyMeeting->getId(),
-                ];
-            }
-        );
-
-        $this->assertSame([$tokyoOnlyId], $tokyoMatched);
-        $this->assertSame([$nyOnlyId], $nyMatched);
     }
 
     /**
@@ -750,83 +754,87 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             $afterDay->getId(),
         ];
 
-        $this->authenticate('tz-dst-fallback-user');
+        try {
+            $this->authenticate('tz-dst-fallback-user');
 
-        $meetingService = $this->getContainer()
-            ->getByClass(ServiceContainer::class)
-            ->getByClass(Meeting::class);
+            $meetingService = $this->getContainer()
+                ->getByClass(ServiceContainer::class)
+                ->getByClass(Meeting::class);
 
-        $result = $meetingService->find(
-            SearchParams::create()->withWhere(
-                WhereItem::fromRaw([
-                    'type' => WhereType::AND,
-                    'value' => [
-                        [
-                            'type' => WhereType::IN,
-                            'attribute' => 'id',
-                            'value' => $allSeededIds,
+            $result = $meetingService->find(
+                SearchParams::create()->withWhere(
+                    WhereItem::fromRaw([
+                        'type' => WhereType::AND,
+                        'value' => [
+                            [
+                                'type' => WhereType::IN,
+                                'attribute' => 'id',
+                                'value' => $allSeededIds,
+                            ],
+                            [
+                                'type' => WhereType::ON,
+                                'attribute' => 'dateStart',
+                                'value' => '2026-11-01',
+                                'dateTime' => true,
+                                'timeZone' => 'America/New_York',
+                            ],
                         ],
-                        [
+                    ])
+                )
+            );
+
+            $matchedIds = [];
+
+            foreach ($result->getCollection() as $meeting) {
+                $matchedIds[] = $meeting->getId();
+            }
+
+            $this->assertEqualsCanonicalizing(
+                [$startOfDay->getId(), $endOfDay->getId()],
+                $matchedIds,
+                'Authenticated Meeting Record\\Service::find() ON 2026-11-01 in America/New_York must include all 25 hours of the DST fall-back day and exclude both outside boundaries.'
+            );
+            $this->assertNotContains($beforeDay->getId(), $matchedIds);
+            $this->assertNotContains($afterDay->getId(), $matchedIds);
+
+            // Negative boundary: invalid IANA timezone must throw BadRequest (HTTP 400) strictly
+            // (via DefaultDateTimeItemTransformer) and never return HTTP 500 or silently ignore the filter.
+            $invalidTzException = null;
+
+            try {
+                $meetingService->find(
+                    SearchParams::create()->withWhere(
+                        WhereItem::fromRaw([
                             'type' => WhereType::ON,
                             'attribute' => 'dateStart',
                             'value' => '2026-11-01',
                             'dateTime' => true,
-                            'timeZone' => 'America/New_York',
-                        ],
-                    ],
-                ])
-            )
-        );
+                            'timeZone' => 'Mars/Olympus_Mons',
+                        ])
+                    )
+                );
+            } catch (BadRequest $e) {
+                $invalidTzException = $e;
+            }
 
-        $matchedIds = [];
-
-        foreach ($result->getCollection() as $meeting) {
-            $matchedIds[] = $meeting->getId();
-        }
-
-        $this->assertEqualsCanonicalizing(
-            [$startOfDay->getId(), $endOfDay->getId()],
-            $matchedIds,
-            'Authenticated Meeting Record\\Service::find() ON 2026-11-01 in America/New_York must include all 25 hours of the DST fall-back day and exclude both outside boundaries.'
-        );
-        $this->assertNotContains($beforeDay->getId(), $matchedIds);
-        $this->assertNotContains($afterDay->getId(), $matchedIds);
-
-        // Negative boundary: invalid IANA timezone must throw BadRequest (HTTP 400) strictly
-        // (via DefaultDateTimeItemTransformer) and never return HTTP 500 or silently ignore the filter.
-        $invalidTzException = null;
-
-        try {
-            $meetingService->find(
-                SearchParams::create()->withWhere(
-                    WhereItem::fromRaw([
-                        'type' => WhereType::ON,
-                        'attribute' => 'dateStart',
-                        'value' => '2026-11-01',
-                        'dateTime' => true,
-                        'timeZone' => 'Mars/Olympus_Mons',
-                    ])
-                )
+            $this->assertInstanceOf(
+                BadRequest::class,
+                $invalidTzException,
+                'Invalid IANA timezone Mars/Olympus_Mons must strictly throw BadRequest (HTTP 400) from Record\\Service::find().'
             );
-        } catch (BadRequest $e) {
-            $invalidTzException = $e;
+            $this->assertSame(
+                400,
+                $invalidTzException->getCode(),
+                'Invalid IANA timezone BadRequest must carry HTTP status code 400.'
+            );
+            $this->assertStringContainsString(
+                'timezone',
+                strtolower($invalidTzException->getMessage()),
+                'Invalid IANA timezone BadRequest must report a timezone validation error.'
+            );
+        } finally {
+            $this->authenticate(null);
         }
-
-        $this->assertInstanceOf(
-            BadRequest::class,
-            $invalidTzException,
-            'Invalid IANA timezone Mars/Olympus_Mons must strictly throw BadRequest (HTTP 400) from Record\\Service::find().'
-        );
-        $this->assertSame(
-            400,
-            $invalidTzException->getCode(),
-            'Invalid IANA timezone BadRequest must carry HTTP status code 400.'
-        );
-        $this->assertStringContainsString(
-            'timezone',
-            strtolower($invalidTzException->getMessage()),
-            'Invalid IANA timezone BadRequest must report a timezone validation error.'
-        );
     }
 
     /**

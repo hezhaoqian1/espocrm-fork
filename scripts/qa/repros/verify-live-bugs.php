@@ -24965,12 +24965,13 @@ function runBug56EmailTextFilterAndForeignFieldReadAclBypass(
         'status' => $status,
         'expected' => 'Readable Email.to, authorized Contact.accountType, and authorized phoneNumberNumeric queries succeed; '
             . 'Email.bcc read=no returns 0 rows on Email\TextFilter (V1a) and EmailAddressEquals (V1b); '
-            . 'non-dotted FOREIGN Contact.accountType where-equals throws Forbidden when Account.type read=no (V2); '
+            . 'non-dotted FOREIGN Contact.accountType where-equals throws Forbidden when Account.type read=no (V2a), '
+            . 'Account scope read=no (V2b), or Contact.account link-field read=no (V2c); '
             . 'Contact phoneNumberNumeric where-contains (V3a) and where-equals (V3b) throw Forbidden when phoneNumber read=no.',
         'actual' => sprintf(
             'ctrls(acl=%s,pos=%s); V1a_bccText=%s(cnt=%d,match=%s); V1b_bccEquals=%s(cnt=%d,match=%s); '
-            . 'V2_foreignAttr=%s(forb=%s,match=%s); V3a_phoneNumContains=%s(forb=%s,match=%s); '
-            . 'V3b_phoneNumEquals=%s(forb=%s,match=%s).',
+            . 'V2a_acctType=%s(forb=%s,match=%s); V2b_acctScope=%s(forb=%s,match=%s); V2c_contactAcctLink=%s(forb=%s,match=%s); '
+            . 'V3a_phoneNumContains=%s(forb=%s,match=%s); V3b_phoneNumEquals=%s(forb=%s,match=%s).',
             $aclSanityOk ? 'YES' : 'NO',
             $posCtrlOk ? 'YES' : 'NO',
             $v1aBypassed ? 'REPRO' : 'BLOCKED',
@@ -24979,9 +24980,15 @@ function runBug56EmailTextFilterAndForeignFieldReadAclBypass(
             $v1bBypassed ? 'REPRO' : 'BLOCKED',
             count($v1bEquals['ids']),
             $v1bEquals['matchedSecret'] ? 'Y' : 'N',
-            $v2Bypassed ? 'REPRO' : 'BLOCKED',
+            $v2aBypassed ? 'REPRO' : 'BLOCKED',
             $v2Foreign['forbidden'] ? 'Y' : 'N',
             $v2Foreign['matchedPartner'] ? 'Y' : 'N',
+            $v2bBypassed ? 'REPRO' : 'BLOCKED',
+            $v2bNoAcctScope['forbidden'] ? 'Y' : 'N',
+            $v2bNoAcctScope['matchedPartner'] ? 'Y' : 'N',
+            $v2cBypassed ? 'REPRO' : 'BLOCKED',
+            $v2cNoContactAcctField['forbidden'] ? 'Y' : 'N',
+            $v2cNoContactAcctField['matchedPartner'] ? 'Y' : 'N',
             $v3aBypassed ? 'REPRO' : 'BLOCKED',
             $v3aContains['forbidden'] ? 'Y' : 'N',
             $v3aContains['matchedPartner'] ? 'Y' : 'N',
@@ -27638,6 +27645,7 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
         $v4cUpdatedCount,
         $v4cCreatedCount,
         $v4cTargetUntouched,
+        allowZeroErrors: false,
     );
 
     $v4Repro = $v4Eval['repro'] || $v4bEval['repro'] || $v4cEval['repro'];
@@ -27810,6 +27818,7 @@ function reproEvaluateBug61V4Outcome(
     int $updatedCount,
     int $createdCount,
     bool $victimUntouched,
+    bool $allowZeroErrors = true,
 ): array {
     $totalErrRows = 0;
     $unmappedErrRows = 0;
@@ -27854,9 +27863,11 @@ function reproEvaluateBug61V4Outcome(
         ImportError::TYPE_NOT_FOUND,
         ImportError::TYPE_NO_ACCESS,
         ImportError::TYPE_VALIDATION,
-        'NONE',
     ];
-    $rowsMatchStatus = ($row0Type === 'NONE' && $totalErrRows === 0)
+    if ($allowZeroErrors) {
+        $allowedUniformTypes[] = 'NONE';
+    }
+    $rowsMatchStatus = ($allowZeroErrors && $row0Type === 'NONE' && $totalErrRows === 0)
         || ($row0Type !== 'NONE' && $totalErrRows === 2 && count($errorTypes) === 2);
     $validImportAndRows = is_string($importId)
         && $importId !== ''

@@ -517,46 +517,6 @@ function Protect-QaSecretText {
     return $sanitized
 }
 
-function Get-QaLogTailSafe {
-    param(
-        [Parameter(Mandatory = $true)][string]$Path,
-        [int]$TailLines = 30
-    )
-
-    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        return ''
-    }
-
-    try {
-        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
-        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
-        try {
-            $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $true)
-            try {
-                $content = $sr.ReadToEnd()
-            }
-            finally {
-                $sr.Dispose()
-            }
-        }
-        finally {
-            $fs.Dispose()
-        }
-
-        if ([string]::IsNullOrEmpty($content)) {
-            return ''
-        }
-
-        $lines = @($content -split "`r?`n")
-        if ($lines.Count -gt $TailLines) {
-            $lines = @($lines | Select-Object -Last $TailLines)
-        }
-        return ($lines -join "`n").Trim()
-    }
-    catch {
-        return ''
-    }
-}
 
 function Get-QaSafeBodySnippet {
     param(
@@ -1191,6 +1151,15 @@ try {
         }
 
         $installResult = ConvertFrom-QaInstallAppOutput -StdoutText $installStdout -StderrText $installStderr -ExitCode $installExit -SafeDetailText $installCombined
+        $installedVersion = if ($installResult.PSObject.Properties['version'] -and $installResult.version -is [string]) { ([string]$installResult.version).Trim() } else { '' }
+        if (
+            [string]::IsNullOrWhiteSpace($installedVersion) -or
+            $installedVersion.Contains('@@') -or
+            (-not [string]::IsNullOrWhiteSpace($startupEspoVersion) -and -not [string]::Equals($installedVersion, $startupEspoVersion, [System.StringComparison]::Ordinal))
+        ) {
+            throw "install-app.php reported invalid or mismatched version '$installedVersion' (expected package.json version '$startupEspoVersion')."
+        }
+        $espoVersion = [string]$installResult.version
         $installedAdminId = [string]$installResult.adminUserId
         $installElapsedMs = [long]$installResult.elapsedMs
 

@@ -3445,6 +3445,7 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    #[NoTransaction] // @phpstan-ignore attribute.notFound
     public function testPreferencesOwnLifecycleResetAndDashboardTemplateControllerAcl(): void
     {
         $em = $this->getEntityManager();

@@ -2149,9 +2149,18 @@ function Remove-QaOverlayFileAndPruneEmptyParents {
         [Parameter(Mandatory = $true)][string]$FilePath
     )
 
-    $pkgFull = [System.IO.Path]::GetFullPath($PackageDir).TrimEnd('\', '/')
+    $pkgTrimmed = $PackageDir.Trim()
+    $fileTrimmed = $FilePath.Trim()
+    if (-not [System.IO.Path]::IsPathFullyQualified($pkgTrimmed)) {
+        throw "Refusing to prune overlay using non-fully-qualified or drive-relative PackageDir: '$PackageDir'"
+    }
+    if (-not [System.IO.Path]::IsPathFullyQualified($fileTrimmed)) {
+        throw "Refusing to remove overlay using non-fully-qualified or drive-relative FilePath: '$FilePath'"
+    }
+
+    $pkgFull = [System.IO.Path]::GetFullPath($pkgTrimmed).TrimEnd('\', '/')
     $pkgPrefix = $pkgFull + [System.IO.Path]::DirectorySeparatorChar
-    $fileFull = [System.IO.Path]::GetFullPath($FilePath)
+    $fileFull = [System.IO.Path]::GetFullPath($fileTrimmed)
     if (-not $fileFull.StartsWith($pkgPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "Refusing to remove overlay path outside package root '$pkgFull': $FilePath"
     }
@@ -2167,6 +2176,7 @@ function Remove-QaOverlayFileAndPruneEmptyParents {
         'application',
         'application\Espo',
         'application\Espo\Modules',
+        'application\Espo\Resources',
         'custom',
         'custom\Espo',
         'custom\Espo\Modules',
@@ -2176,7 +2186,14 @@ function Remove-QaOverlayFileAndPruneEmptyParents {
         'html',
         'bin',
         'client',
-        'client\custom'
+        'client\custom',
+        'client\res',
+        'client\fonts',
+        'client\modules',
+        'client\img',
+        'client\css',
+        'client\sounds',
+        'client\lib'
     )) {
         [void]$protectedRoots.Add($pr)
     }
@@ -2198,7 +2215,12 @@ function Remove-QaOverlayFileAndPruneEmptyParents {
             $curDir = Split-Path -Parent $curFull
             continue
         }
-        $children = @(Get-ChildItem -LiteralPath $curFull -Force -ErrorAction SilentlyContinue)
+        try {
+            $children = @(Get-ChildItem -LiteralPath $curFull -Force -ErrorAction Stop)
+        }
+        catch {
+            break
+        }
         if ($children.Count -gt 0) {
             break
         }
@@ -2212,6 +2234,84 @@ function Remove-QaOverlayFileAndPruneEmptyParents {
     }
 
     return $removed
+}
+
+function Protect-QaSecretText {
+    param(
+        [AllowEmptyString()][string]$Text = '',
+        [string[]]$Secrets = @()
+    )
+
+    if ([string]::IsNullOrEmpty($Text)) {
+        return $Text
+    }
+
+    $sanitized = $Text
+
+    # 1. Generic structured secret patterns (headers, CLI flags, env vars, JSON fields, URI credentials)
+    $sanitized = [regex]::Replace($sanitized, '(?i)(\b(?:Authorization\s*:\s*(?:Basic|Bearer)|Espo-Authorization\s*:|X-Api-Key\s*:)\s*)([^\s"''`,;\r\n]+)', '$1<REDACTED>')
+    $sanitized = [regex]::Replace($sanitized, '(?i)(--(?:db|admin)-password=)(?:"[^"\r\n]*"|''[^''\r\n]*''|[^\s"''`,;\r\n]+)', '$1<REDACTED>')
+    $sanitized = [regex]::Replace($sanitized, '(?i)(-(?:DbPassword|AdminPassword)\s+)(?:"[^"\r\n]*"|''[^''\r\n]*''|[^\s"''`,;\r\n]+)', '$1<REDACTED>')
+    $sanitized = [regex]::Replace($sanitized, '(?i)(\b(?:ESPO_QA_DB_PASSWORD|ESPO_QA_ADMIN_PASSWORD|MYSQL_PWD|TEST_DATABASE_PASSWORD)=)(?:"[^"\r\n]*"|''[^''\r\n]*''|[^\s"''`,;\r\n]+)', '$1<REDACTED>')
+    $sanitized = [regex]::Replace($sanitized, '(?i)("(?:password|dbPassword|adminPassword|token|apiKey|secretKey)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")', '$1<REDACTED>$3')
+    $sanitized = [regex]::Replace($sanitized, '(?i)([a-z][a-z0-9+.\-]*://[^/\s:@]+:)([^/\s@]+)(@)', '$1<REDACTED>$3')
+
+    # 2. Explicit literal secret values (longest first so substrings do not leave partial fragments)
+    $longVals = @($Secrets | Where-Object { -not [string]::IsNullOrEmpty($_) -and $_.Length -ge 4 } | Select-Object -Unique | Sort-Object Length -Descending)
+    foreach ($val in $longVals) {
+        $variants = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        [void]$variants.Add($val)
+        [void]$variants.Add([System.Uri]::EscapeDataString($val))
+        [void]$variants.Add($val.Replace('\', '\\').Replace('"', '\"'))
+        foreach ($v in @($variants | Sort-Object Length -Descending)) {
+            if (-not [string]::IsNullOrEmpty($v) -and $sanitized.Contains($v, [System.StringComparison]::Ordinal)) {
+                $sanitized = $sanitized.Replace($v, '<REDACTED>')
+            }
+        }
+    }
+
+    return $sanitized
+}
+
+function Get-QaLogTailSafe {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [int]$TailLines = 30
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return ''
+    }
+
+    try {
+        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+        try {
+            $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $true)
+            try {
+                $content = $sr.ReadToEnd()
+            }
+            finally {
+                $sr.Dispose()
+            }
+        }
+        finally {
+            $fs.Dispose()
+        }
+
+        if ([string]::IsNullOrEmpty($content)) {
+            return ''
+        }
+
+        $lines = @($content -split "`r?`n")
+        if ($lines.Count -gt $TailLines) {
+            $lines = @($lines | Select-Object -Last $TailLines)
+        }
+        return ($lines -join "`n").Trim()
+    }
+    catch {
+        return ''
+    }
 }
 
 function Get-QaRepoBuildFingerprint {

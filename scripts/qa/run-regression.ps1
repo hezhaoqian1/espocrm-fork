@@ -61,13 +61,19 @@ if ([string]::IsNullOrWhiteSpace($ReportPath)) {
     $ReportPath = Join-Path $repoRoot ("docs\qa-report-" + (Get-Date -Format 'yyyy-MM-dd') + '.md')
 }
 
+$script:qaRedactionSecrets = [System.Collections.Generic.List[string]]::new()
+if (-not [string]::IsNullOrEmpty($DbPassword)) {
+    [void]$script:qaRedactionSecrets.Add($DbPassword)
+}
+
 function Write-QaLog {
     param(
         [string]$Message,
         [string]$Color = 'White'
     )
 
-    $line = "[$(Get-Date -Format 'HH:mm:ss')] $Message"
+    $safeMessage = Protect-QaSecretText -Text $Message -Secrets @($script:qaRedactionSecrets)
+    $line = "[$(Get-Date -Format 'HH:mm:ss')] $safeMessage"
     Write-Host $line -ForegroundColor $Color
     Add-Content -LiteralPath $consoleLogPath -Value $line -Encoding UTF8
 }
@@ -1000,6 +1006,9 @@ function Clear-QaSingleWorkerNonDbEnv {
 
         $smokeAdminUser = 'admin'
         $smokeAdminPass = 'QaAdmin123!'
+        if (-not $script:qaRedactionSecrets.Contains($smokeAdminPass)) {
+            [void]$script:qaRedactionSecrets.Add($smokeAdminPass)
+        }
         $siteUrl = "http://127.0.0.1:$HttpPort"
 
         $installScript = Join-Path $PSScriptRoot 'install-app.php'
@@ -1027,10 +1036,16 @@ function Clear-QaSingleWorkerNonDbEnv {
 
         $installStdout = (@($installRaw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
         $installStderr = (@($installRaw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
-        $installOutStr = (@($installStdout, $installStderr) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
-        Add-Content -LiteralPath $consoleLogPath -Value $installOutStr -Encoding UTF8
+        $installOutRaw = (@($installStdout, $installStderr) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
+        $installOutSafe = Protect-QaSecretText -Text $installOutRaw -Secrets @($script:qaRedactionSecrets)
+        foreach ($litSecret in @($DbPassword, $smokeAdminPass)) {
+            if (-not [string]::IsNullOrEmpty($litSecret)) {
+                $installOutSafe = $installOutSafe.Replace($litSecret, '<REDACTED>')
+            }
+        }
+        Add-Content -LiteralPath $consoleLogPath -Value $installOutSafe -Encoding UTF8
 
-        $installResult = ConvertFrom-QaInstallAppOutput -StdoutText $installStdout -StderrText $installStderr -ExitCode $installExit -SafeDetailText $installOutStr
+        $installResult = ConvertFrom-QaInstallAppOutput -StdoutText $installStdout -StderrText $installStderr -ExitCode $installExit -SafeDetailText $installOutSafe
 
         Write-QaLog "Fresh install succeeded (version=$($installResult.version), adminUserId=$($installResult.adminUserId), elapsed=$($installResult.elapsedMs)ms)." 'Green'
 
@@ -1076,7 +1091,8 @@ function Clear-QaSingleWorkerNonDbEnv {
             $httpDeadline = [DateTime]::UtcNow.AddSeconds(10)
             while ([DateTime]::UtcNow -lt $httpDeadline) {
                 if ($phpServerProc.get_HasExited()) {
-                    $errDetail = if (Test-Path -LiteralPath $srvStderr) { Get-Content -LiteralPath $srvStderr -Raw } else { '' }
+                    try { $null = $phpServerProc.WaitForExit(2000) } catch {}
+                    $errDetail = Protect-QaSecretText -Text (Get-QaLogTailSafe -Path $srvStderr -TailLines 80) -Secrets @($script:qaRedactionSecrets)
                     throw "PHP smoke server exited early (code $($phpServerProc.ExitCode)): $errDetail"
                 }
                 if (Test-TcpPortOpen -HostName '127.0.0.1' -Port $HttpPort -TimeoutMs 250) {
@@ -1086,7 +1102,9 @@ function Clear-QaSingleWorkerNonDbEnv {
             }
 
             if (-not (Test-TcpPortOpen -HostName '127.0.0.1' -Port $HttpPort -TimeoutMs 400)) {
-                throw "Timed out waiting for PHP built-in server on 127.0.0.1:$HttpPort."
+                $timeoutErrDetail = Protect-QaSecretText -Text (Get-QaLogTailSafe -Path $srvStderr -TailLines 80) -Secrets @($script:qaRedactionSecrets)
+                $timeoutSuffix = if ([string]::IsNullOrWhiteSpace($timeoutErrDetail)) { '' } else { " Stderr tail: $timeoutErrDetail" }
+                throw "Timed out waiting for PHP built-in server on 127.0.0.1:$HttpPort.$timeoutSuffix"
             }
 
             $probeRoot = Invoke-QaHttpProbe -Url "$siteUrl/" -ExpectedStatusCodes @(200) -Name 'root' -BodyValidator {
@@ -1117,6 +1135,9 @@ function Clear-QaSingleWorkerNonDbEnv {
             Write-QaLog "HTTP probe GET /api/v1/App/user (unauth) -> $($probeApiUnauth.statusCode) (expected 401$(if (-not [string]::IsNullOrWhiteSpace($probeApiUnauth.bodyError)) { "; BODY ERROR: $($probeApiUnauth.bodyError)" }))" $(if ($probeApiUnauth.ok) { 'Green' } else { 'Red' })
 
             $basicToken = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes("${smokeAdminUser}:${smokeAdminPass}"))
+            if (-not $script:qaRedactionSecrets.Contains($basicToken)) {
+                [void]$script:qaRedactionSecrets.Add($basicToken)
+            }
             $expectedAdminUser = $smokeAdminUser
             $probeApiAuth = Invoke-QaHttpProbe -Url "$siteUrl/api/v1/App/user" -ExpectedStatusCodes @(200) -Name 'admin auth' -Headers @{
                 'Authorization'      = "Basic $basicToken"
@@ -1789,7 +1810,7 @@ function Clear-QaSingleWorkerNonDbEnv {
 catch {
     $pipelineFailed = $true
     if ([string]::IsNullOrWhiteSpace($failureReason)) {
-        $failureReason = $_.Exception.Message
+        $failureReason = Protect-QaSecretText -Text $_.Exception.Message -Secrets @($script:qaRedactionSecrets)
     }
     Write-QaLog "Pipeline error: $failureReason" 'Red'
 }

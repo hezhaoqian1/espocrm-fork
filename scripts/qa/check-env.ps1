@@ -226,22 +226,147 @@ else {
     $phpStdout = (@($rawPhpOut | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
     $phpStderr = (@($rawPhpOut | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
 
-    $jsonStart = $phpStdout.IndexOf('{')
-    $jsonEnd = $phpStdout.LastIndexOf('}')
-    $stdoutLeadingNoise = if ($jsonStart -gt 0) { $phpStdout.Substring(0, $jsonStart).Trim() } else { '' }
-    $stdoutTrailingNoise = if ($jsonStart -ge 0 -and $jsonEnd -ge $jsonStart -and $jsonEnd -lt ($phpStdout.Length - 1)) {
-        $phpStdout.Substring($jsonEnd + 1).Trim()
-    } else { '' }
-    $startupNoise = (@($phpStderr, $stdoutLeadingNoise, $stdoutTrailingNoise) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' | '
-    $jsonSlice = if ($jsonStart -ge 0 -and $jsonEnd -ge $jsonStart) {
-        $phpStdout.Substring($jsonStart, $jsonEnd - $jsonStart + 1)
-    }
-    else {
-        $phpStdout
+    function ConvertFrom-QaCheckEnvOutput {
+        param(
+            [AllowEmptyString()][string]$StdoutText = '',
+            [AllowEmptyString()][string]$StderrText = ''
+        )
+
+        $isCheckEnvObject = {
+            param([object]$Obj)
+            if ($null -eq $Obj -or $Obj -isnot [PSCustomObject]) {
+                return $false
+            }
+            return [bool]($Obj.PSObject.Properties['ok'] -and $Obj.PSObject.Properties['checks'])
+        }
+
+        $effectiveStart = -1
+        $effectiveEnd = -1
+        $effectiveSlice = ''
+
+        if (-not [string]::IsNullOrWhiteSpace($StdoutText)) {
+            $len = $StdoutText.Length
+            $i = 0
+            $lastReportStart = -1
+            $lastReportEnd = -1
+            $lastReportSlice = ''
+            $lastAnyStart = -1
+            $lastAnyEnd = -1
+            $lastAnySlice = ''
+
+            while ($i -lt $len) {
+                if ($StdoutText[$i] -ne '{') {
+                    $i++
+                    continue
+                }
+                $depth = 0
+                $inStr = $false
+                $escaped = $false
+                $spanEnd = -1
+                for ($j = $i; $j -lt $len; $j++) {
+                    $ch = $StdoutText[$j]
+                    if ($inStr) {
+                        if ($escaped) {
+                            $escaped = $false
+                        }
+                        elseif ($ch -eq '\') {
+                            $escaped = $true
+                        }
+                        elseif ($ch -eq '"') {
+                            $inStr = $false
+                        }
+                        continue
+                    }
+                    if ($ch -eq '"') {
+                        $inStr = $true
+                    }
+                    elseif ($ch -eq '{') {
+                        $depth++
+                    }
+                    elseif ($ch -eq '}') {
+                        $depth--
+                        if ($depth -eq 0) {
+                            $spanEnd = $j
+                            break
+                        }
+                    }
+                }
+                if ($spanEnd -ge $i) {
+                    $candSpan = $StdoutText.Substring($i, $spanEnd - $i + 1)
+                    $parsedOk = $false
+                    try {
+                        $parsedSpan = $candSpan | ConvertFrom-Json -ErrorAction Stop
+                        if ($null -ne $parsedSpan -and $parsedSpan -is [PSCustomObject]) {
+                            $parsedOk = $true
+                            $lastAnyStart = $i
+                            $lastAnyEnd = $spanEnd
+                            $lastAnySlice = $candSpan
+                            if (& $isCheckEnvObject $parsedSpan) {
+                                $lastReportStart = $i
+                                $lastReportEnd = $spanEnd
+                                $lastReportSlice = $candSpan
+                            }
+                        }
+                    }
+                    catch {
+                    }
+                    if ($parsedOk) {
+                        $i = $spanEnd + 1
+                    }
+                    else {
+                        $i++
+                    }
+                }
+                else {
+                    $i++
+                }
+            }
+
+            if ($lastReportStart -ge 0) {
+                $effectiveStart = $lastReportStart
+                $effectiveEnd = $lastReportEnd
+                $effectiveSlice = $lastReportSlice
+            }
+            elseif ($lastAnyStart -ge 0) {
+                $effectiveStart = $lastAnyStart
+                $effectiveEnd = $lastAnyEnd
+                $effectiveSlice = $lastAnySlice
+            }
+        }
+
+        $leadingNoise = if ($effectiveStart -gt 0) { $StdoutText.Substring(0, $effectiveStart).Trim() } else { '' }
+        $trailingNoise = if ($effectiveStart -ge 0 -and $effectiveEnd -ge $effectiveStart -and $effectiveEnd -lt ($StdoutText.Length - 1)) {
+            $StdoutText.Substring($effectiveEnd + 1).Trim()
+        }
+        else { '' }
+        $jsonSliceOut = if ($effectiveStart -ge 0 -and $effectiveEnd -ge $effectiveStart) {
+            $effectiveSlice
+        }
+        else {
+            $StdoutText
+        }
+        $combinedNoise = (@($StderrText, $leadingNoise, $trailingNoise) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' | '
+        $status = 'NONE'
+        if (-not [string]::IsNullOrWhiteSpace($combinedNoise)) {
+            $fatalPattern = '(?i)(\b(?:Fatal error|Parse error|Core Error|Compile error|Unable to initialize module)\b|Allowed memory size of \d+ bytes exhausted|\bUncaught\s+[A-Za-z0-9_\\]+)'
+            $status = if ($combinedNoise -match $fatalPattern) { 'FAIL' } else { 'WARN' }
+        }
+
+        return [PSCustomObject]@{
+            JsonSlice     = $jsonSliceOut
+            LeadingNoise  = $leadingNoise
+            TrailingNoise = $trailingNoise
+            StartupNoise  = $combinedNoise
+            NoiseStatus   = $status
+        }
     }
 
+    $parsedEnvOut = ConvertFrom-QaCheckEnvOutput -StdoutText $phpStdout -StderrText $phpStderr
+    $startupNoise = [string]$parsedEnvOut.StartupNoise
+    $jsonSlice = [string]$parsedEnvOut.JsonSlice
+
     if (-not [string]::IsNullOrWhiteSpace($startupNoise)) {
-        $noiseStatus = if ($startupNoise -match '(?i)\b(Fatal error|Parse error|Unable to initialize module)\b') { 'FAIL' } else { 'WARN' }
+        $noiseStatus = [string]$parsedEnvOut.NoiseStatus
         Add-EnvCheck `
             -Name 'PHP Startup Warnings' `
             -Category 'php-ini' `

@@ -63,6 +63,7 @@ use Espo\Tools\Email\Folder;
 use Espo\Tools\Notification\Service as NotificationService;
 use Espo\Tools\Stream\Api\PostNotePin;
 use Espo\Tools\Stream\RecordService as StreamRecordService;
+use integration\Core\NoTransaction;
 use stdClass;
 use tests\integration\Core\BaseTestCase;
 
@@ -657,6 +658,7 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    #[NoTransaction] // @phpstan-ignore attribute.notFound
     public function testPostNotePinEnforcesMaxPinnedCountBeforePersistingIsPinned(): void
     {
         $originalMaxCount = $this->getConfig()->get('notePinnedMaxCount');
@@ -933,6 +935,7 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    #[NoTransaction] // @phpstan-ignore attribute.notFound
     public function testStreamUpdateNoteRedactsForbiddenFieldsInPlace(): void
     {
         $customAccountMetaRelPath = 'custom/Espo/Custom/Resources/metadata/entityDefs/Account.json';
