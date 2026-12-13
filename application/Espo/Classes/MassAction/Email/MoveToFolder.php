@@ -97,7 +97,7 @@ class MoveToFolder implements MassAction, AclAware
             /** @var ?Acl $acl */
             $acl = $this->acl;
 
-            if ($acl !== null && !$acl->checkScope(GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ)) {
+            if ($acl === null || !$acl->checkScope(GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ)) {
                 throw new Forbidden("Group folder not found.");
             }
 
@@ -106,7 +106,7 @@ class MoveToFolder implements MassAction, AclAware
                 ->where([Attribute::ID => substr($folderId, 6)])
                 ->findOne();
 
-            if (!$folder || ($acl !== null && !$acl->checkEntityRead($folder))) {
+            if (!$folder || !$acl->checkEntityRead($folder)) {
                 throw new Forbidden("Group folder not found.");
             }
         }

@@ -120,7 +120,11 @@ class InboxService
             return;
         }
 
-        if ($folderId !== null && $folderId !== '') {
+        if ($folderId !== null) {
+            if ($folderId === '') {
+                throw new Forbidden("No access to folder.");
+            }
+
             $personalFolder = $this->entityManager
                 ->getRDBRepositoryByClass(EmailFolder::class)
                 ->where([
@@ -349,28 +353,152 @@ class InboxService
 
     /**
      * @param string[] $idList
+     * @throws Forbidden
+     * @throws NotFound
      */
     public function markAsReadIdList(array $idList, ?string $userId = null): void
     {
-        foreach ($idList as $id) {
-            $this->markAsRead($id, $userId);
+        $resolvedUserId = $userId ?? $this->user->getId();
+        $validatedIds = $this->preValidateEmailIdsForUser($idList, $resolvedUserId);
+
+        foreach ($validatedIds as $id) {
+            $this->applyMarkAsRead($id, $resolvedUserId);
         }
     }
 
     /**
      * @param string[] $idList
+     * @throws Forbidden
+     * @throws NotFound
      */
     public function markAsNotReadIdList(array $idList, ?string $userId = null): void
     {
-        foreach ($idList as $id) {
-            $this->markAsNotRead($id, $userId);
+        $resolvedUserId = $userId ?? $this->user->getId();
+        $validatedIds = $this->preValidateEmailIdsForUser($idList, $resolvedUserId);
+
+        foreach ($validatedIds as $id) {
+            $this->applyMarkAsNotRead($id, $resolvedUserId);
         }
     }
 
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
     public function markAsRead(string $id, ?string $userId = null): void
     {
         $userId = $userId ?? $this->user->getId();
+        $user = $this->getUser($userId);
+        $this->getEmailForUser($id, $user);
 
+        $this->applyMarkAsRead($id, $userId);
+    }
+
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    public function markAsNotRead(string $id, ?string $userId = null): void
+    {
+        $userId = $userId ?? $this->user->getId();
+        $user = $this->getUser($userId);
+        $this->getEmailForUser($id, $user);
+
+        $this->applyMarkAsNotRead($id, $userId);
+    }
+
+    /**
+     * @param string[] $idList
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    public function markAsImportantIdList(array $idList, ?string $userId = null): void
+    {
+        $resolvedUserId = $userId ?? $this->user->getId();
+        $validatedIds = $this->preValidateEmailIdsForUser($idList, $resolvedUserId);
+
+        foreach ($validatedIds as $id) {
+            $this->applyMarkAsImportant($id, $resolvedUserId);
+        }
+    }
+
+    /**
+     * @param string[] $idList
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    public function markAsNotImportantIdList(array $idList, ?string $userId = null): void
+    {
+        $resolvedUserId = $userId ?? $this->user->getId();
+        $validatedIds = $this->preValidateEmailIdsForUser($idList, $resolvedUserId);
+
+        foreach ($validatedIds as $id) {
+            $this->applyMarkAsNotImportant($id, $resolvedUserId);
+        }
+    }
+
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    public function markAsImportant(string $id, ?string $userId = null): void
+    {
+        $userId = $userId ?? $this->user->getId();
+        $user = $this->getUser($userId);
+        $this->getEmailForUser($id, $user);
+
+        $this->applyMarkAsImportant($id, $userId);
+    }
+
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    public function markAsNotImportant(string $id, ?string $userId = null): void
+    {
+        $userId = $userId ?? $this->user->getId();
+        $user = $this->getUser($userId);
+        $this->getEmailForUser($id, $user);
+
+        $this->applyMarkAsNotImportant($id, $userId);
+    }
+
+    /**
+     * @param string[] $idList
+     * @return list<string>
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    private function preValidateEmailIdsForUser(array $idList, string $userId): array
+    {
+        $user = $this->getUser($userId);
+
+        if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No read access to Email.");
+        }
+
+        /** @var array<string, true> $seen */
+        $seen = [];
+        /** @var list<string> $uniqueIds */
+        $uniqueIds = [];
+
+        foreach ($idList as $id) {
+            $key = 'k:' . $id;
+
+            if (isset($seen[$key])) {
+                continue;
+            }
+
+            $seen[$key] = true;
+            $this->getEmailForUser($id, $user);
+            $uniqueIds[] = $id;
+        }
+
+        return $uniqueIds;
+    }
+
+    private function applyMarkAsRead(string $id, string $userId): void
+    {
         $update = $this->entityManager
             ->getQueryBuilder()
             ->update()
@@ -388,10 +516,8 @@ class InboxService
         $this->markNotificationAsRead($id, $userId);
     }
 
-    public function markAsNotRead(string $id, ?string $userId = null): void
+    private function applyMarkAsNotRead(string $id, string $userId): void
     {
-        $userId = $userId ?? $this->user->getId();
-
         $update = $this->entityManager
             ->getQueryBuilder()
             ->update()
@@ -407,30 +533,8 @@ class InboxService
         $this->entityManager->getQueryExecutor()->execute($update);
     }
 
-    /**
-     * @param string[] $idList
-     */
-    public function markAsImportantIdList(array $idList, ?string $userId = null): void
+    private function applyMarkAsImportant(string $id, string $userId): void
     {
-        foreach ($idList as $id) {
-            $this->markAsImportant($id, $userId);
-        }
-    }
-
-    /**
-     * @param string[] $idList
-     */
-    public function markAsNotImportantIdList(array $idList, ?string $userId = null): void
-    {
-        foreach ($idList as $id) {
-            $this->markAsNotImportant($id, $userId);
-        }
-    }
-
-    public function markAsImportant(string $id, ?string $userId = null): void
-    {
-        $userId = $userId ?? $this->user->getId();
-
         $update = $this->entityManager
             ->getQueryBuilder()
             ->update()
@@ -446,10 +550,8 @@ class InboxService
         $this->entityManager->getQueryExecutor()->execute($update);
     }
 
-    public function markAsNotImportant(string $id, ?string $userId = null): void
+    private function applyMarkAsNotImportant(string $id, string $userId): void
     {
-        $userId = $userId ?? $this->user->getId();
-
         $update = $this->entityManager
             ->getQueryBuilder()
             ->update()
@@ -465,9 +567,18 @@ class InboxService
         $this->entityManager->getQueryExecutor()->execute($update);
     }
 
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
     public function markAllAsRead(?string $userId = null): void
     {
         $userId = $userId ?? $this->user->getId();
+        $user = $this->getUser($userId);
+
+        if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No read access to Email.");
+        }
 
         $update = $this->entityManager
             ->getQueryBuilder()

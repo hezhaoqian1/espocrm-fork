@@ -371,15 +371,26 @@ class BaseLocker implements Locker
         try {
             while ($framesToRollback !== []) {
                 $topFrame = array_pop($framesToRollback);
+                $currentLevel = $this->transactionManager->getLevel();
 
                 if (
-                    $topFrame['level'] > $this->transactionManager->getLevel() ||
+                    $topFrame['level'] > $currentLevel ||
                     (
                         $topFrame['token'] !== null &&
                         $this->transactionManager->getFrameTokenAtLevel($topFrame['level']) !== $topFrame['token']
                     )
                 ) {
                     continue;
+                }
+
+                if ($topFrame['level'] < $currentLevel) {
+                    $remainingOuter = array_merge($framesToRollback, [$topFrame]);
+                    $this->openedFrames = array_merge($remainingOuter, $this->openedFrames);
+                    $firstException ??= new RuntimeException(
+                        "Cannot rollback lock: an inner transaction or savepoint is still open."
+                    );
+
+                    break;
                 }
 
                 try {
@@ -413,15 +424,23 @@ class BaseLocker implements Locker
     {
         while ($framesToClean !== []) {
             $topFrame = array_pop($framesToClean);
+            $currentLevel = $this->transactionManager->getLevel();
 
             if (
-                $topFrame['level'] > $this->transactionManager->getLevel() ||
+                $topFrame['level'] > $currentLevel ||
                 (
                     $topFrame['token'] !== null &&
                     $this->transactionManager->getFrameTokenAtLevel($topFrame['level']) !== $topFrame['token']
                 )
             ) {
                 continue;
+            }
+
+            if ($topFrame['level'] < $currentLevel) {
+                $remainingOuter = array_merge($framesToClean, [$topFrame]);
+                $this->openedFrames = array_merge($remainingOuter, $this->openedFrames);
+
+                break;
             }
 
             try {

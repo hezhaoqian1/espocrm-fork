@@ -334,6 +334,7 @@ class Wave183AuditFixesTest extends TestCase
         $existingNote->method('getData')->willReturnCallback(static function () use (&$storedData): stdClass {
             return $storedData;
         });
+        $existingNote->method('getFetched')->with('data')->willReturn($storedData);
         $existingNote->method('setData')->willReturnCallback(static function (stdClass $d) use (&$storedData, $existingNote): Note {
             $storedData = $d;
 
@@ -414,7 +415,10 @@ class Wave183AuditFixesTest extends TestCase
         $entityProvider->expects($this->never())->method('getByClass');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('checkScope')->with(User::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
+        $acl->method('checkScope')->willReturnMap([
+            [User::ENTITY_TYPE, Table::ACTION_READ, true],
+            [Note::ENTITY_TYPE, Table::ACTION_READ, true],
+        ]);
         $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
         $acl->method('checkField')->willReturnCallback(
             static fn (string $scope, string $field): bool => !($scope === Note::ENTITY_TYPE && $field === 'reactionCounts')

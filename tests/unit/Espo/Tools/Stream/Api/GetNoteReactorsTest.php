@@ -151,10 +151,12 @@ class GetNoteReactorsTest extends TestCase
         $request = $this->createRequest('note-1', 'Like');
         $note = $this->createNote('note-1');
 
-        $this->acl->expects($this->once())
+        $this->acl->expects($this->atLeastOnce())
             ->method('checkScope')
-            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(true);
+            ->willReturnMap([
+                [User::ENTITY_TYPE, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, Table::ACTION_READ, true],
+            ]);
 
         $this->acl->method('getScopeForbiddenAttributeList')
             ->willReturnMap([
@@ -231,10 +233,12 @@ class GetNoteReactorsTest extends TestCase
         $request = $this->createRequest('note-1', 'Like');
         $note = $this->createNote('note-1');
 
-        $this->acl->expects($this->once())
+        $this->acl->expects($this->atLeastOnce())
             ->method('checkScope')
-            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(true);
+            ->willReturnMap([
+                [User::ENTITY_TYPE, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, Table::ACTION_READ, true],
+            ]);
 
         $this->acl->method('getScopeForbiddenAttributeList')
             ->willReturnMap([
@@ -299,10 +303,12 @@ class GetNoteReactorsTest extends TestCase
         $request = $this->createRequest('note-1', 'Like');
         $note = $this->createNote('note-1');
 
-        $this->acl->expects($this->once())
+        $this->acl->expects($this->atLeastOnce())
             ->method('checkScope')
-            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(true);
+            ->willReturnMap([
+                [User::ENTITY_TYPE, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, Table::ACTION_READ, true],
+            ]);
 
         $this->acl->method('getScopeForbiddenAttributeList')
             ->willReturnMap([
@@ -366,10 +372,12 @@ class GetNoteReactorsTest extends TestCase
         $request = $this->createRequest('note-1', 'Like');
         $note = $this->createNote('note-1');
 
-        $this->acl->expects($this->once())
+        $this->acl->expects($this->atLeastOnce())
             ->method('checkScope')
-            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(true);
+            ->willReturnMap([
+                [User::ENTITY_TYPE, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, Table::ACTION_READ, true],
+            ]);
 
         // Even if checkField returns true, forbiddenAttributeList must also block them.
         $this->acl->method('getScopeForbiddenAttributeList')
@@ -429,10 +437,12 @@ class GetNoteReactorsTest extends TestCase
         $request = $this->createRequest('note-1', 'Like');
         $note = $this->createNote('note-1');
 
-        $this->acl->expects($this->once())
+        $this->acl->expects($this->atLeastOnce())
             ->method('checkScope')
-            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(true);
+            ->willReturnMap([
+                [User::ENTITY_TYPE, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, Table::ACTION_READ, true],
+            ]);
 
         $this->acl->method('getScopeForbiddenAttributeList')
             ->willReturnMap([
@@ -494,10 +504,12 @@ class GetNoteReactorsTest extends TestCase
         $request = $this->createRequest('note-1', 'Like');
         $note = $this->createNote('note-1');
 
-        $this->acl->expects($this->once())
+        $this->acl->expects($this->atLeastOnce())
             ->method('checkScope')
-            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(true);
+            ->willReturnMap([
+                [User::ENTITY_TYPE, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, Table::ACTION_READ, true],
+            ]);
 
         $this->acl->method('getScopeForbiddenAttributeList')
             ->willReturnMap([
@@ -552,10 +564,12 @@ class GetNoteReactorsTest extends TestCase
         $request = $this->createRequest('note-1', 'Like');
         $note = $this->createNote('note-1');
 
-        $this->acl->expects($this->once())
+        $this->acl->expects($this->atLeastOnce())
             ->method('checkScope')
-            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(true);
+            ->willReturnMap([
+                [User::ENTITY_TYPE, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, Table::ACTION_READ, true],
+            ]);
 
         $this->acl->method('getScopeForbiddenAttributeList')
             ->willReturnMap([
@@ -596,10 +610,12 @@ class GetNoteReactorsTest extends TestCase
         $request = $this->createRequest('note-1', 'Like');
         $note = $this->createNote('note-1');
 
-        $this->acl->expects($this->once())
+        $this->acl->expects($this->atLeastOnce())
             ->method('checkScope')
-            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(true);
+            ->willReturnMap([
+                [User::ENTITY_TYPE, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, Table::ACTION_READ, true],
+            ]);
 
         $this->acl->method('getScopeForbiddenAttributeList')
             ->willReturnMap([
@@ -645,10 +661,12 @@ class GetNoteReactorsTest extends TestCase
         $request = $this->createRequest('note-1', 'Like');
         $note = $this->createNote('note-1');
 
-        $this->acl->expects($this->once())
+        $this->acl->expects($this->atLeastOnce())
             ->method('checkScope')
-            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(true);
+            ->willReturnMap([
+                [User::ENTITY_TYPE, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, Table::ACTION_READ, true],
+            ]);
 
         $this->acl->method('getScopeForbiddenAttributeList')
             ->willReturnMap([

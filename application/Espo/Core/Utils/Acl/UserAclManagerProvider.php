@@ -63,11 +63,12 @@ class UserAclManagerProvider
         $key = $user->hasId() ? $user->getId() : spl_object_hash($user);
 
         if ($user->isPortal()) {
-            $portalId = $this->applicationState->isPortal()
+            $requestPortalId = $this->applicationState->isPortal()
                 ? $this->applicationState->getPortal()->getId()
-                : ($user->getPortalId() ?? '');
+                : '';
+            $explicitPortalId = $user->getPortalId() ?? '';
 
-            $key .= ':p:' . $portalId;
+            $key .= ':p:' . $requestPortalId . ':' . $explicitPortalId;
         }
 
         if (!isset($this->map[$key])) {
@@ -81,6 +82,47 @@ class UserAclManagerProvider
     {
         if (!$user->isPortal() || !$user->hasId()) {
             return null;
+        }
+
+        $explicitPortalId = $user->getPortalId();
+
+        if (is_string($explicitPortalId) && $explicitPortalId !== '') {
+            if (
+                $this->applicationState->isPortal() &&
+                $this->applicationState->getPortal()->getId() === $explicitPortalId
+            ) {
+                $portal = $this->applicationState->getPortal();
+
+                if (
+                    $portal->isActive() &&
+                    (
+                        (
+                            $this->applicationState->hasUser() &&
+                            $this->applicationState->getUser()->getId() === $user->getId()
+                        ) ||
+                        $this->entityManager
+                            ->getRDBRepository(User::ENTITY_TYPE)
+                            ->getRelation($user, 'portals')
+                            ->isRelated($portal)
+                    )
+                ) {
+                    return $portal;
+                }
+
+                return null;
+            }
+
+            /** @var ?Portal $explicitPortal */
+            $explicitPortal = $this->entityManager
+                ->getRDBRepository(User::ENTITY_TYPE)
+                ->getRelation($user, 'portals')
+                ->where([
+                    'id' => $explicitPortalId,
+                    'isActive' => true,
+                ])
+                ->findOne();
+
+            return $explicitPortal;
         }
 
         if ($this->applicationState->isPortal()) {
@@ -100,24 +142,6 @@ class UserAclManagerProvider
                 )
             ) {
                 return $portal;
-            }
-        }
-
-        $explicitPortalId = $user->getPortalId();
-
-        if (is_string($explicitPortalId) && $explicitPortalId !== '') {
-            /** @var ?Portal $explicitPortal */
-            $explicitPortal = $this->entityManager
-                ->getRDBRepository(User::ENTITY_TYPE)
-                ->getRelation($user, 'portals')
-                ->where([
-                    'id' => $explicitPortalId,
-                    'isActive' => true,
-                ])
-                ->findOne();
-
-            if ($explicitPortal) {
-                return $explicitPortal;
             }
         }
 
