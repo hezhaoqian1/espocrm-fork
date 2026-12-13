@@ -152,6 +152,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         }
 
         if ($this->currentUser !== null && $targetUserId === $this->currentUser->getId()) {
+            $this->assertAclMatchesUserContext($user, $this->acl);
+
             return $this->acl;
         }
 
@@ -164,10 +166,16 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 return $this->aclManager->createUserAcl($user);
             }
 
+            if ($this->aclManager instanceof PortalAclManager) {
+                throw new Forbidden("Cannot evaluate non-Portal user notifications inside Portal ACL context.");
+            }
+
             return $this->aclManager->createUserAcl($user);
         }
 
         if ($this->currentUser === null) {
+            $this->assertAclMatchesUserContext($user, $this->acl);
+
             return $this->acl;
         }
 
@@ -176,6 +184,20 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         }
 
         throw new Forbidden("Cannot evaluate another user's notifications without AclManager.");
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function assertAclMatchesUserContext(User $user, Acl $acl): void
+    {
+        if ($user->isPortal() && !$acl instanceof PortalAcl) {
+            throw new Forbidden("Cannot evaluate Portal user notifications outside Portal ACL context.");
+        }
+
+        if (!$user->isPortal() && $acl instanceof PortalAcl) {
+            throw new Forbidden("Cannot evaluate non-Portal user notifications inside Portal ACL context.");
+        }
     }
 
     /**
@@ -994,11 +1016,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             }
 
             if (!$isUserReaction) {
-                $isEmailNote = in_array(
-                    $note->getType(),
-                    [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT],
-                    true
-                );
+                $isEmailNote = $this->isEmailBackedNote($note);
 
                 if (
                     ($isEmailNote && !$this->canReadEmailAttachments()) ||
@@ -1170,9 +1188,16 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 $noteAuthorUserIds["\0" . $rawNoteModifiedById] = $rawNoteModifiedById;
             }
 
-            if (in_array($note->getType(), [Note::TYPE_EMAIL_SENT, Note::TYPE_EMAIL_RECEIVED], true)) {
+            if ($this->isEmailBackedNote($note)) {
                 if ($this->canReadScope(Email::ENTITY_TYPE)) {
                     $rawWrappedEmailId = $note->getData()->emailId ?? null;
+
+                    if (
+                        (!is_string($rawWrappedEmailId) || $rawWrappedEmailId === '') &&
+                        $note->getRelatedType() === Email::ENTITY_TYPE
+                    ) {
+                        $rawWrappedEmailId = $note->getRelatedId();
+                    }
 
                     if (is_string($rawWrappedEmailId) && $rawWrappedEmailId !== '') {
                         $noteExtraLiveIdsByType[Email::ENTITY_TYPE]["\0" . $rawWrappedEmailId] = $rawWrappedEmailId;
@@ -1217,7 +1242,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 true,
             );
 
-            $isEmailNote = in_array($note->getType(), [Note::TYPE_EMAIL_SENT, Note::TYPE_EMAIL_RECEIVED], true);
+            $isEmailNote = $this->isEmailBackedNote($note);
             $canReadWrappedEmail = !$isEmailNote || $this->canReadWrappedEmailNote(
                 $note,
                 $user,
@@ -2253,7 +2278,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             $this->prepareSetFields($entity, $outerRelatedType, $user);
             $this->loadNoteFields($note, $entity, $user);
 
-            $isEmailNote = in_array($note->getType(), [Note::TYPE_EMAIL_SENT, Note::TYPE_EMAIL_RECEIVED], true);
+            $isEmailNote = $this->isEmailBackedNote($note);
             $canReadWrappedEmail = !$isEmailNote || $this->canReadWrappedEmailNote($note, $user);
 
             $this->noteAccessControl->apply($note, $user);
@@ -2712,11 +2737,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         }
 
         if ($notification->getType() !== Notification::TYPE_USER_REACTION) {
-            $isEmailNote = in_array(
-                $note->getType(),
-                [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT],
-                true
-            );
+            $isEmailNote = $this->isEmailBackedNote($note);
 
             if ($isEmailNote && !$this->canReadEmailAttachments()) {
                 $note->clear('attachmentsIds');
@@ -3496,17 +3517,36 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         return $restricted;
     }
 
+    private function isEmailBackedNote(Note $note): bool
+    {
+        if (in_array($note->getType(), [Note::TYPE_EMAIL_SENT, Note::TYPE_EMAIL_RECEIVED], true)) {
+            return true;
+        }
+
+        if ($note->getRelatedType() === Email::ENTITY_TYPE) {
+            return true;
+        }
+
+        $dataEmailId = $note->getData()->emailId ?? null;
+
+        return is_string($dataEmailId) && $dataEmailId !== '';
+    }
+
     /**
      * Non-object / boolean RDB scopes that pass checkScope(READ) for non-admins
      * and define a custom PHP AccessChecker without an SQL Select AccessControlFilterResolver.
      *
      * @return string[]
      */
-    private function getPhpOnlyRestrictedScopes(): array
+    private function getPhpOnlyRestrictedScopes(?User $user = null): array
     {
         $acl = $this->getAcl();
+        $isPortalAcl = $acl instanceof PortalAcl;
 
-        if ($acl->checkAdmin()) {
+        if (
+            ($user !== null && $user->isEffectiveAdmin() && !$user->isPortal()) ||
+            ($user === null && !$isPortalAcl && $acl->checkAdmin())
+        ) {
             return [];
         }
 
@@ -3517,6 +3557,11 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         }
 
         $phpOnly = [];
+        $checkerKey = $isPortalAcl ? 'portalAccessCheckerClassName' : 'accessCheckerClassName';
+        $resolverKey = $isPortalAcl
+            ? 'portalAccessControlFilterResolverClassName'
+            : 'accessControlFilterResolverClassName';
+        $allFilterKey = $isPortalAcl ? 'portalAll' : 'all';
 
         foreach ($scopes as $scope => $item) {
             if (
@@ -3543,11 +3588,14 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 continue;
             }
 
-            if (
-                !$this->metadata->get(['selectDefs', $scope, 'accessControlFilterResolverClassName']) &&
-                !$this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap']) &&
-                $this->metadata->get(['aclDefs', $scope, 'accessCheckerClassName'])
-            ) {
+            if ($this->metadata->get(['selectDefs', $scope, $resolverKey])) {
+                continue;
+            }
+
+            $filterMap = $this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap']);
+            $hasLevelSqlFilter = is_array($filterMap) && !empty($filterMap[$allFilterKey]);
+
+            if (!$hasLevelSqlFilter && $this->metadata->get(['aclDefs', $scope, $checkerKey])) {
                 $phpOnly[] = $scope;
             }
         }
@@ -3843,13 +3891,13 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
      */
     public function getEmailGroupPartitionWhere(User $user): array
     {
-        return $this->withUserAcl($user, function (): array {
+        return $this->withUserAcl($user, function () use ($user): array {
             $predicates = [
                 Expr::isNotNull(Expr::column(Notification::ATTR_RELATED_ID)),
                 $this->buildSafeEmailDataCondition(Notification::FIELD_DATA, Notification::ATTR_RELATED_ID),
             ];
 
-            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes();
+            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes($user);
 
             if ($phpOnlyRestrictedScopes !== []) {
                 $predicates[] = OrGroup::create(
@@ -3875,7 +3923,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 Notification::TYPE_NOTE,
                 Notification::TYPE_USER_REACTION,
             ];
-            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes();
+            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes($user);
             $phpOnlyStreamParentScopes = $this->getPhpOnlyStreamParentScopes($user);
 
             $predicates = [
@@ -3923,6 +3971,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
             if ($phpOnlyRestrictedScopes !== []) {
                 $restRoutedNoteOr[] = Cond::in(Expr::column('relatedType'), $phpOnlyRestrictedScopes);
+                $restRoutedNoteOr[] = Cond::in(Expr::column('parentType'), $phpOnlyRestrictedScopes);
             }
 
             if ($phpOnlyStreamParentScopes !== []) {
@@ -4241,7 +4290,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             );
 
             $restrictedRelatedScopes = $this->getRestrictedRelatedScopes($user);
-            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes();
+            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes($user);
 
             if ($phpOnlyRestrictedScopes !== []) {
                 $builder->where(
@@ -4323,6 +4372,12 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                         'OR' => [
                             'relatedType' => null,
                             'relatedType!=' => $phpOnlyRestrictedScopes,
+                        ],
+                    ]);
+                    $noteSubBuilder->where([
+                        'OR' => [
+                            'parentType' => null,
+                            'parentType!=' => $phpOnlyRestrictedScopes,
                         ],
                     ]);
                 }
@@ -4524,7 +4579,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 $this->buildSafeEmailDataCondition(Notification::FIELD_DATA, Notification::ATTR_RELATED_ID)
             );
 
-            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes();
+            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes($user);
 
             if ($phpOnlyRestrictedScopes !== []) {
                 $builder->where(
@@ -4579,7 +4634,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 Notification::TYPE_NOTE,
                 Notification::TYPE_USER_REACTION,
             ];
-            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes();
+            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes($user);
             $phpOnlyStreamParentScopes = $this->getPhpOnlyStreamParentScopes($user);
 
             $noteGroupComplementOr = [
@@ -4621,7 +4676,10 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                         ->select([Attribute::ID])
                         ->where([
                             Attribute::DELETED => false,
-                            'relatedType' => $phpOnlyRestrictedScopes,
+                            'OR' => [
+                                ['relatedType' => $phpOnlyRestrictedScopes],
+                                ['parentType' => $phpOnlyRestrictedScopes],
+                            ],
                         ])
                         ->build(),
                 ];

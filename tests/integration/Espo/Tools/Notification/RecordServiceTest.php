@@ -897,4 +897,95 @@ class RecordServiceTest extends BaseTestCase
             'Defect 6a: 7-arg BC RecordService without setInjectableFactory() must recover own-Account Note notification via Rest instead of silently dropping it.'
         );
     }
+
+    public function testWave174OuterNotificationScrubsDataEmailIdPostNote(): void
+    {
+        $em = $this->getEntityManager();
+
+        $viewer = $this->createUser('wave174_notif_viewer', [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                \Espo\Entities\Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+            'fieldData' => [
+                \Espo\Entities\Email::ENTITY_TYPE => [
+                    'from' => ['read' => Table::LEVEL_NO, 'edit' => Table::LEVEL_NO],
+                    'attachments' => ['read' => Table::LEVEL_NO, 'edit' => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+
+        $acc = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'W174 Notif Acc'], [SaveOption::SILENT => true]);
+        $email = $em->createEntity(\Espo\Entities\Email::ENTITY_TYPE, [
+            'name' => 'W174 Notif Email',
+            'status' => \Espo\Entities\Email::STATUS_ARCHIVED,
+            'from' => 'vip@w174-secret.test',
+        ], [SaveOption::SILENT => true]);
+
+        $note = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'post' => 'Post carrying data->emailId',
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $acc->getId(),
+            'data' => (object) [
+                'emailId' => $email->getId(),
+                'fromString' => 'vip@w174-secret.test',
+            ],
+            'isInternal' => false,
+        ], [SaveOption::SILENT => true]);
+
+        $em->createEntity(\Espo\Entities\Attachment::ENTITY_TYPE, [
+            'name' => 'w174-secret.pdf',
+            'type' => 'application/pdf',
+            'role' => \Espo\Entities\Attachment::ROLE_ATTACHMENT,
+            'field' => 'attachments',
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $note->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $notif = $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_NOTE,
+            'userId' => $viewer->getId(),
+            'read' => false,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => $note->getId(),
+            'relatedParentType' => Account::ENTITY_TYPE,
+            'relatedParentId' => $acc->getId(),
+            'data' => (object) [
+                'noteId' => $note->getId(),
+                'fromString' => 'vip@w174-secret.test',
+            ],
+        ], [SaveOption::SILENT => true]);
+
+        $this->authenticate('wave174_notif_viewer');
+        $service = $this->getInjectableFactory()->create(RecordService::class);
+        $currentViewer = $this->getContainer()->getByClass(User::class);
+
+        $res = $service->get($currentViewer, SearchParams::fromRaw(['maxSize' => 20]));
+        $matched = null;
+        $expectedIds = [$notif->getId(), 'Record_Account_' . $acc->getId()];
+        foreach ($res->getCollection() as $item) {
+            if (in_array($item->getId(), $expectedIds, true)) {
+                $matched = $item;
+                break;
+            }
+        }
+
+        $this->assertNotNull($matched, 'Wave #174 positive control: readable Post notification wrapping readable Email must remain visible.');
+        $outerData = $matched->getData();
+        $this->assertFalse(
+            $outerData !== null && property_exists($outerData, 'fromString'),
+            'Wave #174 Defect 4b: Outer Notification wrapping data->emailId Post note must scrub fromString when Email.from=no.'
+        );
+        $noteData = $matched->get('noteData');
+        $this->assertFalse(
+            is_object($noteData) && property_exists($noteData, 'attachmentsIds'),
+            'Wave #174 Defect 4b: Notification noteData must clear attachmentsIds on data->emailId Post note when Email.attachments=no.'
+        );
+    }
 }

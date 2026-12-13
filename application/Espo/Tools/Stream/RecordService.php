@@ -62,6 +62,7 @@ class RecordService implements InjectableFactoryAware
 {
     private const int PINNED_MAX_SIZE = 100;
     private const int MAX_EMAIL_NOTE_FILTER_IDS = 1000;
+    private const int MAX_EMAIL_NOTE_SCAN_BATCHES = 50;
 
     private ?InjectableFactory $injectableFactory = null;
 
@@ -830,24 +831,33 @@ class RecordService implements InjectableFactoryAware
         $verifiedReadableEmailNoteIds = [];
         $deniedEmailNoteIds = [];
         $batchSize = 200;
+        $batchCount = 0;
+        $truncatedByBudget = false;
         $lastId = null;
 
         while (true) {
+            $batchCount++;
             $pageBuilder = clone $candidateBase;
             $pageBuilder
                 ->distinct()
                 ->select([Attribute::ID])
-                ->order(Attribute::ID, 'ASC')
-                ->limit(0, $batchSize);
+                ->order(Attribute::ID, 'DESC')
+                ->limit(0, $batchSize + 1);
 
             if ($lastId !== null) {
-                $pageBuilder->where([Attribute::ID . '>' => $lastId]);
+                $pageBuilder->where([Attribute::ID . '<' => $lastId]);
             }
 
             $idRows = [...$noteRepo->clone($pageBuilder->build())->find()];
 
             if ($idRows === []) {
                 break;
+            }
+
+            $hasMore = count($idRows) > $batchSize;
+
+            if ($hasMore) {
+                $idRows = array_slice($idRows, 0, $batchSize);
             }
 
             $batchNoteIds = [];
@@ -902,12 +912,18 @@ class RecordService implements InjectableFactoryAware
                 }
             }
 
-            if (count($idRows) < $batchSize) {
+            if (!$hasMore) {
+                break;
+            }
+
+            if ($batchCount >= self::MAX_EMAIL_NOTE_SCAN_BATCHES) {
+                $truncatedByBudget = true;
+
                 break;
             }
         }
 
-        if ($deniedEmailNoteIds !== []) {
+        if ($deniedEmailNoteIds !== [] || $truncatedByBudget) {
             $nonEmailNoteGuard = AndGroup::create(
                 OrGroup::create(
                     Expression::isNull(Expression::column(Note::FIELD_TYPE)),
@@ -932,18 +948,19 @@ class RecordService implements InjectableFactoryAware
             if ($verifiedReadableEmailNoteIds === []) {
                 $noteBuilder->where($nonEmailNoteGuard);
             } elseif (
-                count($deniedEmailNoteIds) > self::MAX_EMAIL_NOTE_FILTER_IDS &&
-                count($verifiedReadableEmailNoteIds) <= self::MAX_EMAIL_NOTE_FILTER_IDS
+                $truncatedByBudget ||
+                (
+                    count($deniedEmailNoteIds) > self::MAX_EMAIL_NOTE_FILTER_IDS &&
+                    count($verifiedReadableEmailNoteIds) <= self::MAX_EMAIL_NOTE_FILTER_IDS
+                )
             ) {
-                $noteBuilder->where(
-                    OrGroup::create(
-                        $nonEmailNoteGuard,
-                        Condition::in(
-                            Expression::column(Attribute::ID),
-                            array_map('strval', array_keys($verifiedReadableEmailNoteIds))
-                        )
-                    )
-                );
+                $allowedBranches = [$nonEmailNoteGuard];
+
+                foreach (array_chunk(array_map('strval', array_keys($verifiedReadableEmailNoteIds)), 500) as $chunk) {
+                    $allowedBranches[] = Condition::in(Expression::column(Attribute::ID), $chunk);
+                }
+
+                $noteBuilder->where(OrGroup::create(...$allowedBranches));
             } else {
                 foreach (array_chunk(array_map('strval', array_keys($deniedEmailNoteIds)), 500) as $chunk) {
                     $noteBuilder->where([Attribute::ID . '!=' => $chunk]);
@@ -1048,24 +1065,33 @@ class RecordService implements InjectableFactoryAware
         $verifiedNonEmailNoteIds = [];
         $deniedEmailNoteIds = [];
         $batchSize = 200;
+        $batchCount = 0;
+        $truncatedByBudget = false;
         $lastId = null;
 
         while (true) {
+            $batchCount++;
             $pageBuilder = clone $candidateBase;
             $pageBuilder
                 ->distinct()
                 ->select([Attribute::ID])
-                ->order(Attribute::ID, 'ASC')
-                ->limit(0, $batchSize);
+                ->order(Attribute::ID, 'DESC')
+                ->limit(0, $batchSize + 1);
 
             if ($lastId !== null) {
-                $pageBuilder->where([Attribute::ID . '>' => $lastId]);
+                $pageBuilder->where([Attribute::ID . '<' => $lastId]);
             }
 
             $idRows = [...$noteRepo->clone($pageBuilder->build())->find()];
 
             if ($idRows === []) {
                 break;
+            }
+
+            $hasMore = count($idRows) > $batchSize;
+
+            if ($hasMore) {
+                $idRows = array_slice($idRows, 0, $batchSize);
             }
 
             $batchNoteIds = [];
@@ -1106,30 +1132,37 @@ class RecordService implements InjectableFactoryAware
                 }
             }
 
-            if (count($idRows) < $batchSize) {
+            if (!$hasMore) {
+                break;
+            }
+
+            if ($batchCount >= self::MAX_EMAIL_NOTE_SCAN_BATCHES) {
+                $truncatedByBudget = true;
+
                 break;
             }
         }
 
-        if ($deniedEmailNoteIds === []) {
+        if ($deniedEmailNoteIds === [] && !$truncatedByBudget) {
             return;
         }
 
         if ($verifiedNonEmailNoteIds === []) {
             $noteBuilder->where($noEmailIdDataGuard);
         } elseif (
-            count($deniedEmailNoteIds) > self::MAX_EMAIL_NOTE_FILTER_IDS &&
-            count($verifiedNonEmailNoteIds) <= self::MAX_EMAIL_NOTE_FILTER_IDS
+            $truncatedByBudget ||
+            (
+                count($deniedEmailNoteIds) > self::MAX_EMAIL_NOTE_FILTER_IDS &&
+                count($verifiedNonEmailNoteIds) <= self::MAX_EMAIL_NOTE_FILTER_IDS
+            )
         ) {
-            $noteBuilder->where(
-                OrGroup::create(
-                    $noEmailIdDataGuard,
-                    Condition::in(
-                        Expression::column(Attribute::ID),
-                        array_map('strval', array_keys($verifiedNonEmailNoteIds))
-                    )
-                )
-            );
+            $allowedBranches = [$noEmailIdDataGuard];
+
+            foreach (array_chunk(array_map('strval', array_keys($verifiedNonEmailNoteIds)), 500) as $chunk) {
+                $allowedBranches[] = Condition::in(Expression::column(Attribute::ID), $chunk);
+            }
+
+            $noteBuilder->where(OrGroup::create(...$allowedBranches));
         } else {
             foreach (array_chunk(array_map('strval', array_keys($deniedEmailNoteIds)), 500) as $chunk) {
                 $noteBuilder->where([Attribute::ID . '!=' => $chunk]);
@@ -1163,7 +1196,28 @@ class RecordService implements InjectableFactoryAware
         $hasValidEmailRepo = $this->queryHelper->isValidRdbEntityType(Email::ENTITY_TYPE);
         $noEmailIdDataGuard = $this->buildNoEmailIdDataGuard();
 
-        $safeBranches = [$noEmailIdDataGuard];
+        $nonEmailNoteGuard = AndGroup::create(
+            OrGroup::create(
+                Expression::isNull(Expression::column(Note::FIELD_TYPE)),
+                Condition::notIn(
+                    Expression::column(Note::FIELD_TYPE),
+                    [
+                        Note::TYPE_EMAIL_RECEIVED,
+                        Note::TYPE_EMAIL_SENT,
+                    ]
+                )
+            ),
+            OrGroup::create(
+                Expression::isNull(Expression::column('relatedType')),
+                Condition::notEqual(
+                    Expression::column('relatedType'),
+                    Expression::value(Email::ENTITY_TYPE)
+                )
+            ),
+            $noEmailIdDataGuard
+        );
+
+        $safeBranches = [$nonEmailNoteGuard];
 
         $emailAlreadySqlVerified = false;
 
@@ -1185,6 +1239,7 @@ class RecordService implements InjectableFactoryAware
                     SelectBuilder::create()
                         ->from(Email::ENTITY_TYPE)
                         ->select([Attribute::ID])
+                        ->where(['deleted' => false])
                         ->build()
                 );
             }
@@ -1207,24 +1262,33 @@ class RecordService implements InjectableFactoryAware
         $verifiedNoteIds = [];
         $deniedNoteIds = [];
         $batchSize = 200;
+        $batchCount = 0;
+        $truncatedByBudget = false;
         $lastId = null;
 
         while (true) {
+            $batchCount++;
             $pageBuilder = clone $candidateBase;
             $pageBuilder
                 ->distinct()
                 ->select([Attribute::ID])
-                ->order(Attribute::ID, 'ASC')
-                ->limit(0, $batchSize);
+                ->order(Attribute::ID, 'DESC')
+                ->limit(0, $batchSize + 1);
 
             if ($lastId !== null) {
-                $pageBuilder->where([Attribute::ID . '>' => $lastId]);
+                $pageBuilder->where([Attribute::ID . '<' => $lastId]);
             }
 
             $idRows = [...$noteRepo->clone($pageBuilder->build())->find()];
 
             if ($idRows === []) {
                 break;
+            }
+
+            $hasMore = count($idRows) > $batchSize;
+
+            if ($hasMore) {
+                $idRows = array_slice($idRows, 0, $batchSize);
             }
 
             $batchNoteIds = [];
@@ -1305,30 +1369,37 @@ class RecordService implements InjectableFactoryAware
                 }
             }
 
-            if (count($idRows) < $batchSize) {
+            if (!$hasMore) {
+                break;
+            }
+
+            if ($batchCount >= self::MAX_EMAIL_NOTE_SCAN_BATCHES) {
+                $truncatedByBudget = true;
+
                 break;
             }
         }
 
-        if ($deniedNoteIds === []) {
+        if ($deniedNoteIds === [] && !$truncatedByBudget) {
             return;
         }
 
         if ($verifiedNoteIds === []) {
             $builder->where($safeAlreadyVerifiedGuard);
         } elseif (
-            count($deniedNoteIds) > self::MAX_EMAIL_NOTE_FILTER_IDS &&
-            count($verifiedNoteIds) <= self::MAX_EMAIL_NOTE_FILTER_IDS
+            $truncatedByBudget ||
+            (
+                count($deniedNoteIds) > self::MAX_EMAIL_NOTE_FILTER_IDS &&
+                count($verifiedNoteIds) <= self::MAX_EMAIL_NOTE_FILTER_IDS
+            )
         ) {
-            $builder->where(
-                OrGroup::create(
-                    $safeAlreadyVerifiedGuard,
-                    Condition::in(
-                        Expression::column(Attribute::ID),
-                        array_map('strval', array_keys($verifiedNoteIds))
-                    )
-                )
-            );
+            $allowedBranches = [$safeAlreadyVerifiedGuard];
+
+            foreach (array_chunk(array_map('strval', array_keys($verifiedNoteIds)), 500) as $chunk) {
+                $allowedBranches[] = Condition::in(Expression::column(Attribute::ID), $chunk);
+            }
+
+            $builder->where(OrGroup::create(...$allowedBranches));
         } else {
             foreach (array_chunk(array_map('strval', array_keys($deniedNoteIds)), 500) as $chunk) {
                 $builder->where([Attribute::ID . '!=' => $chunk]);

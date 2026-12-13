@@ -154,7 +154,7 @@ const MultiSelect = {
                     .addClass('create')
                     .append(
                         $('<span>')
-                            .text(data.input)
+                            .text(data?.input ?? '')
                             .addClass('text-bold')
                     )
                     .append('&hellip;')

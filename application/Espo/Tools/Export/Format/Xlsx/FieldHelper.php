@@ -84,14 +84,16 @@ class FieldHelper
             $link = $fieldDefs->getParam('link');
             $field = $fieldDefs->getParam('field');
         } else if (str_contains($name, '_')) {
-            [$link, $field] = explode('_', $name);
+            $parts = explode('_', $name);
+
+            if (count($parts) === 2) {
+                [$link, $field] = $parts;
+            }
         }
 
-        if (!$link || !$field) {
+        if (!is_string($link) || $link === '' || !is_string($field) || $field === '') {
             return null;
         }
-
-        $entityDefs = $this->ormDefs->getEntity($entityType);
 
         if (!$entityDefs->hasRelation($link)) {
             return null;

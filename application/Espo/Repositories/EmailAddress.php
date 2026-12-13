@@ -306,7 +306,6 @@ class EmailAddress extends Database implements
 
         $itemList = $this->entityManager
             ->getRDBRepository(EmailAddressEntity::RELATION_ENTITY_EMAIL_ADDRESS)
-            ->sth()
             ->select(['entityType', 'entityId'])
             ->where($where)
             ->limit(0, self::LOOKUP_MAX_SIZE)
@@ -370,7 +369,6 @@ class EmailAddress extends Database implements
 
         $itemList = $this->entityManager
             ->getRDBRepository(EmailAddressEntity::RELATION_ENTITY_EMAIL_ADDRESS)
-            ->sth()
             ->select(['entityType', 'entityId'])
             ->where($where)
             ->limit(0, self::LOOKUP_SMALL_MAX_SIZE)
@@ -435,7 +433,6 @@ class EmailAddress extends Database implements
 
         $selectBuilder
             ->select(['entityType', 'entityId'])
-            ->sth()
             ->join(
                 EmailAddressEntity::ENTITY_TYPE,
                 'ea',

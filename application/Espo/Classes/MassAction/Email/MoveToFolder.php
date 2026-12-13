@@ -29,6 +29,10 @@
 
 namespace Espo\Classes\MassAction\Email;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\Di\AclAware;
+use Espo\Core\Di\AclSetter;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\MassAction\Data;
@@ -46,10 +50,11 @@ use Espo\ORM\Name\Attribute;
 use Espo\Tools\Email\Folder;
 use Espo\Tools\Email\InboxService as EmailService;
 use Exception;
-use RuntimeException;
 
-class MoveToFolder implements MassAction
+class MoveToFolder implements MassAction, AclAware
 {
+    use AclSetter;
+
     private const int CHUNK_SIZE = 500;
 
     public function __construct(
@@ -90,21 +95,24 @@ class MoveToFolder implements MassAction
         }
 
         if ($folderId && str_starts_with($folderId, 'group:')) {
+            /** @var ?Acl $acl */
+            $acl = $this->acl;
+
+            if ($acl === null || !$acl->checkScope(GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ)) {
+                throw new Forbidden("Group folder not found.");
+            }
+
             $folder = $this->entityManager
                 ->getRDBRepositoryByClass(GroupEmailFolder::class)
                 ->where([Attribute::ID => substr($folderId, 6)])
                 ->findOne();
 
-            if (!$folder) {
+            if (!$folder || !$acl->checkEntityRead($folder)) {
                 throw new Forbidden("Group folder not found.");
             }
         }
 
-        try {
-            $query = $this->queryBuilder->build($params);
-        } catch (BadRequest|Forbidden $e) {
-            throw new RuntimeException($e->getMessage());
-        }
+        $query = $this->queryBuilder->build($params);
 
         $selectBuilder = $this->entityManager
             ->getRDBRepositoryByClass(Email::class)

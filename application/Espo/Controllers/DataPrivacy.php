@@ -62,11 +62,19 @@ class DataPrivacy
 
         if (
             empty($data->entityType) ||
+            !is_string($data->entityType) ||
             empty($data->id) ||
+            !is_string($data->id) ||
             empty($data->fieldList) ||
             !is_array($data->fieldList)
         ) {
             throw new BadRequest();
+        }
+
+        foreach ($data->fieldList as $field) {
+            if (!is_string($field) || $field === '') {
+                throw new BadRequest();
+            }
         }
 
         $this->erasor->erase($data->entityType, $data->id, $data->fieldList);

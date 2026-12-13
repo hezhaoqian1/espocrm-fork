@@ -291,8 +291,11 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
 
     private function hasMandatoryAccessControlFilter(string $entityType): bool
     {
-        return $this->metadata !== null &&
-            !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']));
+        if ($this->metadata === null) {
+            return true;
+        }
+
+        return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']));
     }
 
     /**

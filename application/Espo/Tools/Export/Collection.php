@@ -57,7 +57,8 @@ class Collection implements IteratorAggregate
         private LoaderParams $loaderParams,
         private ?AdditionalFieldsLoader $additionalFieldsLoader,
         private RecordService $recordService,
-        private ProcessorParams $processorParams
+        private ProcessorParams $processorParams,
+        private bool $applyAccessControl = true,
     ) {}
 
     public function getIterator(): Traversable
@@ -86,6 +87,10 @@ class Collection implements IteratorAggregate
                         $this->prepareEntityLegacy($bufferedEntity, $fieldList);
                     }
 
+                    if ($this->applyAccessControl) {
+                        $this->recordService->prepareEntityForOutput($bufferedEntity);
+                    }
+
                     $this->clearDisallowedAttributes($bufferedEntity, $allowedAttributeMap);
 
                     yield $bufferedEntity;
@@ -100,6 +105,10 @@ class Collection implements IteratorAggregate
                 foreach ($buffer as $bufferedEntity) {
                     if (!$useBatchAdditionalLoader) {
                         $this->prepareEntityLegacy($bufferedEntity, $fieldList);
+                    }
+
+                    if ($this->applyAccessControl) {
+                        $this->recordService->prepareEntityForOutput($bufferedEntity);
                     }
 
                     $this->clearDisallowedAttributes($bufferedEntity, $allowedAttributeMap);

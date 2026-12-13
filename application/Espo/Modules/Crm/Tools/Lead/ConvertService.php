@@ -36,6 +36,10 @@ use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\ConflictSilent;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Field\EmailAddress as EmailAddressValue;
+use Espo\Core\Field\EmailAddressGroup;
+use Espo\Core\Field\PhoneNumber as PhoneNumberValue;
+use Espo\Core\Field\PhoneNumberGroup;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
@@ -62,6 +66,8 @@ use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Tools\Stream\Service as StreamService;
+use InvalidArgumentException;
+use stdClass;
 
 class ConvertService
 {
@@ -87,11 +93,13 @@ class ConvertService
     {
         $lead = $this->getLead($id);
 
-        if (!$params->skipDuplicateCheck())  {
+        $this->checkCreateAccess($records);
+
+        if (!$params->skipDuplicateCheck()) {
             $this->processDuplicateCheck($records);
         }
 
-        $account = $this->processAccount(
+        $createdAccount = $this->processAccount(
             lead: $lead,
             records: $records,
         );
@@ -99,10 +107,24 @@ class ConvertService
         $contact = $this->processContact(
             lead: $lead,
             records: $records,
-            account: $account,
+            account: $createdAccount,
         );
 
-        $account ??= $this->getSelectedAccount($contact);
+        $selectedAccount = $createdAccount === null
+            ? $this->getSelectedAccount($contact)
+            : null;
+
+        $account = $createdAccount ?? $selectedAccount;
+
+        $editableAccount = $createdAccount ?? (
+            $selectedAccount && $this->acl->checkEntityEdit($selectedAccount)
+                ? $selectedAccount
+                : null
+        );
+
+        if ($selectedAccount && $editableAccount && !$selectedAccount->get('originalLeadId')) {
+            $lead->setCreatedAccount($selectedAccount);
+        }
 
         $opportunity = $this->processOpportunity(
             lead: $lead,
@@ -115,7 +137,7 @@ class ConvertService
 
         $this->entityManager->saveEntity($lead);
 
-        $this->processLinks($lead, $account, $contact, $opportunity);
+        $this->processLinks($lead, $account, $editableAccount, $contact, $opportunity);
         $this->processStream($lead, $account, $contact, $opportunity);
 
         return $lead;
@@ -142,7 +164,7 @@ class ConvertService
             Field::MODIFIED_BY . 'Id',
             Field::MODIFIED_BY . 'Name',
             Field::CREATED_BY . 'Id',
-            Field::MODIFIED_BY . 'Name',
+            Field::CREATED_BY . 'Name',
         ];
 
         /** @var array<string, array<string, string>> $convertFieldsDefs */
@@ -185,6 +207,10 @@ class ConvertService
                 $type = $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'type']);
 
                 if (in_array($type, [FieldType::FILE, FieldType::IMAGE])) {
+                    if (!$this->canCopyLeadRelationField($lead, $leadField, $entityType, $field)) {
+                        continue;
+                    }
+
                     $attachment = $this->getRelatedOne($lead, $leadField);
 
                     if ($attachment instanceof Attachment && !$attachment->isBeingUploaded()) {
@@ -201,13 +227,14 @@ class ConvertService
                 }
 
                 if ($type === FieldType::ATTACHMENT_MULTIPLE) {
-                    if (!$this->acl->checkField(Lead::ENTITY_TYPE, $field)) {
+                    if (!$this->canCopyLeadRelationField($lead, $leadField, $entityType, $field)) {
                         continue;
                     }
 
                     /** @var Collection<Attachment> & Countable $attachmentList */
                     $attachmentList = $this->entityManager
                         ->getRelation($lead, $leadField)
+                        ->where(['field' => $leadField])
                         ->find();
 
                     if (count($attachmentList)) {
@@ -237,6 +264,10 @@ class ConvertService
                 }
 
                 if ($type === FieldType::LINK_MULTIPLE) {
+                    if (!$this->canCopyLeadRelationField($lead, $leadField, $entityType, $field)) {
+                        continue;
+                    }
+
                     $attributes[$field . 'Ids'] = $lead->get($leadField . 'Ids');
                     $attributes[$field . 'Names'] = $lead->get($leadField . 'Names');
                     $attributes[$field . 'Columns'] = $lead->get($leadField . 'Columns');
@@ -344,14 +375,6 @@ class ConvertService
 
         $lead->set('createdContactId', $contact->getId());
 
-        if (
-            !$account &&
-            $contact->getAccount() &&
-            !$contact->getAccount()->get('originalLeadId')
-        ) {
-            $lead->setCreatedAccount($contact->getAccount());
-        }
-
         return $contact;
     }
 
@@ -424,108 +447,206 @@ class ConvertService
     private function processLinks(
         Lead $lead,
         ?Account $account,
+        ?Account $editableAccount,
         ?Contact $contact,
         ?Opportunity $opportunity,
     ): void {
 
         $leadRepository = $this->entityManager->getRDBRepositoryByClass(Lead::class);
 
-        /** @var Collection<Meeting> $meetings */
-        $meetings = $leadRepository
-            ->getRelation($lead, 'meetings')
-            ->select([Attribute::ID, 'parentId', 'parentType'])
-            ->find();
+        $hasContact = $contact !== null && $contact->hasId();
+        $hasAccount = $account !== null && $account->hasId();
+        $hasEditableAccount = $editableAccount !== null && $editableAccount->hasId();
+        $hasOpportunity = $opportunity !== null && $opportunity->hasId();
+        $hasReparentTarget = $hasOpportunity || $hasAccount;
 
-        foreach ($meetings as $meeting) {
-            if ($contact && $contact->hasId()) {
-                $this->entityManager
-                    ->getRDBRepository(Meeting::ENTITY_TYPE)
-                    ->getRelation($meeting, 'contacts')
-                    ->relate($contact);
-            }
+        $canRelateMeetingContacts = $hasContact && $this->canEditFieldAndLink(Meeting::ENTITY_TYPE, 'contacts');
+        $canReparentMeeting = $hasReparentTarget && $this->canEditFieldAndLink(Meeting::ENTITY_TYPE, 'parent');
 
-            if ($opportunity && $opportunity->hasId()) {
-                $meeting->set('parentId', $opportunity->getId());
-                $meeting->set('parentType', Opportunity::ENTITY_TYPE);
+        if (
+            ($canRelateMeetingContacts || $canReparentMeeting) &&
+            $this->acl->checkScope(Meeting::ENTITY_TYPE, Acl\Table::ACTION_EDIT)
+        ) {
+            $meetingRelation = $leadRepository->getRelation($lead, 'meetings');
 
-                $this->entityManager->saveEntity($meeting);
-            } else if ($account && $account->hasId()) {
-                $meeting->set('parentId', $account->getId());
-                $meeting->set('parentType', Account::ENTITY_TYPE);
+            /** @var Collection<Meeting> $meetings */
+            $meetings = $canReparentMeeting
+                ? $meetingRelation->find()
+                : $meetingRelation
+                    ->select([Attribute::ID, 'parentId', 'parentType', 'assignedUserId', 'createdById'])
+                    ->find();
 
-                $this->entityManager->saveEntity($meeting);
-            }
-        }
+            foreach ($meetings as $meeting) {
+                if (!$this->acl->checkEntityEdit($meeting)) {
+                    continue;
+                }
 
-        /** @var Collection<Call> $calls */
-        $calls = $leadRepository
-            ->getRelation($lead, 'calls')
-            ->select([Attribute::ID, 'parentId', 'parentType'])
-            ->find();
+                if ($canRelateMeetingContacts && $contact !== null) {
+                    $this->entityManager
+                        ->getRDBRepository(Meeting::ENTITY_TYPE)
+                        ->getRelation($meeting, 'contacts')
+                        ->relate($contact);
+                }
 
-        foreach ($calls as $call) {
-            if ($contact && $contact->hasId()) {
-                $this->entityManager
-                    ->getRelation($call, 'contacts')
-                    ->relate($contact);
-            }
+                if (!$canReparentMeeting || !$this->isParentLead($meeting, $lead)) {
+                    continue;
+                }
 
-            if ($opportunity && $opportunity->hasId()) {
-                $call->set('parentId', $opportunity->getId());
-                $call->set('parentType', Opportunity::ENTITY_TYPE);
+                if ($hasOpportunity && $opportunity !== null) {
+                    $meeting->set('parentId', $opportunity->getId());
+                    $meeting->set('parentType', Opportunity::ENTITY_TYPE);
 
-                $this->entityManager->saveEntity($call);
-            } else if ($account && $account->hasId()) {
-                $call->set('parentId', $account->getId());
-                $call->set('parentType', Account::ENTITY_TYPE);
+                    $this->entityManager->saveEntity($meeting);
+                } else if ($hasAccount && $account !== null) {
+                    $meeting->set('parentId', $account->getId());
+                    $meeting->set('parentType', Account::ENTITY_TYPE);
 
-                $this->entityManager->saveEntity($call);
-            }
-        }
-
-        /** @var Collection<Email> $emails */
-        $emails = $leadRepository
-            ->getRelation($lead, 'emails')
-            ->select([Attribute::ID, 'parentId', 'parentType'])
-            ->find();
-
-        foreach ($emails as $email) {
-            if ($opportunity && $opportunity->hasId()) {
-                $email->set('parentId', $opportunity->getId());
-                $email->set('parentType', Opportunity::ENTITY_TYPE);
-
-                $this->entityManager->saveEntity($email, [
-                    SaveOption::SKIP_MODIFIED_BY => true,
-                ]);
-            } else if ($account && $account->hasId()) {
-                $email->set('parentId', $account->getId());
-                $email->set('parentType', Account::ENTITY_TYPE);
-
-                $this->entityManager->saveEntity($email, [
-                    SaveOption::SKIP_MODIFIED_BY => true,
-                ]);
+                    $this->entityManager->saveEntity($meeting);
+                }
             }
         }
 
-        /** @var Collection<Document> $documents */
-        $documents = $leadRepository
-            ->getRelation($lead, 'documents')
-            ->select([Attribute::ID])
-            ->find();
+        $canRelateCallContacts = $hasContact && $this->canEditFieldAndLink(Call::ENTITY_TYPE, 'contacts');
+        $canReparentCall = $hasReparentTarget && $this->canEditFieldAndLink(Call::ENTITY_TYPE, 'parent');
 
-        foreach ($documents as $document) {
-            if ($account && $account->hasId()) {
-                $this->entityManager
-                    ->getRelation($document, 'accounts')
-                    ->relate($account);
-            }
+        if (
+            ($canRelateCallContacts || $canReparentCall) &&
+            $this->acl->checkScope(Call::ENTITY_TYPE, Acl\Table::ACTION_EDIT)
+        ) {
+            $callRelation = $leadRepository->getRelation($lead, 'calls');
 
-            if ($opportunity && $opportunity->hasId()) {
-                $this->entityManager
-                    ->getRelation($document, 'opportunities')
-                    ->relate($opportunity);
+            /** @var Collection<Call> $calls */
+            $calls = $canReparentCall
+                ? $callRelation->find()
+                : $callRelation
+                    ->select([Attribute::ID, 'parentId', 'parentType', 'assignedUserId', 'createdById'])
+                    ->find();
+
+            foreach ($calls as $call) {
+                if (!$this->acl->checkEntityEdit($call)) {
+                    continue;
+                }
+
+                if ($canRelateCallContacts && $contact !== null) {
+                    $this->entityManager
+                        ->getRelation($call, 'contacts')
+                        ->relate($contact);
+                }
+
+                if (!$canReparentCall || !$this->isParentLead($call, $lead)) {
+                    continue;
+                }
+
+                if ($hasOpportunity && $opportunity !== null) {
+                    $call->set('parentId', $opportunity->getId());
+                    $call->set('parentType', Opportunity::ENTITY_TYPE);
+
+                    $this->entityManager->saveEntity($call);
+                } else if ($hasAccount && $account !== null) {
+                    $call->set('parentId', $account->getId());
+                    $call->set('parentType', Account::ENTITY_TYPE);
+
+                    $this->entityManager->saveEntity($call);
+                }
             }
         }
+
+        $canReparentEmail = $hasReparentTarget && $this->canEditFieldAndLink(Email::ENTITY_TYPE, 'parent');
+
+        if (
+            $canReparentEmail &&
+            $this->acl->checkScope(Email::ENTITY_TYPE, Acl\Table::ACTION_EDIT)
+        ) {
+            /** @var Collection<Email> $emails */
+            $emails = $leadRepository
+                ->getRelation($lead, 'emails')
+                ->where([
+                    'parentType' => Lead::ENTITY_TYPE,
+                    'parentId' => $lead->getId(),
+                ])
+                ->find();
+
+            foreach ($emails as $email) {
+                if (!$this->isParentLead($email, $lead) || !$this->acl->checkEntityEdit($email)) {
+                    continue;
+                }
+
+                if ($hasOpportunity && $opportunity !== null) {
+                    $email->set('parentId', $opportunity->getId());
+                    $email->set('parentType', Opportunity::ENTITY_TYPE);
+
+                    $this->entityManager->saveEntity($email, [
+                        SaveOption::SKIP_MODIFIED_BY => true,
+                    ]);
+                } else if ($hasAccount && $account !== null) {
+                    $email->set('parentId', $account->getId());
+                    $email->set('parentType', Account::ENTITY_TYPE);
+
+                    $this->entityManager->saveEntity($email, [
+                        SaveOption::SKIP_MODIFIED_BY => true,
+                    ]);
+                }
+            }
+        }
+
+        $canRelateDocumentAccounts = $hasEditableAccount && $this->canEditFieldAndLink(Document::ENTITY_TYPE, 'accounts');
+        $canRelateDocumentOpportunities = $hasOpportunity && $this->canEditFieldAndLink(Document::ENTITY_TYPE, 'opportunities');
+
+        if (
+            ($canRelateDocumentAccounts || $canRelateDocumentOpportunities) &&
+            $this->acl->checkScope(Document::ENTITY_TYPE, Acl\Table::ACTION_EDIT)
+        ) {
+            /** @var Collection<Document> $documents */
+            $documents = $leadRepository
+                ->getRelation($lead, 'documents')
+                ->select([Attribute::ID, 'assignedUserId', 'createdById'])
+                ->find();
+
+            foreach ($documents as $document) {
+                if (!$this->acl->checkEntityEdit($document)) {
+                    continue;
+                }
+
+                if ($canRelateDocumentAccounts && $editableAccount !== null) {
+                    $this->entityManager
+                        ->getRelation($document, 'accounts')
+                        ->relate($editableAccount);
+                }
+
+                if ($canRelateDocumentOpportunities && $opportunity !== null) {
+                    $this->entityManager
+                        ->getRelation($document, 'opportunities')
+                        ->relate($opportunity);
+                }
+            }
+        }
+    }
+
+    private function canEditFieldAndLink(string $entityType, string $name): bool
+    {
+        return
+            $this->acl->checkField($entityType, $name, Acl\Table::ACTION_EDIT) &&
+            $this->acl->checkLink($entityType, $name, Acl\Table::ACTION_EDIT);
+    }
+
+    private function canCopyLeadRelationField(
+        Lead $lead,
+        string $leadField,
+        string $targetEntityType,
+        string $targetField,
+    ): bool {
+        return
+            $lead->hasRelation($leadField) &&
+            $this->acl->checkField(Lead::ENTITY_TYPE, $leadField, Acl\Table::ACTION_READ) &&
+            $this->acl->checkLink(Lead::ENTITY_TYPE, $leadField, Acl\Table::ACTION_READ) &&
+            $this->canEditFieldAndLink($targetEntityType, $targetField);
+    }
+
+    private function isParentLead(Entity $entity, Lead $lead): bool
+    {
+        return
+            $entity->get('parentType') === Lead::ENTITY_TYPE &&
+            $entity->get('parentId') === $lead->getId();
     }
 
     private function processStream(
@@ -574,52 +695,64 @@ class ConvertService
     }
 
     /**
+     * @throws Forbidden
+     */
+    private function checkCreateAccess(Values $records): void
+    {
+        foreach ([Account::ENTITY_TYPE, Contact::ENTITY_TYPE, Opportunity::ENTITY_TYPE] as $entityType) {
+            if (!$records->has($entityType)) {
+                continue;
+            }
+
+            if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_CREATE)) {
+                throw new Forbidden("No 'create' access for $entityType.");
+            }
+        }
+    }
+
+    /**
+     * @throws BadRequest
      * @throws Conflict
+     * @throws Forbidden
      */
     private function processDuplicateCheck(Values $records): void
     {
         $duplicateList = [];
 
-        if ($records->has(Account::ENTITY_TYPE)) {
-            $accountService = $this->recordServiceContainer->getByClass(Account::class);
+        $targetMap = [
+            Account::ENTITY_TYPE => Account::class,
+            Contact::ENTITY_TYPE => Contact::class,
+            Opportunity::ENTITY_TYPE => Opportunity::class,
+        ];
 
-            $account = $this->entityManager->getRDBRepositoryByClass(Account::class)->getNew();
-            $account->set($records->get(Account::ENTITY_TYPE));
-
-            foreach ($accountService->findDuplicates($account) ?? [] as $e) {
-                $duplicateList[] = (object) [
-                    'id' => $e->getId(),
-                    'name' => $e->getName(),
-                    '_entityType' => $e->getEntityType(),
-                ];
+        foreach ($targetMap as $entityType => $className) {
+            if (!$records->has($entityType)) {
+                continue;
             }
-        }
 
-        if ($records->has(Contact::ENTITY_TYPE)) {
-            $contactService = $this->recordServiceContainer->getByClass(Contact::class);
-
-            $contact = $this->entityManager->getRDBRepositoryByClass(Contact::class)->getNew();
-            $contact->set($records->get(Contact::ENTITY_TYPE));
-
-            foreach ($contactService->findDuplicates($contact) ?? [] as $e) {
-                $duplicateList[] = (object) [
-                    'id' => $e->getId(),
-                    'name' => $e->getName(),
-                    '_entityType' => $e->getEntityType(),
-                ];
+            if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_CREATE)) {
+                throw new Forbidden("No 'create' access for $entityType.");
             }
-        }
 
-        if ($records->has(Opportunity::ENTITY_TYPE)) {
-            $opportunityService = $this->recordServiceContainer->getByClass(Opportunity::class);
+            $service = $this->recordServiceContainer->getByClass($className);
 
-            $opportunity = $this->entityManager->getRDBRepositoryByClass(Opportunity::class)->getNew();
-            $opportunity->set($records->get(Opportunity::ENTITY_TYPE));
+            $data = $records->get($entityType);
 
-            foreach ($opportunityService->findDuplicates($opportunity) ?? [] as $e) {
+            $service->filterCreateInput($data);
+            $this->validateDuplicateCheckDataStructure($entityType, $data);
+            $service->sanitizeInput($data);
+            $this->stripForeignFields($entityType, $data);
+            $this->validateDuplicateCheckDataValues($entityType, $data);
+
+            $entity = $this->entityManager->getRDBRepositoryByClass($className)->getNew();
+            $entity->setMultiple($data);
+
+            foreach ($service->findDuplicates($entity) ?? [] as $e) {
+                $service->prepareEntityForOutput($e);
+
                 $duplicateList[] = (object) [
                     'id' => $e->getId(),
-                    'name' => $e->getName(),
+                    'name' => $e->get(Field::NAME),
                     '_entityType' => $e->getEntityType(),
                 ];
             }
@@ -630,6 +763,189 @@ class ConvertService
         }
 
         throw ConflictSilent::createWithBody('duplicate', Json::encode($duplicateList));
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function validateDuplicateCheckDataStructure(string $entityType, stdClass $data): void
+    {
+        $fieldsDefs = $this->metadata->get(['entityDefs', $entityType, 'fields']);
+
+        if (!is_array($fieldsDefs)) {
+            return;
+        }
+
+        foreach ($fieldsDefs as $field => $defs) {
+            if (!is_string($field) || !is_array($defs)) {
+                continue;
+            }
+
+            $type = $defs['type'] ?? null;
+
+            if ($type !== FieldType::EMAIL && $type !== FieldType::PHONE) {
+                continue;
+            }
+
+            if (property_exists($data, $field) && $data->$field !== null && !is_string($data->$field)) {
+                throw new BadRequest("Invalid '$field' value.");
+            }
+
+            $dataAttr = $field . 'Data';
+
+            if (!property_exists($data, $dataAttr) || $data->$dataAttr === null) {
+                continue;
+            }
+
+            if (!is_array($data->$dataAttr)) {
+                throw new BadRequest("Invalid '$dataAttr' value.");
+            }
+
+            $itemKey = $type === FieldType::EMAIL ? 'emailAddress' : 'phoneNumber';
+
+            foreach ($data->$dataAttr as $item) {
+                if (is_array($item)) {
+                    $item = (object) $item;
+                }
+
+                if (!is_object($item)) {
+                    throw new BadRequest("Invalid '$dataAttr' item.");
+                }
+
+                $value = $item->$itemKey ?? null;
+
+                if (!is_string($value)) {
+                    throw new BadRequest("Invalid '$itemKey' in '$dataAttr'.");
+                }
+
+                if (
+                    $type === FieldType::PHONE &&
+                    property_exists($item, 'type') &&
+                    $item->type !== null &&
+                    !is_string($item->type)
+                ) {
+                    throw new BadRequest("Invalid 'type' in '$dataAttr'.");
+                }
+            }
+        }
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function validateDuplicateCheckDataValues(string $entityType, stdClass $data): void
+    {
+        $fieldsDefs = $this->metadata->get(['entityDefs', $entityType, 'fields']);
+
+        if (!is_array($fieldsDefs)) {
+            return;
+        }
+
+        foreach ($fieldsDefs as $field => $defs) {
+            if (!is_string($field) || !is_array($defs)) {
+                continue;
+            }
+
+            $type = $defs['type'] ?? null;
+
+            if ($type !== FieldType::EMAIL && $type !== FieldType::PHONE) {
+                continue;
+            }
+
+            if (property_exists($data, $field) && $data->$field !== null && !is_string($data->$field)) {
+                throw new BadRequest("Invalid '$field' value.");
+            }
+
+            $dataAttr = $field . 'Data';
+
+            if (!property_exists($data, $dataAttr) || $data->$dataAttr === null) {
+                continue;
+            }
+
+            if (!is_array($data->$dataAttr)) {
+                throw new BadRequest("Invalid '$dataAttr' value.");
+            }
+
+            try {
+                if ($type === FieldType::EMAIL) {
+                    $emailList = [];
+                    $normalizedItems = [];
+
+                    foreach ($data->$dataAttr as $item) {
+                        $obj = is_array($item) ? (object) $item : $item;
+
+                        if (!is_object($obj) || !isset($obj->emailAddress) || !is_string($obj->emailAddress)) {
+                            throw new BadRequest("Invalid 'emailAddress' in '$dataAttr'.");
+                        }
+
+                        $trimmedEmail = trim($obj->emailAddress);
+
+                        if ($trimmedEmail === '') {
+                            throw new BadRequest("Empty 'emailAddress' in '$dataAttr'.");
+                        }
+
+                        $obj->emailAddress = $trimmedEmail;
+                        $normalizedItems[] = $obj;
+                        $emailList[] = EmailAddressValue::create($trimmedEmail);
+                    }
+
+                    EmailAddressGroup::create($emailList);
+                    $data->$dataAttr = $normalizedItems;
+                } else {
+                    $phoneList = [];
+                    $normalizedItems = [];
+
+                    foreach ($data->$dataAttr as $item) {
+                        $obj = is_array($item) ? (object) $item : $item;
+
+                        if (!is_object($obj) || !isset($obj->phoneNumber) || !is_string($obj->phoneNumber)) {
+                            throw new BadRequest("Invalid 'phoneNumber' in '$dataAttr'.");
+                        }
+
+                        $trimmedPhone = trim($obj->phoneNumber);
+
+                        if ($trimmedPhone === '') {
+                            throw new BadRequest("Empty 'phoneNumber' in '$dataAttr'.");
+                        }
+
+                        $obj->phoneNumber = $trimmedPhone;
+                        $normalizedItems[] = $obj;
+
+                        $phone = PhoneNumberValue::create($trimmedPhone);
+
+                        if (isset($obj->type) && is_string($obj->type)) {
+                            $phone = $phone->withType($obj->type);
+                        }
+
+                        $phoneList[] = $phone;
+                    }
+
+                    PhoneNumberGroup::create($phoneList);
+                    $data->$dataAttr = $normalizedItems;
+                }
+            } catch (InvalidArgumentException $e) {
+                throw new BadRequest($e->getMessage());
+            }
+        }
+    }
+
+    private function stripForeignFields(string $entityType, stdClass $data): void
+    {
+        $fieldsDefs = $this->metadata->get(['entityDefs', $entityType, 'fields']);
+
+        if (!is_array($fieldsDefs)) {
+            return;
+        }
+
+        foreach ($fieldsDefs as $field => $defs) {
+            if (!is_string($field) || !is_array($defs)) {
+                continue;
+            }
+
+            if (($defs['type'] ?? null) === FieldType::FOREIGN) {
+                unset($data->$field);
+            }
+        }
     }
 
 

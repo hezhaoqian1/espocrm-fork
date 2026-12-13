@@ -173,7 +173,6 @@ class PhoneNumber extends Database implements
 
         $itemList = $this->entityManager
             ->getRDBRepository(PhoneNumberEntity::RELATION_ENTITY_PHONE_NUMBER)
-            ->sth()
             ->select(['entityType', 'entityId'])
             ->where($where)
             ->limit(0, self::LOOKUP_MAX_SIZE)
@@ -222,7 +221,6 @@ class PhoneNumber extends Database implements
 
         $collection = $this->entityManager
             ->getRDBRepository(PhoneNumberEntity::RELATION_ENTITY_PHONE_NUMBER)
-            ->sth()
             ->select(['entityType', 'entityId'])
             ->where($where)
             ->limit(0, self::LOOKUP_SMALL_MAX_SIZE)

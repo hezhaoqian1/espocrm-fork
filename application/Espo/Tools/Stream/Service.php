@@ -142,6 +142,10 @@ class Service
      */
     public function followEntityMass(Entity $entity, array $sourceUserIdList, bool $skipAclCheck = false): void
     {
+        if (!$entity->hasId()) {
+            return;
+        }
+
         $entityType = $entity->getEntityType();
 
         if (!$this->checkIsEnabled($entityType)) {
@@ -280,102 +284,47 @@ class Service
         }
 
         $entityId = $entity->getId();
-        $subscriptionRepository = $this->entityManager->getRDBRepository(StreamSubscription::ENTITY_TYPE);
 
-        foreach (array_chunk($userIdList, self::BATCH_SIZE) as $userIdChunk) {
-            /** @var array<string, true> $requestedKeySet */
-            $requestedKeySet = [];
-
-            foreach ($userIdChunk as $requestedId) {
-                $requestedKeySet["\0" . $requestedId] = true;
-            }
-
-            $existingCollection = $subscriptionRepository
-                ->select(['userId'])
-                ->where([
-                    'entityType' => $entityType,
-                    'entityId' => $entityId,
-                    'userId' => $userIdChunk,
-                ])
-                ->find();
-
-            /** @var array<string, true> $existingSet */
-            $existingSet = [];
-            $returnedCount = 0;
-            $unmatchedReturnedCount = 0;
-            $hasNonPrintableAsciiReturned = false;
-            /** @var array<string, true> $returnedFoldedSet */
-            $returnedFoldedSet = [];
-            /** @var array<string, true> $returnedTrimmedSet */
-            $returnedTrimmedSet = [];
-
-            foreach ($existingCollection as $existing) {
-                $existingUserId = $existing->get('userId');
-
-                if (is_string($existingUserId) || is_int($existingUserId)) {
-                    $existingStr = (string) $existingUserId;
-                    $exactKey = "\0" . $existingStr;
-                    $existingSet[$exactKey] = true;
-                    $returnedCount++;
-
-                    if (!isset($requestedKeySet[$exactKey])) {
-                        $unmatchedReturnedCount++;
-                    }
-
-                    if (!$hasNonPrintableAsciiReturned && preg_match('/[^\x20-\x7E]/', $existingStr) === 1) {
-                        $hasNonPrintableAsciiReturned = true;
-                    }
-
-                    $returnedFoldedSet["\0" . mb_strtolower($existingStr, 'UTF-8')] = true;
-                    $returnedTrimmedSet["\0" . mb_strtolower(rtrim($existingStr, ' '), 'UTF-8')] = true;
-                }
-            }
-
-            $collection = new EntityCollection();
-
-            foreach ($userIdChunk as $userId) {
-                if (isset($existingSet["\0" . $userId])) {
-                    continue;
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($entity, $entityType, $entityId, $userIdList): void {
+                if (!$this->lockEntityForSubscription($entity)) {
+                    return;
                 }
 
-                if (
-                    $returnedCount > 0 &&
-                    $this->shouldFallbackCollationLookup(
-                        $userId,
-                        $unmatchedReturnedCount,
-                        $hasNonPrintableAsciiReturned,
-                        $returnedFoldedSet,
-                        $returnedTrimmedSet,
-                    )
-                ) {
-                    $existingSingle = $subscriptionRepository
-                        ->where([
-                            'entityType' => $entityType,
-                            'entityId' => $entityId,
+                $queryBuilder = $this->entityManager->getQueryBuilder();
+                $queryExecutor = $this->entityManager->getQueryExecutor();
+                $mapper = $this->entityManager->getMapper();
+
+                foreach (array_chunk($userIdList, self::BATCH_SIZE) as $userIdChunk) {
+                    $collection = new EntityCollection();
+
+                    foreach ($userIdChunk as $userId) {
+                        $subscription = $this->entityManager->getNewEntity(StreamSubscription::ENTITY_TYPE);
+
+                        $subscription->set([
                             'userId' => $userId,
-                        ])
-                        ->findOne();
+                            'entityId' => $entityId,
+                            'entityType' => $entityType,
+                        ]);
 
-                    if ($existingSingle !== null) {
-                        continue;
+                        $collection[] = $subscription;
                     }
+
+                    $delete = $queryBuilder
+                        ->delete()
+                        ->from(StreamSubscription::ENTITY_TYPE)
+                        ->where([
+                            'userId' => $userIdChunk,
+                            'entityId' => $entityId,
+                            'entityType' => $entityType,
+                        ])
+                        ->build();
+
+                    $queryExecutor->execute($delete);
+                    $mapper->massInsert($collection);
                 }
-
-                $subscription = $this->entityManager->getNewEntity(StreamSubscription::ENTITY_TYPE);
-
-                $subscription->set([
-                    'userId' => $userId,
-                    'entityId' => $entityId,
-                    'entityType' => $entityType,
-                ]);
-
-                $collection[] = $subscription;
             }
-
-            if (count($collection) > 0) {
-                $this->entityManager->getMapper()->massInsert($collection);
-            }
-        }
+        );
     }
 
     /**
@@ -528,7 +477,6 @@ class Service
                 $returnedTrimmedSet["\0" . mb_strtolower(rtrim($existingStr, ' '), 'UTF-8')] = true;
             }
         }
-
         $collection = new EntityCollection();
 
         foreach ($entityIdChunk as $entityId) {
@@ -687,18 +635,26 @@ class Service
             return false;
         }
 
+        if (!$entity->hasId()) {
+            return false;
+        }
+
         if (!$this->checkIsEnabled($entity->getEntityType())) {
             return false;
         }
 
         if (!$skipAclCheck) {
-            $user = $this->entityManager
-                ->getRDBRepositoryByClass(User::class)
-                ->where([
-                    Attribute::ID => $userId,
-                    User::ATTR_IS_ACTIVE => true,
-                ])
-                ->findOne();
+            if ($userId === $this->user->getId()) {
+                $user = $this->user->isActive() ? $this->user : null;
+            } else {
+                $user = $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->where([
+                        Attribute::ID => $userId,
+                        User::ATTR_IS_ACTIVE => true,
+                    ])
+                    ->findOne();
+            }
 
             if (!$user) {
                 return false;
@@ -726,13 +682,35 @@ class Service
             return true;
         }
 
-        $this->entityManager->createEntity(StreamSubscription::ENTITY_TYPE, [
-            'entityId' => $entity->getId(),
-            'entityType' => $entity->getEntityType(),
-            'userId' => $userId,
-        ]);
+        return (bool) $this->entityManager->getTransactionManager()->run(
+            function () use ($entity, $userId): bool {
+                if (!$this->lockEntityForSubscription($entity)) {
+                    return false;
+                }
 
-        return true;
+                if ($this->checkIsFollowed($entity, $userId)) {
+                    return true;
+                }
+
+                $this->entityManager->createEntity(StreamSubscription::ENTITY_TYPE, [
+                    'entityId' => $entity->getId(),
+                    'entityType' => $entity->getEntityType(),
+                    'userId' => $userId,
+                ]);
+
+                return true;
+            }
+        );
+    }
+
+    private function lockEntityForSubscription(Entity $entity): bool
+    {
+        return $this->entityManager
+            ->getRDBRepository($entity->getEntityType())
+            ->select([Attribute::ID])
+            ->where([Attribute::ID => $entity->getId()])
+            ->forUpdate()
+            ->findOne() !== null;
     }
 
     /**

@@ -98,10 +98,10 @@ class EventConfirmationNoteView extends NoteStreamView {
 
         this.messageData['invitee'] =
             $('<a>')
-                .attr('href', '#' + this.inviteeType + '/view/' + this.inviteeId)
-                .attr('data-id', this.inviteeId)
-                .attr('data-scope', this.inviteeType)
-                .text(this.inviteeName);
+                .attr('href', '#' + (this.inviteeType ?? '') + '/view/' + (this.inviteeId ?? ''))
+                .attr('data-id', this.inviteeId ?? null)
+                .attr('data-scope', this.inviteeType ?? null)
+                .text(this.inviteeName ?? '');
 
         this.createMessage();
     }

@@ -1,4 +1,7 @@
 {
     "exportDisabled": true,
-    "actionHistoryDisabled": true
+    "actionHistoryDisabled": true,
+    "outputFilterClassNameList": [
+        "Espo\\Classes\\Record\\Notification\\OutputFilter"
+    ]
 }

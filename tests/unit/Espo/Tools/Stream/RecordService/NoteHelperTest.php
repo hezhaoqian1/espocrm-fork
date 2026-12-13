@@ -29,39 +29,29 @@
 
 namespace tests\unit\Espo\Tools\Stream\RecordService;
 
-use Espo\Classes\Acl\User\AccessChecker as UserAccessChecker;
 use Espo\Core\Acl;
-use Espo\Core\Acl\AccessChecker\ScopeChecker;
-use Espo\Core\Acl\DefaultAccessChecker;
-use Espo\Core\Acl\ScopeData;
 use Espo\Core\Acl\Table;
-use Espo\Core\AclManager;
-use Espo\Core\Entities\Person;
-use Espo\Core\ORM\Entity as CoreEntity;
-use Espo\Core\ORM\Helper as OrmHelper;
+use Espo\Core\Name\Field;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Portal\Acl\Table as PortalTable;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
-use Espo\Entities\User;
-use Espo\ORM\BaseEntity;
-use Espo\ORM\DataLoader\Loader as EntityLoader;
-use Espo\ORM\Defs;
+use Espo\ORM\Defs\AttributeDefs;
+use Espo\ORM\Defs\Defs;
 use Espo\ORM\Defs\EntityDefs;
+use Espo\ORM\Defs\RelationDefs;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
-use Espo\ORM\Repository\Repository;
-use Espo\ORM\Type\AttributeType;
-use Espo\ORM\Type\RelationType;
 use Espo\Tools\Stream\RecordService\NoteHelper;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
-use ReflectionClass;
-use ReflectionMethod;
-use ReflectionProperty;
 use stdClass;
 
 class NoteHelperTest extends TestCase
@@ -70,873 +60,646 @@ class NoteHelperTest extends TestCase
     private EntityManager $entityManager;
     /** @var FieldUtil&MockObject */
     private FieldUtil $fieldUtil;
-    /** @var Defs&MockObject */
-    private Defs $defs;
-    private NoteHelper $helper;
-
-    /** @var array<string, EntityDefs> */
-    private array $defsMap = [];
+    /** @var Config&MockObject */
+    private Config $config;
+    private NoteHelper $noteHelper;
 
     protected function setUp(): void
     {
         $this->entityManager = $this->createMock(EntityManager::class);
         $this->fieldUtil = $this->createMock(FieldUtil::class);
-        $this->defs = $this->createMock(Defs::class);
+        $this->config = $this->createMock(Config::class);
 
-        $this->setDefs([
-            'Account' => [
-                'relations' => [
-                    'teams' => [
-                        'type' => RelationType::MANY_MANY,
-                        'entity' => 'Team',
-                    ],
-                    'assignedUsers' => [
-                        'type' => RelationType::MANY_MANY,
-                        'entity' => 'User',
-                    ],
-                    'computedItems' => [
-                        'type' => RelationType::MANY_MANY,
-                        'entity' => 'ComputedItem',
-                    ],
-                    'sqlItems' => [
-                        'type' => RelationType::MANY_MANY,
-                        'entity' => 'SqlItem',
-                    ],
-                    'namelessItems' => [
-                        'type' => RelationType::MANY_MANY,
-                        'entity' => 'NamelessItem',
-                    ],
-                    'virtualItems' => [
-                        'type' => RelationType::MANY_MANY,
-                        'entity' => 'VirtualItem',
-                    ],
-                ],
-            ],
-            'Case' => [
-                'relations' => [
-                    'teams' => [
-                        'type' => RelationType::MANY_MANY,
-                        'entity' => 'Team',
-                    ],
-                ],
-            ],
-            'Team' => [
-                'attributes' => [
-                    'id' => ['type' => AttributeType::ID],
-                    'name' => ['type' => AttributeType::VARCHAR],
-                ],
-            ],
-            'User' => [
-                'attributes' => [
-                    'id' => ['type' => AttributeType::ID],
-                    'name' => ['type' => AttributeType::VARCHAR],
-                ],
-            ],
-            'ComputedItem' => [
-                'attributes' => [
-                    'id' => ['type' => AttributeType::ID],
-                    'name' => [
-                        'type' => AttributeType::VARCHAR,
-                        'notStorable' => true,
-                    ],
-                ],
-            ],
-            'SqlItem' => [
-                'attributes' => [
-                    'id' => ['type' => AttributeType::ID],
-                    'name' => [
-                        'type' => AttributeType::VARCHAR,
-                        'notStorable' => true,
-                        'select' => 'CONCAT(first_name, last_name)',
-                    ],
-                ],
-            ],
-            'NamelessItem' => [
-                'attributes' => [
-                    'id' => ['type' => AttributeType::ID],
-                ],
-            ],
-            'VirtualItem' => [
-                'attributes' => [
-                    'id' => ['type' => AttributeType::ID],
-                    'name' => ['type' => AttributeType::VARCHAR],
-                ],
-            ],
-        ]);
-
-        $this->entityManager->method('getDefs')->willReturn($this->defs);
-
-        $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturn(true);
-        $acl->method('checkField')->willReturn(true);
-        $acl->method('getLevel')->willReturn(Table::LEVEL_ALL);
-        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
-        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $this->noteHelper = new NoteHelper(
+            $this->entityManager,
+            $this->fieldUtil,
+        );
+        $this->noteHelper->setConfig($this->config);
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturn(null);
+        $this->noteHelper->setMetadata($metadata);
+    }
 
-        $this->helper = new NoteHelper($this->entityManager, $this->fieldUtil);
-        $this->helper->setAcl($acl);
-        $this->helper->setMetadata($metadata);
+    public function testAllowedNamesPopulatedWithLevelAllNarrowsSelectAndDeduplicatesIds(): void
+    {
+        $was = (object) [
+            'contactsIds' => ['c1', 'c2', 'c1', '', null, 123],
+            'contactsNames' => (object) ['c1' => 'Stale 1', 'c2' => 'Stale 2', 'c-extra' => 'Stale Leak'],
+        ];
+        $savedData = null;
+        $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
+
+        $this->mockFieldTypes('Opportunity', 'contacts', 'Contact', FieldType::VARCHAR);
+        $this->mockMetadata('Opportunity', 'contacts', 'Contact');
+
+        $acl = $this->createAclMock(
+            entityType: 'Contact',
+            scopeReadAllowed: true,
+            readLevel: Table::LEVEL_ALL,
+        );
+        $this->noteHelper->setAcl($acl);
+
+        $c1 = $this->createRecordEntity('c1', 'Alice Smith');
+        $c2 = $this->createRecordEntity('c2', 'Bob Jones');
+
+        $this->mockRepositoryFind(
+            foreignEntityType: 'Contact',
+            expectedIds: ['c1', 'c2'],
+            entities: [$c1, $c2],
+            expectNarrowSelect: true,
+        );
+
+        $this->noteHelper->prepare($note);
+
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals(
+            (object) ['c1' => 'Alice Smith', 'c2' => 'Bob Jones'],
+            $savedData->attributes->was->contactsNames,
+        );
+        $this->assertFalse(property_exists($savedData->attributes->was->contactsNames, 'c-extra'));
+    }
+
+    public function testReadNoClearsStaleNamesWithoutQuery(): void
+    {
+        $was = (object) [
+            'contactsIds' => ['c1'],
+            'contactsNames' => (object) ['c1' => 'Secret Contact'],
+        ];
+        $savedData = null;
+        $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
+
+        $this->mockFieldTypes('Opportunity', 'contacts', 'Contact', FieldType::VARCHAR);
+        $this->mockMetadata('Opportunity', 'contacts', 'Contact');
+
+        $acl = $this->createAclMock(
+            entityType: 'Contact',
+            scopeReadAllowed: false,
+        );
+        $this->noteHelper->setAcl($acl);
+
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+
+        $this->noteHelper->prepare($note);
+
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
+    }
+
+    public function testRowLevelReadOwnReturnsPartialNamesAndClearsStaleWithoutNarrowingSelect(): void
+    {
+        $was = (object) [
+            'contactsIds' => ['c-own', 'c-other'],
+            'contactsNames' => (object) [
+                'c-own' => 'Old Own Name',
+                'c-other' => 'Secret Other Name',
+            ],
+        ];
+        $savedData = null;
+        $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
+
+        $this->mockFieldTypes('Opportunity', 'contacts', 'Contact', FieldType::VARCHAR);
+        $this->mockMetadata('Opportunity', 'contacts', 'Contact');
+
+        $cOwn = $this->createRecordEntity('c-own', 'Own Contact');
+        $cOther = $this->createRecordEntity('c-other', 'Secret Other Contact');
+
+        $acl = $this->createAclMock(
+            entityType: 'Contact',
+            scopeReadAllowed: true,
+            readLevel: Table::LEVEL_OWN,
+            deniedEntities: [$cOther],
+        );
+        $this->noteHelper->setAcl($acl);
+
+        // LEVEL_OWN must NOT narrow SELECT to [id, name] because tryCheck($entity) requires owner/team/account attrs.
+        $this->mockRepositoryFind(
+            foreignEntityType: 'Contact',
+            expectedIds: ['c-own', 'c-other'],
+            entities: [$cOwn, $cOther],
+            expectNarrowSelect: false,
+        );
+
+        $this->noteHelper->prepare($note);
+
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) ['c-own' => 'Own Contact'], $savedData->attributes->was->contactsNames);
+        $this->assertFalse(property_exists($savedData->attributes->was->contactsNames, 'c-other'));
+    }
+
+    public function testForbiddenForeignNameAttributeOrFieldClearsStaleNamesWithoutQuery(): void
+    {
+        $cases = [
+            ['forbiddenFields' => [], 'forbiddenAttrs' => [Field::NAME, 'firstName', 'lastName'], 'deniedFields' => []],
+            ['forbiddenFields' => [Field::NAME], 'forbiddenAttrs' => [], 'deniedFields' => []],
+            ['forbiddenFields' => [], 'forbiddenAttrs' => [], 'deniedFields' => [Field::NAME]],
+        ];
+
+        foreach ($cases as $case) {
+            $this->setUp();
+
+            $was = (object) [
+                'contactsIds' => ['c1'],
+                'contactsNames' => (object) ['c1' => 'Hidden Name'],
+            ];
+            $savedData = null;
+            $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
+
+            $this->mockFieldTypes('Opportunity', 'contacts', 'Contact', FieldType::VARCHAR);
+            $this->mockMetadata('Opportunity', 'contacts', 'Contact');
+
+            $acl = $this->createAclMock(
+                entityType: 'Contact',
+                scopeReadAllowed: true,
+                forbiddenFields: $case['forbiddenFields'],
+                forbiddenAttrs: $case['forbiddenAttrs'],
+                deniedFields: $case['deniedFields'],
+            );
+            $this->noteHelper->setAcl($acl);
+            $this->entityManager->expects($this->never())->method('getRDBRepository');
+
+            $this->noteHelper->prepare($note);
+
+            $this->assertInstanceOf(stdClass::class, $savedData);
+            $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
+        }
+    }
+
+    public function testPersonNamePartsAclHonorsPersonNameFormatConfig(): void
+    {
+        // 1. Default format (not firstLast/lastFirst): forbidding middleName denies name population.
+        $was1 = (object) [
+            'contactsIds' => ['c1'],
+            'contactsNames' => (object) ['c1' => 'Hidden Person'],
+        ];
+        $saved1 = null;
+        $note1 = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was1), $saved1);
+
+        $this->config->method('get')->with('personNameFormat')->willReturn('firstMiddleLast');
+        $this->mockFieldTypes('Opportunity', 'contacts', 'Contact', FieldType::PERSON_NAME);
+        $this->mockMetadata('Opportunity', 'contacts', 'Contact');
+
+        $acl1 = $this->createAclMock(
+            entityType: 'Contact',
+            scopeReadAllowed: true,
+            deniedFields: ['middleName'],
+        );
+        $this->noteHelper->setAcl($acl1);
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+
+        $this->noteHelper->prepare($note1);
+
+        $this->assertInstanceOf(stdClass::class, $saved1);
+        $this->assertEquals((object) [], $saved1->attributes->was->contactsNames);
+
+        // 2. firstLast format: forbidding middleName is allowed, while forbidding lastName denies.
+        $this->setUp();
+
+        $was2 = (object) [
+            'contactsIds' => ['c1'],
+            'contactsNames' => (object) ['c1' => 'Stale Name'],
+        ];
+        $saved2 = null;
+        $note2 = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was2), $saved2);
+
+        $this->config->method('get')->with('personNameFormat')->willReturn('firstLast');
+        $this->mockFieldTypes('Opportunity', 'contacts', 'Contact', FieldType::PERSON_NAME);
+        $this->mockMetadata('Opportunity', 'contacts', 'Contact');
+
+        $acl2 = $this->createAclMock(
+            entityType: 'Contact',
+            scopeReadAllowed: true,
+            readLevel: Table::LEVEL_ALL,
+            deniedFields: ['middleName'],
+        );
+        $this->noteHelper->setAcl($acl2);
+        $this->mockRepositoryFind('Contact', ['c1'], [$this->createRecordEntity('c1', 'Alice Smith')], expectNarrowSelect: true);
+
+        $this->noteHelper->prepare($note2);
+
+        $this->assertInstanceOf(stdClass::class, $saved2);
+        $this->assertEquals((object) ['c1' => 'Alice Smith'], $saved2->attributes->was->contactsNames);
+    }
+
+    public function testEmailForeignEntityRequiresSubjectReadAcl(): void
+    {
+        $was = (object) [
+            'emailsIds' => ['e1'],
+            'emailsNames' => (object) ['e1' => 'Confidential Subject'],
+        ];
+        $savedData = null;
+        $note = $this->createUpdateNote('Case', 'case1', $this->createUpdateNoteData(['emails'], $was), $savedData);
+
+        $this->mockFieldTypes('Case', 'emails', Email::ENTITY_TYPE, FieldType::VARCHAR);
+        $this->mockMetadata('Case', 'emails', Email::ENTITY_TYPE);
+
+        $acl = $this->createAclMock(
+            entityType: Email::ENTITY_TYPE,
+            scopeReadAllowed: true,
+            deniedFields: ['subject'],
+        );
+        $this->noteHelper->setAcl($acl);
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+
+        $this->noteHelper->prepare($note);
+
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) [], $savedData->attributes->was->emailsNames);
+    }
+
+    public function testExplicitAclParameterOverridesInjectedAcl(): void
+    {
+        $was = (object) [
+            'contactsIds' => ['c-portal', 'c-other'],
+            'contactsNames' => (object) ['c-other' => 'Leaked Secret'],
+        ];
+        $savedData = null;
+        $note = $this->createUpdateNote('Case', 'case1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
+
+        $this->mockFieldTypes('Case', 'contacts', 'Contact', FieldType::VARCHAR);
+        $this->mockMetadata('Case', 'contacts', 'Contact');
+
+        $injectedAcl = $this->createMock(Acl::class);
+        $injectedAcl->expects($this->never())->method('tryCheck');
+        $this->noteHelper->setAcl($injectedAcl);
+
+        $cPortal = $this->createRecordEntity('c-portal', 'Portal Contact');
+        $cOther = $this->createRecordEntity('c-other', 'Other Contact');
+
+        $explicitPortalAcl = $this->createAclMock(
+            entityType: 'Contact',
+            scopeReadAllowed: true,
+            readLevel: PortalTable::LEVEL_ACCOUNT,
+            deniedEntities: [$cOther],
+        );
+
+        $this->mockRepositoryFind(
+            foreignEntityType: 'Contact',
+            expectedIds: ['c-portal', 'c-other'],
+            entities: [$cPortal, $cOther],
+            expectNarrowSelect: false,
+        );
+
+        $this->noteHelper->prepare($note, $explicitPortalAcl);
+
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) ['c-portal' => 'Portal Contact'], $savedData->attributes->was->contactsNames);
+        $this->assertFalse(property_exists($savedData->attributes->was->contactsNames, 'c-other'));
+    }
+
+    public function testMissingAclFailsClosedAndClearsStaleNamesWithoutQuery(): void
+    {
+        $was = (object) [
+            'contactsIds' => ['c1'],
+            'contactsNames' => (object) ['c1' => 'Stale Secret'],
+        ];
+        $savedData = null;
+        $note = $this->createUpdateNote('Case', 'case1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
+
+        $this->mockFieldTypes('Case', 'contacts', 'Contact', FieldType::VARCHAR);
+        $this->mockMetadata('Case', 'contacts', 'Contact');
+
+        // Neither setAcl() nor explicit $acl passed -> must fail closed and scrub stale names.
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+
+        $this->noteHelper->prepare($note);
+
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
+    }
+
+    public function testEmptyAndMalformedArrayIdsClearStaleNamesWithoutQuery(): void
+    {
+        $cases = [
+            [],
+            ['', null, 123, []],
+        ];
+
+        foreach ($cases as $ids) {
+            $this->setUp();
+
+            $was = (object) [
+                'contactsIds' => $ids,
+                'contactsNames' => (object) ['c1' => 'Stale Secret'],
+            ];
+            $savedData = null;
+            $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
+
+            $this->mockFieldTypes('Opportunity', 'contacts', 'Contact', FieldType::VARCHAR);
+            $this->mockMetadata('Opportunity', 'contacts', 'Contact');
+
+            $acl = $this->createAclMock('Contact', scopeReadAllowed: true);
+            $this->noteHelper->setAcl($acl);
+
+            $this->entityManager->expects($this->never())->method('getRDBRepository');
+
+            $this->noteHelper->prepare($note);
+
+            $this->assertInstanceOf(stdClass::class, $savedData);
+            $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
+        }
+    }
+
+    public function testNonArrayIdsAndMissingForeignRelationDoNotQueryOrInjectNamesProperty(): void
+    {
+        // 1. Non-array IDs without existing contactsNames property.
+        $was = (object) [
+            'contactsIds' => null,
+        ];
+        $savedData = null;
+        $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
+
+        $this->fieldUtil->method('getFieldType')->with('Opportunity', 'contacts')->willReturn(FieldType::LINK_MULTIPLE);
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+
+        $this->noteHelper->prepare($note);
+
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertFalse(property_exists($savedData->attributes->was, 'contactsNames'));
+
+        // 2. Missing foreign entity type in relation defs.
+        $this->setUp();
+
+        $was2 = (object) [
+            'contactsIds' => ['c1'],
+        ];
+        $savedData2 = null;
+        $note2 = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was2), $savedData2);
+
+        $this->fieldUtil->method('getFieldType')->with('Opportunity', 'contacts')->willReturn(FieldType::LINK_MULTIPLE);
+        $this->mockMetadata('Opportunity', 'contacts', null);
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+
+        $this->noteHelper->prepare($note2);
+
+        $this->assertInstanceOf(stdClass::class, $savedData2);
+        $this->assertFalse(property_exists($savedData2->attributes->was, 'contactsNames'));
+    }
+
+    public function testNoLinkMultipleMissingParentNullWasOrNonUpdateDoesNotCallSetData(): void
+    {
+        // 1. Non-LINK_MULTIPLE field.
+        $saved1 = null;
+        $note1 = $this->createUpdateNote(
+            'Opportunity',
+            'opp1',
+            $this->createUpdateNoteData(['stage'], (object) ['stage' => 'Prospecting']),
+            $saved1,
+            expectSetDataCount: 0,
+        );
+        $this->fieldUtil->method('getFieldType')->with('Opportunity', 'stage')->willReturn(FieldType::ENUM);
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+        $this->noteHelper->prepare($note1);
+        $this->assertNull($saved1);
+
+        // 2. Missing parentId.
+        $this->setUp();
+        $saved2 = null;
+        $note2 = $this->createUpdateNote(
+            'Opportunity',
+            null,
+            $this->createUpdateNoteData(['contacts'], (object) ['contactsIds' => ['c1']]),
+            $saved2,
+            expectSetDataCount: 0,
+        );
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+        $this->noteHelper->prepare($note2);
+        $this->assertNull($saved2);
+
+        // 3. was is null.
+        $this->setUp();
+        $saved3 = null;
+        $data3 = (object) [
+            'fields' => ['contacts'],
+            'attributes' => (object) [
+                'was' => null,
+                'became' => (object) ['contactsIds' => ['c1']],
+            ],
+        ];
+        $note3 = $this->createUpdateNote('Opportunity', 'opp1', $data3, $saved3, expectSetDataCount: 0);
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+        $this->noteHelper->prepare($note3);
+        $this->assertNull($saved3);
+
+        // 4. Non-TYPE_UPDATE note.
+        $this->setUp();
+        $postNote = $this->createMock(Note::class);
+        $postNote->method('getType')->willReturn(Note::TYPE_POST);
+        $postNote->expects($this->never())->method('getData');
+        $postNote->expects($this->never())->method('setData');
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+        $this->noteHelper->prepare($postNote);
     }
 
     /**
-     * @param array<string, array<string, mixed>> $rawMap
+     * @param string[] $fields
      */
-    private function setDefs(array $rawMap): void
+    private function createUpdateNoteData(array $fields, stdClass $was, ?stdClass $became = null): stdClass
     {
-        $this->defsMap = [];
-
-        foreach ($rawMap as $entityType => $raw) {
-            $this->defsMap[$entityType] = EntityDefs::fromRaw($raw, $entityType);
-        }
-
-        $this->defs->method('hasEntity')->willReturnCallback(
-            fn (string $entityType): bool => isset($this->defsMap[$entityType])
-        );
-        $this->defs->method('getEntity')->willReturnCallback(
-            fn (string $entityType): EntityDefs => $this->defsMap[$entityType]
-        );
-    }
-
-    private function createNote(
-        string $id,
-        string $type,
-        ?string $parentType,
-        ?string $parentId,
-        ?stdClass $data = null,
-    ): Note {
-        $defs = [
-            'attributes' => [
-                'id' => ['type' => AttributeType::ID],
-                'type' => ['type' => AttributeType::VARCHAR],
-                'parentType' => ['type' => AttributeType::FOREIGN_TYPE],
-                'parentId' => ['type' => AttributeType::FOREIGN_ID],
-                'data' => ['type' => AttributeType::JSON_OBJECT],
+        return (object) [
+            'fields' => $fields,
+            'attributes' => (object) [
+                'was' => $was,
+                'became' => $became ?? (object) [],
             ],
         ];
+    }
 
-        $note = new Note(Note::ENTITY_TYPE, $defs, $this->entityManager);
-        $note->setMultiple([
-            'id' => $id,
-            'type' => $type,
-            'parentType' => $parentType,
-            'parentId' => $parentId,
-            'data' => $data,
-        ]);
-        $note->setAsNotNew();
-        $note->setAsFetched();
+    private function createUpdateNote(
+        string $parentType,
+        ?string $parentId,
+        stdClass $initialData,
+        ?stdClass &$savedData,
+        int $expectSetDataCount = 1,
+    ): Note {
+        $currentData = $initialData;
+
+        $note = $this->createMock(Note::class);
+        $note->method('getType')->willReturn(Note::TYPE_UPDATE);
+        $note->method('getParentType')->willReturn($parentType);
+        $note->method('getParentId')->willReturn($parentId);
+        // Deep-clone like BaseEntity::getFromContainer() so tests fail if setData() is omitted.
+        $note->method('getData')->willReturnCallback(
+            static function () use (&$currentData): stdClass {
+                /** @var stdClass */
+                return unserialize(serialize($currentData));
+            }
+        );
+        $note->expects($this->exactly($expectSetDataCount))
+            ->method('setData')
+            ->willReturnCallback(
+                static function (mixed $data) use (&$currentData, &$savedData, $note): Note {
+                    $cloned = unserialize(serialize($data));
+                    $currentData = $cloned;
+                    $savedData = $cloned;
+
+                    return $note;
+                }
+            );
 
         return $note;
     }
 
-    private function createForeignEntity(string $entityType, string $id, ?string $name): CoreEntity
-    {
-        $defs = [
-            'attributes' => [
-                'id' => ['type' => AttributeType::ID],
-                'name' => ['type' => AttributeType::VARCHAR],
-            ],
-        ];
+    private function mockFieldTypes(
+        string $parentType,
+        string $field,
+        string $foreignEntityType,
+        string $foreignNameFieldType,
+    ): void {
+        $this->fieldUtil->method('getFieldType')->willReturnCallback(
+            static function (string $entityType, string $fieldName) use (
+                $parentType,
+                $field,
+                $foreignEntityType,
+                $foreignNameFieldType,
+            ): ?string {
+                if ($entityType === $parentType && $fieldName === $field) {
+                    return FieldType::LINK_MULTIPLE;
+                }
 
-        $entity = new CoreEntity($entityType, $defs);
-        $entity->set('id', $id);
-        $entity->set('name', $name);
+                if ($entityType === $foreignEntityType && $fieldName === Field::NAME) {
+                    return $foreignNameFieldType;
+                }
 
-        return $entity;
+                return null;
+            }
+        );
     }
 
-    public function testPrepareCollectionBatchesLinkMultipleWasNamesOneQueryPerForeignType(): void
+    private function mockMetadata(string $entityType, string $field, ?string $foreignEntityType): void
     {
-        $n1 = $this->createNote('n1', Note::TYPE_UPDATE, 'Account', 'acc1', (object) [
-            'fields' => ['teams', 'status'],
-            'attributes' => (object) [
-                'was' => (object) [
-                    'teamsIds' => ['t1', 't2', 'missingTeam'],
-                    'status' => 'New',
-                ],
-            ],
-        ]);
-        $n2 = $this->createNote('n2', Note::TYPE_UPDATE, 'Case', 'case1', (object) [
-            'fields' => ['teams'],
-            'attributes' => (object) [
-                'was' => (object) [
-                    'teamsIds' => ['t2', 't3'],
-                ],
-            ],
-        ]);
-        $n3 = $this->createNote('n3', Note::TYPE_UPDATE, 'Account', 'acc2', (object) [
-            'fields' => ['assignedUsers'],
-            'attributes' => (object) [
-                'was' => (object) [
-                    'assignedUsersIds' => ['u1'],
-                ],
-            ],
-        ]);
-        $postNote = $this->createNote('n4', Note::TYPE_POST, 'Account', 'acc1', (object) [
-            'fields' => ['teams'],
-            'attributes' => (object) [
-                'was' => (object) ['teamsIds' => ['t99']],
-            ],
-        ]);
+        $relationDefs = null;
 
-        $this->fieldUtil
-            ->method('getFieldType')
-            ->willReturnMap([
-                ['Account', 'teams', FieldType::LINK_MULTIPLE],
-                ['Account', 'status', FieldType::ENUM],
-                ['Account', 'assignedUsers', FieldType::LINK_MULTIPLE],
-                ['Case', 'teams', FieldType::LINK_MULTIPLE],
-            ]);
-
-        $teamBuilder = $this->createMock(RDBSelectBuilder::class);
-        $teamBuilder
-            ->expects($this->once())
-            ->method('where')
-            ->with($this->callback(function (array $where): bool {
-                $ids = $where['id'] ?? [];
-                sort($ids);
-
-                return $ids === ['missingTeam', 't1', 't2', 't3'];
-            }))
-            ->willReturnSelf();
-        $teamBuilder->method('sth')->willReturnSelf();
-        $teamBuilder->method('find')->willReturn(new EntityCollection([
-            $this->createForeignEntity('Team', 't1', 'Sales'),
-            $this->createForeignEntity('Team', 't2', 'Support'),
-            $this->createForeignEntity('Team', 't3', null),
-        ]));
-
-        $teamRepo = $this->createMock(RDBRepository::class);
-        $teamRepo
-            ->expects($this->once())
-            ->method('select')
-            ->with(['id', 'name'])
-            ->willReturn($teamBuilder);
-
-        $userBuilder = $this->createMock(RDBSelectBuilder::class);
-        $userBuilder->expects($this->never())->method('sth');
-        $userBuilder->method('find')->willReturn(new EntityCollection([
-            $this->createForeignEntity('User', 'u1', 'Jane Doe'),
-        ]));
-
-        $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->expects($this->never())->method('select');
-        $userRepo
-            ->expects($this->once())
-            ->method('where')
-            ->with(['id' => ['u1']])
-            ->willReturn($userBuilder);
-
-        $this->entityManager->method('hasRepository')->willReturn(true);
-        $this->entityManager
-            ->method('getRepository')
-            ->willReturnMap([
-                ['Team', $teamRepo],
-                ['User', $userRepo],
-            ]);
-
-        $this->helper->prepareCollection([$n1, $n2, $n3, $postNote]);
-
-        $was1 = $n1->getData()->attributes->was;
-        $this->assertSame('Sales', $was1->teamsNames->t1);
-        $this->assertSame('Support', $was1->teamsNames->t2);
-        $this->assertObjectNotHasProperty('missingTeam', $was1->teamsNames);
-
-        $was2 = $n2->getData()->attributes->was;
-        $this->assertSame('Support', $was2->teamsNames->t2);
-        $this->assertTrue(property_exists($was2->teamsNames, 't3'));
-        $this->assertNull($was2->teamsNames->t3);
-
-        $was3 = $n3->getData()->attributes->was;
-        $this->assertSame('Jane Doe', $was3->assignedUsersNames->u1);
-
-        $this->assertObjectNotHasProperty('teamsNames', $postNote->getData()->attributes->was);
-    }
-
-    public function testPrepareCollectionEmptyIdsSkipsQueryAndSetsEmptyNamesObject(): void
-    {
-        $n1 = $this->createNote('n1', Note::TYPE_UPDATE, 'Account', 'acc1', (object) [
-            'fields' => ['teams'],
-            'attributes' => (object) [
-                'was' => (object) [
-                    'teamsIds' => [],
-                ],
-            ],
-        ]);
-
-        $this->fieldUtil
-            ->method('getFieldType')
-            ->willReturnMap([
-                ['Account', 'teams', FieldType::LINK_MULTIPLE],
-                ['Team', 'name', FieldType::VARCHAR],
-            ]);
-
-        $this->entityManager->expects($this->never())->method('getRepository');
-
-        $this->helper->prepareCollection([$n1]);
-
-        $was = $n1->getData()->attributes->was;
-        $this->assertEquals((object) [], $was->teamsNames);
-    }
-
-    public function testPrepareCollectionRespectsSqlSelectabilityRuleForNameAttribute(): void
-    {
-        $n1 = $this->createNote('n1', Note::TYPE_UPDATE, 'Account', 'acc1', (object) [
-            'fields' => ['computedItems', 'sqlItems'],
-            'attributes' => (object) [
-                'was' => (object) [
-                    'computedItemsIds' => ['ci1'],
-                    'sqlItemsIds' => ['si1'],
-                ],
-            ],
-        ]);
-
-        $this->fieldUtil
-            ->method('getFieldType')
-            ->willReturnMap([
-                ['Account', 'computedItems', FieldType::LINK_MULTIPLE],
-                ['Account', 'sqlItems', FieldType::LINK_MULTIPLE],
-            ]);
-
-        // ComputedItem has notStorable=true without select -> must NOT call select(['id', 'name']).
-        $computedBuilder = $this->createMock(RDBSelectBuilder::class);
-        $computedBuilder->method('sth')->willReturnSelf();
-        $computedBuilder->method('find')->willReturn(new EntityCollection([
-            $this->createForeignEntity('ComputedItem', 'ci1', 'Computed Name'),
-        ]));
-
-        $computedRepo = $this->createMock(RDBRepository::class);
-        $computedRepo->expects($this->never())->method('select');
-        $computedRepo
-            ->expects($this->once())
-            ->method('where')
-            ->with(['id' => ['ci1']])
-            ->willReturn($computedBuilder);
-
-        // SqlItem has notStorable=true WITH select param -> MUST call select(['id', 'name']).
-        $sqlBuilder = $this->createMock(RDBSelectBuilder::class);
-        $sqlBuilder->expects($this->once())->method('where')->with(['id' => ['si1']])->willReturnSelf();
-        $sqlBuilder->method('sth')->willReturnSelf();
-        $sqlBuilder->method('find')->willReturn(new EntityCollection([
-            $this->createForeignEntity('SqlItem', 'si1', 'SQL Name'),
-        ]));
-
-        $sqlRepo = $this->createMock(RDBRepository::class);
-        $sqlRepo
-            ->expects($this->once())
-            ->method('select')
-            ->with(['id', 'name'])
-            ->willReturn($sqlBuilder);
-
-        $this->entityManager->method('hasRepository')->willReturn(true);
-        $this->entityManager
-            ->method('getRepository')
-            ->willReturnMap([
-                ['ComputedItem', $computedRepo],
-                ['SqlItem', $sqlRepo],
-            ]);
-
-        $this->helper->prepareCollection([$n1]);
-
-        $was = $n1->getData()->attributes->was;
-        $this->assertSame('Computed Name', $was->computedItemsNames->ci1);
-        $this->assertSame('SQL Name', $was->sqlItemsNames->si1);
-    }
-
-    public function testPrepareCollectionGuardsNonRdbRepositoryAndNamelessEntity(): void
-    {
-        $n1 = $this->createNote('n1', Note::TYPE_UPDATE, 'Account', 'acc1', (object) [
-            'fields' => ['virtualItems', 'namelessItems'],
-            'attributes' => (object) [
-                'was' => (object) [
-                    'virtualItemsIds' => ['v1'],
-                    'namelessItemsIds' => ['nl1'],
-                ],
-            ],
-        ]);
-
-        $this->fieldUtil
-            ->method('getFieldType')
-            ->willReturnMap([
-                ['Account', 'virtualItems', FieldType::LINK_MULTIPLE],
-                ['Account', 'namelessItems', FieldType::LINK_MULTIPLE],
-            ]);
-
-        $nonRdbRepo = $this->createMock(Repository::class);
-
-        $namelessEntity = new CoreEntity('NamelessItem', [
-            'attributes' => ['id' => ['type' => AttributeType::ID]],
-        ]);
-        $namelessEntity->set('id', 'nl1');
-
-        $namelessBuilder = $this->createMock(RDBSelectBuilder::class);
-        $namelessBuilder->expects($this->once())->method('where')->with(['id' => ['nl1']])->willReturnSelf();
-        $namelessBuilder->method('sth')->willReturnSelf();
-        $namelessBuilder->method('find')->willReturn(new EntityCollection([$namelessEntity]));
-
-        $namelessRepo = $this->createMock(RDBRepository::class);
-        $namelessRepo
-            ->expects($this->once())
-            ->method('select')
-            ->with(['id'])
-            ->willReturn($namelessBuilder);
-
-        $this->entityManager->method('hasRepository')->willReturn(true);
-        $this->entityManager
-            ->method('getRepository')
-            ->willReturnMap([
-                ['VirtualItem', $nonRdbRepo],
-                ['NamelessItem', $namelessRepo],
-            ]);
-
-        $this->helper->prepareCollection([$n1]);
-
-        $was = $n1->getData()->attributes->was;
-        $this->assertEquals((object) [], $was->virtualItemsNames);
-        $this->assertTrue(property_exists($was->namelessItemsNames, 'nl1'));
-        $this->assertNull($was->namelessItemsNames->nl1);
-    }
-
-    public function testPrepareCollectionChunksOver1000IdsWithNumericStringKeys(): void
-    {
-        $ids = ['123'];
-
-        for ($i = 1; $i <= 1004; $i++) {
-            $ids[] = 'team-' . $i;
+        if ($foreignEntityType !== null) {
+            $relationDefs = $this->createMock(RelationDefs::class);
+            $relationDefs->method('tryGetForeignEntityType')->willReturn($foreignEntityType);
         }
 
-        $n1 = $this->createNote('n1', Note::TYPE_UPDATE, 'Account', 'acc1', (object) [
-            'fields' => ['teams'],
-            'attributes' => (object) [
-                'was' => (object) [
-                    'teamsIds' => $ids,
-                ],
-            ],
-        ]);
+        $parentEntityDefs = $this->createMock(EntityDefs::class);
+        $parentEntityDefs->method('tryGetRelation')->with($field)->willReturn($relationDefs);
 
-        $this->fieldUtil
-            ->method('getFieldType')
-            ->willReturnMap([
-                ['Account', 'teams', FieldType::LINK_MULTIPLE],
-                ['Team', 'name', FieldType::VARCHAR],
-            ]);
+        $defs = $this->createMock(Defs::class);
+        $foreignEntityDefs = null;
 
-        $chunkSizes = [];
-        $teamBuilder = $this->createMock(RDBSelectBuilder::class);
-        $teamBuilder
-            ->expects($this->exactly(2))
-            ->method('where')
-            ->willReturnCallback(function (array $where) use (&$chunkSizes, $teamBuilder): RDBSelectBuilder {
-                $chunkSizes[] = count($where['id']);
+        if ($foreignEntityType !== null) {
+            $nameAttrDefs = $this->createMock(AttributeDefs::class);
+            $nameAttrDefs->method('isNotStorable')->willReturn(false);
 
-                return $teamBuilder;
-            });
-        $teamBuilder->method('sth')->willReturnSelf();
-        $teamBuilder
-            ->expects($this->exactly(2))
-            ->method('find')
-            ->willReturnOnConsecutiveCalls(
-                new EntityCollection([
-                    $this->createForeignEntity('Team', '123', 'Numeric Team'),
-                ]),
-                new EntityCollection([
-                    $this->createForeignEntity('Team', 'team-1004', 'Last Team'),
-                ]),
-            );
+            $foreignEntityDefs = $this->createMock(EntityDefs::class);
+            $foreignEntityDefs->method('hasAttribute')->with(Field::NAME)->willReturn(true);
+            $foreignEntityDefs->method('getAttribute')->with(Field::NAME)->willReturn($nameAttrDefs);
+        }
 
-        $teamRepo = $this->createMock(RDBRepository::class);
-        $teamRepo->method('select')->with(['id', 'name'])->willReturn($teamBuilder);
+        $defs->method('hasEntity')->willReturnCallback(
+            static fn (string $type): bool => $type === $entityType || ($foreignEntityType !== null && $type === $foreignEntityType)
+        );
+        $defs->method('getEntity')->willReturnCallback(
+            static function (string $type) use ($entityType, $parentEntityDefs, $foreignEntityType, $foreignEntityDefs): EntityDefs {
+                if ($type === $entityType) {
+                    return $parentEntityDefs;
+                }
 
-        $this->entityManager->method('hasRepository')->willReturn(true);
-        $this->entityManager->method('getRepository')->with('Team')->willReturn($teamRepo);
+                if ($foreignEntityType !== null && $type === $foreignEntityType && $foreignEntityDefs !== null) {
+                    return $foreignEntityDefs;
+                }
 
-        $this->helper->prepareCollection([$n1]);
+                return $parentEntityDefs;
+            }
+        );
 
-        $this->assertSame([1000, 5], $chunkSizes);
-        $was = $n1->getData()->attributes->was;
-        $this->assertSame('Numeric Team', $was->teamsNames->{'123'});
-        $this->assertSame('Last Team', $was->teamsNames->{'team-1004'});
+        $this->entityManager->method('getDefs')->willReturn($defs);
     }
 
     /**
-     * @param array<string, mixed> $values
+     * @param string[] $forbiddenFields
+     * @param string[] $forbiddenAttrs
+     * @param string[] $deniedFields
+     * @param Entity[] $deniedEntities
+     * @return Acl&MockObject
      */
-    private function createRealUserWithLoader(
-        array $values,
-        EntityLoader $loader,
-        bool $partiallyLoaded,
-    ): User {
-        $userDefs = [
-            'attributes' => [
-                'id' => ['type' => AttributeType::ID],
-                'name' => ['type' => AttributeType::VARCHAR],
-                'userName' => ['type' => AttributeType::VARCHAR],
-                'isActive' => ['type' => AttributeType::BOOL],
-                'type' => ['type' => AttributeType::VARCHAR],
-            ],
-        ];
-
-        $ref = new ReflectionClass(User::class);
-        /** @var User $user */
-        $user = $ref->newInstanceWithoutConstructor();
-
-        (new ReflectionMethod(BaseEntity::class, '__construct'))->invoke(
-            $user,
-            User::ENTITY_TYPE,
-            $userDefs,
-            $this->entityManager,
-            null,
-            null,
-            $loader,
-        );
-        (new ReflectionProperty(Person::class, 'helper'))->setValue(
-            $user,
-            $this->createMock(OrmHelper::class),
-        );
-
-        $user->setMultiple($values);
-        $user->setAsNotNew();
-        $user->setAsFetched();
-
-        if ($partiallyLoaded) {
-            $user->setAsPartiallyLoaded();
-        }
-
-        return $user;
-    }
-
-    public function testPrepareCollectionDoesNotUseSthOrNarrowSelectForCustomAccessCheckerScopes(): void
-    {
-        $this->setDefs([
-            'Account' => [
-                'relations' => [
-                    'assignedUsers' => [
-                        'type' => RelationType::MANY_MANY,
-                        'entity' => User::ENTITY_TYPE,
-                    ],
-                    'teams' => [
-                        'type' => RelationType::MANY_MANY,
-                        'entity' => 'Team',
-                    ],
-                    'customSecrets' => [
-                        'type' => RelationType::MANY_MANY,
-                        'entity' => 'CustomSecret',
-                    ],
-                ],
-            ],
-            User::ENTITY_TYPE => [
-                'attributes' => [
-                    'id' => ['type' => AttributeType::ID],
-                    'name' => ['type' => AttributeType::VARCHAR],
-                    'isActive' => ['type' => AttributeType::BOOL],
-                    'type' => ['type' => AttributeType::VARCHAR],
-                ],
-            ],
-            'Team' => [
-                'attributes' => [
-                    'id' => ['type' => AttributeType::ID],
-                    'name' => ['type' => AttributeType::VARCHAR],
-                ],
-            ],
-            'CustomSecret' => [
-                'attributes' => [
-                    'id' => ['type' => AttributeType::ID],
-                    'name' => ['type' => AttributeType::VARCHAR],
-                    'secretFlag' => ['type' => AttributeType::BOOL],
-                ],
-            ],
-        ]);
-
-        $note = $this->createNote('n-custom-acl', Note::TYPE_UPDATE, 'Account', 'acc1', (object) [
-            'fields' => ['assignedUsers', 'teams', 'customSecrets'],
-            'attributes' => (object) [
-                'was' => (object) [
-                    'assignedUsersIds' => ['u-active', 'u-inactive'],
-                    'teamsIds' => ['t-1'],
-                    'customSecretsIds' => ['cs-1'],
-                ],
-            ],
-        ]);
-
-        $this->fieldUtil
-            ->method('getFieldType')
-            ->willReturnMap([
-                ['Account', 'assignedUsers', FieldType::LINK_MULTIPLE],
-                ['Account', 'teams', FieldType::LINK_MULTIPLE],
-                ['Account', 'customSecrets', FieldType::LINK_MULTIPLE],
-                [User::ENTITY_TYPE, 'name', FieldType::VARCHAR],
-                ['Team', 'name', FieldType::VARCHAR],
-                ['CustomSecret', 'name', FieldType::VARCHAR],
-            ]);
-
-        $entityLoader = $this->createMock(EntityLoader::class);
-        $entityLoader->expects($this->never())->method('load');
-
-        $viewer = $this->createRealUserWithLoader(
-            ['id' => 'viewer-1', 'name' => 'Regular Viewer', 'isActive' => true, 'type' => User::TYPE_REGULAR],
-            $entityLoader,
-            partiallyLoaded: false,
-        );
-
-        $aclManager = $this->createMock(AclManager::class);
-        $defaultChecker = new DefaultAccessChecker(
-            $aclManager,
-            $this->createMock(Config::class),
-            new ScopeChecker(),
-        );
-        $userAccessChecker = new UserAccessChecker($defaultChecker, $aclManager);
-        $userScopeData = ScopeData::fromRaw((object) [
-            Table::ACTION_READ => Table::LEVEL_ALL,
-        ]);
-
+    private function createAclMock(
+        string $entityType,
+        bool $scopeReadAllowed,
+        string $readLevel = Table::LEVEL_ALL,
+        array $forbiddenFields = [],
+        array $forbiddenAttrs = [],
+        array $deniedFields = [],
+        array $deniedEntities = [],
+    ): Acl {
         $acl = $this->createMock(Acl::class);
-        $acl->method('getLevel')->willReturn(Table::LEVEL_ALL);
-        $acl->method('checkField')->willReturn(true);
-        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
-        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
         $acl->method('tryCheck')->willReturnCallback(
-            static function (mixed $subject, ?string $action = null) use ($userAccessChecker, $viewer, $userScopeData): bool {
-                if ($subject instanceof User) {
-                    return $userAccessChecker->checkEntityRead($viewer, $subject, $userScopeData);
+            static function (mixed $subject, ?string $action = null) use (
+                $entityType,
+                $scopeReadAllowed,
+                $deniedEntities,
+            ): bool {
+                if ($subject === $entityType) {
+                    return $scopeReadAllowed;
+                }
+
+                if ($subject instanceof Entity) {
+                    return !in_array($subject, $deniedEntities, true);
                 }
 
                 return true;
             }
         );
+        $acl->method('getLevel')->with($entityType, Table::ACTION_READ)->willReturn($readLevel);
+        $acl->method('getScopeForbiddenFieldList')->with($entityType, Table::ACTION_READ)->willReturn($forbiddenFields);
+        $acl->method('getScopeForbiddenAttributeList')->with($entityType, Table::ACTION_READ)->willReturn($forbiddenAttrs);
+        $acl->method('checkField')->willReturnCallback(
+            static fn (string $scope, string $field, ?string $action = null): bool =>
+                !($scope === $entityType && in_array($field, $deniedFields, true))
+        );
 
-        // User repo: if select() is called, simulate real ORM returning partially-loaded User entities (id+name only),
-        // which triggers EntityLoader::load() when User\AccessChecker reads isActive/type!
-        $makeUserBuilder = function (bool $narrowed) use ($entityLoader): RDBSelectBuilder {
-            $builder = $this->createMock(RDBSelectBuilder::class);
-            $builder->method('where')->willReturnSelf();
-            $builder->expects($this->never())->method('sth');
-            $builder->method('find')->willReturnCallback(function () use ($narrowed, $entityLoader): EntityCollection {
-                if ($narrowed) {
-                    return new EntityCollection([
-                        $this->createRealUserWithLoader(['id' => 'u-active', 'name' => 'Active User'], $entityLoader, partiallyLoaded: true),
-                        $this->createRealUserWithLoader(['id' => 'u-inactive', 'name' => 'Inactive User'], $entityLoader, partiallyLoaded: true),
-                    ], User::ENTITY_TYPE);
-                }
+        return $acl;
+    }
 
-                return new EntityCollection([
-                    $this->createRealUserWithLoader(
-                        ['id' => 'u-active', 'name' => 'Active User', 'isActive' => true, 'type' => User::TYPE_REGULAR],
-                        $entityLoader,
-                        partiallyLoaded: false,
-                    ),
-                    $this->createRealUserWithLoader(
-                        ['id' => 'u-inactive', 'name' => 'Inactive User', 'isActive' => false, 'type' => User::TYPE_REGULAR],
-                        $entityLoader,
-                        partiallyLoaded: false,
-                    ),
-                ], User::ENTITY_TYPE);
-            });
+    /**
+     * @param string[] $expectedIds
+     * @param Entity[] $entities
+     */
+    private function mockRepositoryFind(
+        string $foreignEntityType,
+        array $expectedIds,
+        array $entities,
+        bool $expectNarrowSelect,
+    ): void {
+        $collection = new EntityCollection($entities, $foreignEntityType);
 
-            return $builder;
-        };
+        $rdbSelectBuilder = $this->createMock(RDBSelectBuilder::class);
 
-        $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->method('select')->willReturnCallback(static fn (): RDBSelectBuilder => $makeUserBuilder(true));
-        $userRepo->method('where')->willReturnCallback(static fn (): RDBSelectBuilder => $makeUserBuilder(false));
-
-        // Normal scope (Team): still narrows select(['id', 'name']) under LEVEL_ALL, and must NOT call sth().
-        $teamBuilder = $this->createMock(RDBSelectBuilder::class);
-        $teamBuilder->expects($this->once())->method('where')->with(['id' => ['t-1']])->willReturnSelf();
-        $teamBuilder->expects($this->never())->method('sth');
-        $teamBuilder->method('find')->willReturn(new EntityCollection([
-            $this->createForeignEntity('Team', 't-1', 'Alpha Team'),
-        ], 'Team'));
-
-        $teamRepo = $this->createMock(RDBRepository::class);
-        $teamRepo->expects($this->once())->method('select')->with(['id', 'name'])->willReturn($teamBuilder);
-
-        // Custom metadata scope (CustomSecret): has aclDefs.CustomSecret.accessCheckerClassName -> must NOT narrow select() or call sth().
-        $customBuilder = $this->createMock(RDBSelectBuilder::class);
-        $customBuilder->expects($this->never())->method('sth');
-        $customBuilder->method('find')->willReturn(new EntityCollection([
-            $this->createForeignEntity('CustomSecret', 'cs-1', 'Secret One'),
-        ], 'CustomSecret'));
-
-        $customRepo = $this->createMock(RDBRepository::class);
-        $customRepo->expects($this->never())->method('select');
-        $customRepo->expects($this->once())->method('where')->with(['id' => ['cs-1']])->willReturn($customBuilder);
-
-        $this->entityManager->method('hasRepository')->willReturn(true);
-        $this->entityManager
-            ->method('getRepository')
-            ->willReturnMap([
-                [User::ENTITY_TYPE, $userRepo],
-                ['Team', $teamRepo],
-                ['CustomSecret', $customRepo],
-            ]);
-
-        $metadata = $this->createMock(Metadata::class);
-        $metadata->method('get')->willReturnCallback(static function (mixed $key): mixed {
-            if ($key === ['aclDefs', 'CustomSecret', 'accessCheckerClassName']) {
-                return 'Custom\\Acl\\CustomSecret\\AccessChecker';
-            }
-
-            if ($key === ['aclDefs', User::ENTITY_TYPE, 'accessCheckerClassName']) {
-                return UserAccessChecker::class;
-            }
-
-            return null;
-        });
-
-        $helper = new NoteHelper($this->entityManager, $this->fieldUtil);
-        $helper->setAcl($acl);
-
-        if (method_exists($helper, 'setMetadata')) {
-            $helper->setMetadata($metadata);
+        if ($expectNarrowSelect) {
+            $rdbSelectBuilder->expects($this->once())
+                ->method('select')
+                ->with([Attribute::ID, Field::NAME])
+                ->willReturnSelf();
+        } else {
+            $rdbSelectBuilder->expects($this->never())->method('select');
         }
 
-        $helper->prepareCollection([$note]);
+        $rdbSelectBuilder->expects($this->once())
+            ->method('find')
+            ->willReturn($collection);
 
-        $was = $note->getData()->attributes->was;
-        $this->assertSame('Active User', $was->assignedUsersNames->{'u-active'});
-        $this->assertObjectNotHasProperty('u-inactive', $was->assignedUsersNames);
-        $this->assertSame('Alpha Team', $was->teamsNames->{'t-1'});
-        $this->assertSame('Secret One', $was->customSecretsNames->{'cs-1'});
-    }
-
-    public function testPrepareSingleNoteRespectsNotStorableNamelessAndSqlSelectabilityUnderLevelAll(): void
-    {
-        $note = $this->createNote('n-single-1', Note::TYPE_UPDATE, 'Account', 'acc1', (object) [
-            'fields' => ['computedItems', 'sqlItems', 'namelessItems'],
-            'attributes' => (object) [
-                'was' => (object) [
-                    'computedItemsIds' => ['ci1'],
-                    'sqlItemsIds' => ['si1'],
-                    'namelessItemsIds' => ['nl1'],
-                ],
-            ],
-        ]);
-
-        $this->fieldUtil
-            ->method('getFieldType')
-            ->willReturnMap([
-                ['Account', 'computedItems', FieldType::LINK_MULTIPLE],
-                ['Account', 'sqlItems', FieldType::LINK_MULTIPLE],
-                ['Account', 'namelessItems', FieldType::LINK_MULTIPLE],
-            ]);
-
-        // ComputedItem has notStorable=true without select -> single-note prepare() MUST NOT call select(['id', 'name']).
-        $computedBuilder = $this->createMock(RDBSelectBuilder::class);
-        $computedBuilder->expects($this->never())->method('select');
-        $computedBuilder->method('find')->willReturn(new EntityCollection([
-            $this->createForeignEntity('ComputedItem', 'ci1', 'Computed Name'),
-        ]));
-
-        $computedRepo = $this->createMock(RDBRepository::class);
-        $computedRepo->expects($this->once())->method('where')->with(['id' => ['ci1']])->willReturn($computedBuilder);
-
-        // SqlItem has notStorable=true WITH select -> MAY narrow select(['id', 'name']).
-        $sqlBuilder = $this->createMock(RDBSelectBuilder::class);
-        $sqlBuilder->expects($this->once())->method('select')->with(['id', 'name'])->willReturnSelf();
-        $sqlBuilder->method('find')->willReturn(new EntityCollection([
-            $this->createForeignEntity('SqlItem', 'si1', 'SQL Name'),
-        ]));
-
-        $sqlRepo = $this->createMock(RDBRepository::class);
-        $sqlRepo->expects($this->once())->method('where')->with(['id' => ['si1']])->willReturn($sqlBuilder);
-
-        // NamelessItem has NO name attribute -> MUST select(['id']) only and assign null.
-        $namelessEntity = new CoreEntity('NamelessItem', [
-            'attributes' => ['id' => ['type' => AttributeType::ID]],
-        ]);
-        $namelessEntity->set('id', 'nl1');
-
-        $namelessBuilder = $this->createMock(RDBSelectBuilder::class);
-        $namelessBuilder->expects($this->once())->method('select')->with(['id'])->willReturnSelf();
-        $namelessBuilder->method('find')->willReturn(new EntityCollection([$namelessEntity]));
-
-        $namelessRepo = $this->createMock(RDBRepository::class);
-        $namelessRepo->expects($this->once())->method('where')->with(['id' => ['nl1']])->willReturn($namelessBuilder);
-
-        $this->entityManager
-            ->method('getRDBRepository')
-            ->willReturnMap([
-                ['ComputedItem', $computedRepo],
-                ['SqlItem', $sqlRepo],
-                ['NamelessItem', $namelessRepo],
-            ]);
-
-        $this->helper->prepare($note);
-
-        $was = $note->getData()->attributes->was;
-        $this->assertSame('Computed Name', $was->computedItemsNames->ci1);
-        $this->assertSame('SQL Name', $was->sqlItemsNames->si1);
-        $this->assertTrue(property_exists($was->namelessItemsNames, 'nl1'));
-        $this->assertNull($was->namelessItemsNames->nl1);
-    }
-
-    public function testCanNarrowSelectFailsClosedWhenMetadataNotInjected(): void
-    {
-        $batchNote = $this->createNote('n-no-meta-batch', Note::TYPE_UPDATE, 'Account', 'acc1', (object) [
-            'fields' => ['teams'],
-            'attributes' => (object) [
-                'was' => (object) [
-                    'teamsIds' => ['t1'],
-                ],
-            ],
-        ]);
-        $singleNote = $this->createNote('n-no-meta-single', Note::TYPE_UPDATE, 'Account', 'acc1', (object) [
-            'fields' => ['teams'],
-            'attributes' => (object) [
-                'was' => (object) [
-                    'teamsIds' => ['t1'],
-                ],
-            ],
-        ]);
-
-        $this->fieldUtil
-            ->method('getFieldType')
-            ->willReturnMap([
-                ['Account', 'teams', FieldType::LINK_MULTIPLE],
-                ['Team', 'name', FieldType::VARCHAR],
-            ]);
-
-        $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturn(true);
-        $acl->method('checkField')->willReturn(true);
-        $acl->method('getLevel')->willReturn(Table::LEVEL_ALL);
-        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
-        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
-
-        $batchBuilder = $this->createMock(RDBSelectBuilder::class);
-        $batchBuilder->expects($this->never())->method('select');
-        $batchBuilder->method('find')->willReturn(new EntityCollection([
-            $this->createForeignEntity('Team', 't1', 'Team One'),
-        ]));
-
-        $singleBuilder = $this->createMock(RDBSelectBuilder::class);
-        $singleBuilder->expects($this->never())->method('select');
-        $singleBuilder->method('find')->willReturn(new EntityCollection([
-            $this->createForeignEntity('Team', 't1', 'Team One'),
-        ]));
-
-        $teamRepo = $this->createMock(RDBRepository::class);
-        $teamRepo->expects($this->never())->method('select');
-        $teamRepo
-            ->expects($this->exactly(2))
+        $repository = $this->createMock(RDBRepository::class);
+        $repository->expects($this->once())
             ->method('where')
-            ->with(['id' => ['t1']])
-            ->willReturnOnConsecutiveCalls($batchBuilder, $singleBuilder);
+            ->with([Attribute::ID => $expectedIds])
+            ->willReturn($rdbSelectBuilder);
 
-        $this->entityManager->method('hasRepository')->willReturn(true);
-        $this->entityManager->method('getRepository')->with('Team')->willReturn($teamRepo);
-        $this->entityManager->method('getRDBRepository')->with('Team')->willReturn($teamRepo);
+        $this->entityManager->expects($this->once())
+            ->method('getRDBRepository')
+            ->with($foreignEntityType)
+            ->willReturn($repository);
+    }
 
-        // Intentionally do NOT call setMetadata() -> must fail closed and skip narrow SELECT.
-        $helperWithoutMetadata = new NoteHelper($this->entityManager, $this->fieldUtil);
-        $helperWithoutMetadata->setAcl($acl);
+    private function createRecordEntity(string $id, string $name): Entity
+    {
+        $entity = $this->createMock(Entity::class);
+        $entity->method('getId')->willReturn($id);
+        $entity->method('get')->with(Field::NAME)->willReturn($name);
 
-        $helperWithoutMetadata->prepareCollection([$batchNote]);
-        $helperWithoutMetadata->prepare($singleNote);
-
-        $this->assertSame('Team One', $batchNote->getData()->attributes->was->teamsNames->t1);
-        $this->assertSame('Team One', $singleNote->getData()->attributes->was->teamsNames->t1);
+        return $entity;
     }
 }

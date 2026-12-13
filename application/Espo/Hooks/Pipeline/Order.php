@@ -35,12 +35,11 @@ use Espo\Entities\Pipeline;
 use Espo\Tools\Pipeline\MoveService;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
-use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Expression as Expr;
-use Espo\ORM\Query\Part\Order as OrderPart;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Repository\Option\RemoveOptions;
 use Espo\ORM\Repository\Option\SaveOptions;
+use PDO;
 
 /**
  * @implements BeforeSave<Pipeline>
@@ -48,6 +47,8 @@ use Espo\ORM\Repository\Option\SaveOptions;
  */
 class Order implements BeforeSave, AfterRemove
 {
+    private const int MAX_ORDER_VALUE = 2147483647;
+
     public function __construct(
         private EntityManager $entityManager,
         private MoveService $moveService,
@@ -59,15 +60,15 @@ class Order implements BeforeSave, AfterRemove
             return;
         }
 
-        $entityType = $entity->getTargetEntityType();
+        $entityType = $entity->get(Pipeline::FIELD_ENTITY_TYPE);
+
+        if (!is_string($entityType) || $entityType === '') {
+            return;
+        }
 
         $query = SelectBuilder::create()
             ->from(Pipeline::ENTITY_TYPE)
             ->select(Expr::max(Expr::column(Pipeline::FIELD_ORDER)), 'max')
-            ->select(Attribute::ID)
-            ->group(Attribute::ID)
-            ->limit(0, 1)
-            ->order(Expr::max(Expr::column(Pipeline::FIELD_ORDER)), OrderPart::DESC)
             ->where([
                 Pipeline::FIELD_ENTITY_TYPE => $entityType,
             ])
@@ -75,12 +76,27 @@ class Order implements BeforeSave, AfterRemove
 
         $sth = $this->entityManager->getQueryExecutor()->execute($query);
 
-        $row = $sth->fetch();
+        $row = $sth->fetch(PDO::FETCH_ASSOC);
+        $sth->closeCursor();
 
-        $order = $row ? $row['max'] : 0;
-        $order ++;
+        $max = is_array($row) && $row['max'] !== null
+            ? (int) $row['max']
+            : 0;
 
-        $entity->set(Pipeline::FIELD_ORDER, $order);
+        if ($max >= self::MAX_ORDER_VALUE) {
+            $this->moveService->reOrder(Pipeline::class);
+
+            $sth = $this->entityManager->getQueryExecutor()->execute($query);
+
+            $row = $sth->fetch(PDO::FETCH_ASSOC);
+            $sth->closeCursor();
+
+            $max = is_array($row) && $row['max'] !== null
+                ? (int) $row['max']
+                : 0;
+        }
+
+        $entity->set(Pipeline::FIELD_ORDER, $max + 1);
     }
 
     public function afterRemove(Entity $entity, RemoveOptions $options): void

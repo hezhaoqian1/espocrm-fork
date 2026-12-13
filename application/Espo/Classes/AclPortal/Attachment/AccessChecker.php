@@ -96,6 +96,13 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         $hasRelatedId = is_string($relatedId) && $relatedId !== '';
         $hasRelatedType = is_string($relatedType) && $relatedType !== '';
 
+        if (
+            ($hasParentId && $hasRelatedType && !$hasRelatedId) ||
+            ($hasRelatedId && $hasParentType && !$hasParentId)
+        ) {
+            return false;
+        }
+
         $related = null;
 
         if ($hasParentId) {
@@ -138,15 +145,29 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return false;
         }
 
+        $targetField = $entity->getTargetField();
+
         if ($related !== null) {
             if ($related instanceof Note) {
                 if (!$this->checkEntityReadNoteParent($user, $related, $entity)) {
                     return false;
                 }
-            } elseif (!$this->aclManager->tryCheck($user, $related, Table::ACTION_READ)) {
-                return false;
-            } elseif ($related instanceof Email && !$this->canReadEmailAttachmentByRole($user, $entity)) {
-                return false;
+            } else {
+                if (!$this->aclManager->tryCheck($user, $related, Table::ACTION_READ)) {
+                    return false;
+                }
+
+                if (
+                    is_string($targetField) &&
+                    $targetField !== '' &&
+                    !$this->aclManager->checkField($user, $related->getEntityType(), $targetField, Table::ACTION_READ)
+                ) {
+                    return false;
+                }
+
+                if ($related instanceof Email && !$this->canReadEmailAttachmentByRole($user, $entity)) {
+                    return false;
+                }
             }
         }
 
@@ -155,13 +176,13 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         }
 
         if ($this->aclManager->tryCheck($user, $parent, Table::ACTION_READ)) {
-            $targetField = $entity->getTargetField();
-
             if (is_string($targetField) && $targetField !== '') {
                 if (!$this->aclManager->checkField($user, $parent->getEntityType(), $targetField, Table::ACTION_READ)) {
                     return false;
                 }
-            } elseif ($parent instanceof Email && !$this->canReadEmailAttachmentByRole($user, $entity)) {
+            }
+
+            if ($parent instanceof Email && !$this->canReadEmailAttachmentByRole($user, $entity)) {
                 return false;
             }
 
@@ -409,8 +430,11 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
 
     private function hasMandatoryAccessControlFilter(string $entityType): bool
     {
-        return $this->metadata !== null &&
-            !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']));
+        if ($this->metadata === null) {
+            return true;
+        }
+
+        return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']));
     }
 
     private function isValidRdbEntityType(string $entityType): bool

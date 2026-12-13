@@ -30,6 +30,8 @@
 namespace tests\unit\Espo\Classes\MassAction\Email;
 
 use Espo\Classes\MassAction\Email\MoveToFolder;
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\MassAction\Data;
@@ -421,6 +423,10 @@ class MoveToFolderTest extends TestCase
             $groupService,
             $groupDeps['user'],
         );
+        $groupAcl = $this->createMock(Acl::class);
+        $groupAcl->method('checkScope')->with(GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
+        $groupAcl->method('checkEntityRead')->with($groupFolder)->willReturn(true);
+        $groupAction->setAcl($groupAcl);
 
         $groupResult = $groupAction->process(
             Params::createWithIds(Email::ENTITY_TYPE, ['e-3']),
@@ -513,7 +519,7 @@ class MoveToFolderTest extends TestCase
         );
     }
 
-    public function testRethrowsQueryBuilderBadRequestOrForbiddenAsRuntimeException(): void
+    public function testPropagatesQueryBuilderBadRequestOrForbiddenDirectly(): void
     {
         $yielded = 0;
         $deps = $this->createDependencies($this->createStreamingEmailCollection([], $yielded));
@@ -531,7 +537,7 @@ class MoveToFolderTest extends TestCase
             $deps['user'],
         );
 
-        $this->expectException(RuntimeException::class);
+        $this->expectException(Forbidden::class);
         $this->expectExceptionMessage('No access to query.');
 
         $action->process(

@@ -56,7 +56,7 @@ class Lead extends Record
         $id = $data->id ?? null;
         $records = $data->records ?? (object) [];
 
-        if (!$id) {
+        if (!is_string($id) || $id === '') {
             throw new BadRequest();
         }
 
@@ -67,10 +67,18 @@ class Lead extends Record
         $recordsPayload = Values::create();
 
         foreach (get_object_vars($records) as $entityType => $payload) {
+            if (!$payload instanceof stdClass) {
+                throw new BadRequest();
+            }
+
             $recordsPayload = $recordsPayload->with($entityType, $payload);
         }
 
         $skipDuplicateCheck = $data->skipDuplicateCheck ?? false;
+
+        if (!is_bool($skipDuplicateCheck)) {
+            throw new BadRequest();
+        }
 
         $params = new ConvertParams($skipDuplicateCheck);
 
@@ -89,7 +97,7 @@ class Lead extends Record
     {
         $data = $request->getParsedBody();
 
-        if (empty($data->id)) {
+        if (!isset($data->id) || !is_string($data->id) || $data->id === '') {
             throw new BadRequest();
         }
 

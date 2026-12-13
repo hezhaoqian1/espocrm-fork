@@ -38,11 +38,19 @@ use Espo\Core\Job\QueueProcessor\Params;
 use Espo\Core\Job\QueueProcessor\Picker;
 use Espo\Core\Job\QueueUtil;
 use Espo\Core\ORM\EntityManager;
+use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Entities\Job;
+use Espo\ORM\Exceptions\DeadlockException;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\UpdateBuilder;
+use Espo\ORM\SthCollection;
 use Spatie\Async\Pool as AsyncPool;
+use Throwable;
 
 class ProcessPoolQueueProcessor implements QueueProcessor
 {
+    private const int MAX_LOCK_ATTEMPT_COUNT = 4;
+
     public function __construct(
         private QueueUtil $queueUtil,
         private AsyncPoolFactory $asyncPoolFactory,
@@ -53,43 +61,112 @@ class ProcessPoolQueueProcessor implements QueueProcessor
 
     public function process(Params $params): void
     {
-        $noLock = $this->skipLock($params);
+        $skipLock = $this->skipLock($params);
+        $noTableLocking = $this->configDataProvider->noTableLocking();
 
         $pool = $this->asyncPoolFactory->create();
 
-        foreach ($this->picker->pick($params) as $job) {
-            $this->processJob($noLock, $job, $pool);
+        $jobList = $this->picker->pick($params);
+
+        if ($jobList instanceof SthCollection) {
+            $jobList = iterator_to_array($jobList, false);
         }
 
-        $pool->wait();
+        try {
+            foreach ($jobList as $job) {
+                $this->processJob($skipLock, $noTableLocking, $job, $pool);
+            }
+        } finally {
+            $pool->wait();
+        }
     }
 
-    private function processJob(bool $noLock, Job $job, AsyncPool $pool): void
+    private function processJob(bool $skipLock, bool $noTableLocking, Job $job, AsyncPool $pool): void
     {
-        $lockTable = !$noLock && $job->getScheduledJobId();
+        $lockTable = !$skipLock && !$noTableLocking && $job->getScheduledJobId();
 
         if ($lockTable) {
-            // MySQL doesn't allow to lock non-existent rows. We resort to locking an entire table.
-            $this->entityManager->getLocker()->lockExclusive(Job::ENTITY_TYPE);
-        }
-
-        $skip = $this->toSkip($noLock, $job);
-
-        if ($skip) {
-            if ($lockTable) {
-                $this->entityManager->getLocker()->rollback();
+            if (!$this->claimJobWithTableLock($job)) {
+                return;
             }
+
+            $this->runJob($job, $pool);
 
             return;
         }
 
-        $this->prepareJob($job);
+        if (!$skipLock) {
+            /** @var bool $prepared */
+            $prepared = $this->entityManager
+                ->getTransactionManager()
+                ->run(function () use ($job): bool {
+                    if ($this->toSkip(false, $job)) {
+                        return false;
+                    }
 
-        if ($lockTable) {
-            $this->entityManager->getLocker()->commit();
+                    return $this->prepareJob($job);
+                });
+
+            if (!$prepared) {
+                return;
+            }
+
+            $this->runJob($job, $pool);
+
+            return;
+        }
+
+        if ($this->toSkip(true, $job)) {
+            return;
+        }
+
+        if (!$this->prepareJob($job)) {
+            return;
         }
 
         $this->runJob($job, $pool);
+    }
+
+    private function claimJobWithTableLock(Job $job): bool
+    {
+        $locker = $this->entityManager->getLocker();
+
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                // MySQL doesn't allow to lock non-existent rows. We resort to locking an entire table.
+                $locker->lockExclusive(Job::ENTITY_TYPE);
+
+                if ($this->toSkip(false, $job) || !$this->prepareJob($job)) {
+                    $locker->rollback();
+
+                    return false;
+                }
+
+                $locker->commit();
+
+                return true;
+            } catch (DeadlockException $e) {
+                if ($locker->isLocked()) {
+                    try {
+                        $locker->rollback();
+                    } catch (Throwable) {
+                    }
+                }
+
+                if ($attempt >= self::MAX_LOCK_ATTEMPT_COUNT) {
+                    throw $e;
+                }
+            } catch (Throwable $e) {
+                if ($locker->isLocked()) {
+                    try {
+                        $locker->rollback();
+                    } catch (Throwable) {
+                    }
+                }
+
+                throw $e;
+            }
+        }
     }
 
     private function toSkip(bool $noLock, Job $job): bool
@@ -105,14 +182,28 @@ class ProcessPoolQueueProcessor implements QueueProcessor
         return false;
     }
 
-    private function prepareJob(Job $job): void
+    private function prepareJob(Job $job): bool
     {
-        $job
-            // Needed for failing not started.
-            ->setStartedAtNow()
-            ->setStatus(Status::READY);
+        $now = DateTimeUtil::getSystemNowString();
 
-        $this->entityManager->saveEntity($job);
+        $update = UpdateBuilder::create()
+            ->in(Job::ENTITY_TYPE)
+            ->set([
+                Job::FIELD_STATUS => Status::READY,
+                // Needed for failing not started.
+                'startedAt' => $now,
+                'modifiedAt' => $now,
+            ])
+            ->where([
+                Attribute::ID => $job->getId(),
+                Job::FIELD_STATUS => Status::PENDING,
+                Attribute::DELETED => false,
+            ])
+            ->build();
+
+        $sth = $this->entityManager->getQueryExecutor()->execute($update);
+
+        return $sth->rowCount() > 0;
     }
 
     private function runJob(Job $job, AsyncPool $pool): void
@@ -126,7 +217,6 @@ class ProcessPoolQueueProcessor implements QueueProcessor
     {
         return
             $params->getGroup() !== null ||
-            $params->getQueue() !== null ||
-            $this->configDataProvider->noTableLocking();
+            $params->getQueue() !== null;
     }
 }

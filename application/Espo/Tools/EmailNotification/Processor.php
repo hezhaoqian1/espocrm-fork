@@ -976,7 +976,7 @@ class Processor
             return;
         }
 
-        $noteForUser = $this->cloneNoteForUser($note);
+        $noteForUser = $this->cloneNoteForUser($note, alwaysClone: true);
         $this->noteAccessControl->apply($noteForUser, $user);
         $noteData = $noteForUser->getData();
 
@@ -2212,7 +2212,7 @@ class Processor
         return $this->entityManager->getEntityById(Note::ENTITY_TYPE, $noteId);
     }
 
-    private function getEmailById(string $emailId): ?Email
+    private function getEmailById(string $emailId): ?Entity
     {
         $key = "\0" . $emailId;
 
@@ -2220,7 +2220,6 @@ class Processor
             return $this->preloadedEmails[$key] ?? null;
         }
 
-        /** @var ?Email */
         return $this->entityManager->getEntityById(Email::ENTITY_TYPE, $emailId);
     }
 
@@ -2334,8 +2333,12 @@ class Processor
         return $note->getSuperParent();
     }
 
-    private function cloneNoteForUser(Note $note): Note
+    private function cloneNoteForUser(Note $note, bool $alwaysClone = false): Note
     {
+        if (!$alwaysClone && !$this->isInProcessRun) {
+            return $note;
+        }
+
         $cloned = clone $note;
 
         if ($cloned->has('data')) {
@@ -2364,7 +2367,7 @@ class Processor
         return $this->templateCache[$key];
     }
 
-    private function isUserEmailRecipient(User $user, Email $emailSubject): bool
+    private function isUserEmailRecipient(User $user, Entity $emailSubject): bool
     {
         $userId = $user->hasId() ? $user->getId() : null;
         $emailId = $emailSubject->hasId() ? $emailSubject->getId() : null;

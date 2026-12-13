@@ -29,6 +29,7 @@
 
 namespace Espo\Classes\Record\User;
 
+use Espo\Core\Acl;
 use Espo\Core\Authentication\Logins\Hmac;
 use Espo\Core\Record\Output\Filter;
 use Espo\Core\Utils\ApiKey;
@@ -41,8 +42,8 @@ use Espo\ORM\Entity;
 class OutputFilter implements Filter
 {
     public function __construct(
-        private User $user,
-        private ApiKey $apiKey
+        private ApiKey $apiKey,
+        private Acl $acl,
     ) {}
 
     public function filter(Entity $entity): void
@@ -58,8 +59,11 @@ class OutputFilter implements Filter
             return;
         }
 
-        if ($this->user->isEffectiveAdmin()) {
-            if ($entity->getAuthMethod() === Hmac::NAME) {
+        if ($this->acl->checkAdmin()) {
+            if (
+                !$entity->isPartiallyLoaded() &&
+                $entity->getAuthMethod() === Hmac::NAME
+            ) {
                 $secretKey = $this->apiKey->getSecretKeyForUserId($entity->getId());
 
                 $entity->set('secretKey', $secretKey);

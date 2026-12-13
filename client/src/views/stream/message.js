@@ -35,7 +35,7 @@ class MessageStreamView extends View {
     }
 
     setup() {
-        let template = this.options.messageTemplate;
+        let template = this.options.messageTemplate || '';
         const data = Espo.Utils.clone(this.options.messageData || {});
 
         this.dataForTemplate = {};

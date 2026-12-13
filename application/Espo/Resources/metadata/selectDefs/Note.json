@@ -5,5 +5,8 @@
     },
     "boolFilterClassNameMap": {
         "skipOwn": "Espo\\Classes\\Select\\Note\\BoolFilters\\SkipOwn"
+    },
+    "selectAttributesDependencyMap": {
+        "data": ["type", "parentType", "modifiedById", "relatedType", "relatedId"]
     }
 }
