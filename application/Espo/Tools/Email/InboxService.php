@@ -120,7 +120,11 @@ class InboxService
             return;
         }
 
-        if ($folderId !== null && $folderId !== '') {
+        if ($folderId !== null) {
+            if ($folderId === '') {
+                throw new Forbidden("No access to folder.");
+            }
+
             $personalFolder = $this->entityManager
                 ->getRDBRepositoryByClass(EmailFolder::class)
                 ->where([
@@ -349,27 +353,51 @@ class InboxService
 
     /**
      * @param string[] $idList
+     * @throws Forbidden
+     * @throws NotFound
      */
     public function markAsReadIdList(array $idList, ?string $userId = null): void
     {
+        $resolvedUserId = $userId ?? $this->user->getId();
+        $user = $this->getUser($resolvedUserId);
+
+        if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No read access to Email.");
+        }
+
         foreach ($idList as $id) {
-            $this->markAsRead($id, $userId);
+            $this->markAsRead($id, $resolvedUserId);
         }
     }
 
     /**
      * @param string[] $idList
+     * @throws Forbidden
+     * @throws NotFound
      */
     public function markAsNotReadIdList(array $idList, ?string $userId = null): void
     {
+        $resolvedUserId = $userId ?? $this->user->getId();
+        $user = $this->getUser($resolvedUserId);
+
+        if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No read access to Email.");
+        }
+
         foreach ($idList as $id) {
-            $this->markAsNotRead($id, $userId);
+            $this->markAsNotRead($id, $resolvedUserId);
         }
     }
 
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
     public function markAsRead(string $id, ?string $userId = null): void
     {
         $userId = $userId ?? $this->user->getId();
+        $user = $this->getUser($userId);
+        $this->getEmailForUser($id, $user);
 
         $update = $this->entityManager
             ->getQueryBuilder()
@@ -388,9 +416,15 @@ class InboxService
         $this->markNotificationAsRead($id, $userId);
     }
 
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
     public function markAsNotRead(string $id, ?string $userId = null): void
     {
         $userId = $userId ?? $this->user->getId();
+        $user = $this->getUser($userId);
+        $this->getEmailForUser($id, $user);
 
         $update = $this->entityManager
             ->getQueryBuilder()
@@ -409,27 +443,51 @@ class InboxService
 
     /**
      * @param string[] $idList
+     * @throws Forbidden
+     * @throws NotFound
      */
     public function markAsImportantIdList(array $idList, ?string $userId = null): void
     {
+        $resolvedUserId = $userId ?? $this->user->getId();
+        $user = $this->getUser($resolvedUserId);
+
+        if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No read access to Email.");
+        }
+
         foreach ($idList as $id) {
-            $this->markAsImportant($id, $userId);
+            $this->markAsImportant($id, $resolvedUserId);
         }
     }
 
     /**
      * @param string[] $idList
+     * @throws Forbidden
+     * @throws NotFound
      */
     public function markAsNotImportantIdList(array $idList, ?string $userId = null): void
     {
+        $resolvedUserId = $userId ?? $this->user->getId();
+        $user = $this->getUser($resolvedUserId);
+
+        if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No read access to Email.");
+        }
+
         foreach ($idList as $id) {
-            $this->markAsNotImportant($id, $userId);
+            $this->markAsNotImportant($id, $resolvedUserId);
         }
     }
 
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
     public function markAsImportant(string $id, ?string $userId = null): void
     {
         $userId = $userId ?? $this->user->getId();
+        $user = $this->getUser($userId);
+        $this->getEmailForUser($id, $user);
 
         $update = $this->entityManager
             ->getQueryBuilder()
@@ -446,9 +504,15 @@ class InboxService
         $this->entityManager->getQueryExecutor()->execute($update);
     }
 
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
     public function markAsNotImportant(string $id, ?string $userId = null): void
     {
         $userId = $userId ?? $this->user->getId();
+        $user = $this->getUser($userId);
+        $this->getEmailForUser($id, $user);
 
         $update = $this->entityManager
             ->getQueryBuilder()
@@ -465,9 +529,18 @@ class InboxService
         $this->entityManager->getQueryExecutor()->execute($update);
     }
 
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
     public function markAllAsRead(?string $userId = null): void
     {
         $userId = $userId ?? $this->user->getId();
+        $user = $this->getUser($userId);
+
+        if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No read access to Email.");
+        }
 
         $update = $this->entityManager
             ->getQueryBuilder()
