@@ -272,41 +272,69 @@ function Test-LiveReproSkipBuildPackageValid {
     if ($null -eq $fp -and -not [string]::IsNullOrWhiteSpace($RepoRootPath)) {
         $fp = Get-QaRepoBuildFingerprint -RepoRoot $RepoRootPath
     }
-    if ($null -ne $fp) {
-        $treeProp = $meta.PSObject.Properties['treeHash']
-        $metaTree = if ($null -ne $treeProp -and $null -ne $treeProp.Value) { [string]$treeProp.Value } else { '' }
-        if (
-            -not [string]::IsNullOrWhiteSpace([string]$fp.TreeHash) -and
-            ([string]::IsNullOrWhiteSpace($metaTree) -or $metaTree -ine [string]$fp.TreeHash)
-        ) {
-            return [PSCustomObject]@{
-                Valid  = $false
-                Reason = "Package treeHash '$metaTree' does not match current repo treeHash '$($fp.TreeHash)'."
-            }
+    if ($null -eq $fp) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = 'Unable to resolve repository build fingerprint (supply -ExpectedFingerprint or -RepoRootPath); refusing -SkipBuild.'
         }
+    }
 
-        $lockProp = $meta.PSObject.Properties['composerLockHash']
-        $metaLock = if ($null -ne $lockProp -and $null -ne $lockProp.Value) { [string]$lockProp.Value } else { '' }
-        if (
-            -not [string]::IsNullOrWhiteSpace([string]$fp.ComposerLockHash) -and
-            ([string]::IsNullOrWhiteSpace($metaLock) -or $metaLock -ine [string]$fp.ComposerLockHash)
-        ) {
-            return [PSCustomObject]@{
-                Valid  = $false
-                Reason = "Package composerLockHash '$metaLock' does not match current composer.lock hash '$($fp.ComposerLockHash)'."
-            }
+    $gitAvailProp = $fp.PSObject.Properties['GitAvailable']
+    if ($null -eq $gitAvailProp -or ($gitAvailProp.Value -isnot [bool]) -or (-not $gitAvailProp.Value)) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = 'Repository Git fingerprint is unavailable (GitAvailable=false); refusing -SkipBuild.'
         }
+    }
 
-        $vendorProp = $meta.PSObject.Properties['vendorInstalledHash']
-        $metaVendor = if ($null -ne $vendorProp -and $null -ne $vendorProp.Value) { [string]$vendorProp.Value } else { '' }
-        if (
-            -not [string]::IsNullOrWhiteSpace([string]$fp.VendorInstalledHash) -and
-            ([string]::IsNullOrWhiteSpace($metaVendor) -or $metaVendor -ine [string]$fp.VendorInstalledHash)
-        ) {
-            return [PSCustomObject]@{
-                Valid  = $false
-                Reason = "Package vendorInstalledHash '$metaVendor' does not match current vendor/composer/installed.json hash '$($fp.VendorInstalledHash)'."
-            }
+    $fpTreeProp = $fp.PSObject.Properties['TreeHash']
+    $fpTree = if ($null -ne $fpTreeProp -and ($fpTreeProp.Value -is [string])) { $fpTreeProp.Value.Trim() } else { '' }
+    if ([string]::IsNullOrWhiteSpace($fpTree)) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = 'Current repository treeHash is missing/empty; refusing -SkipBuild.'
+        }
+    }
+    $treeProp = $meta.PSObject.Properties['treeHash']
+    $metaTree = if ($null -ne $treeProp -and ($treeProp.Value -is [string])) { $treeProp.Value.Trim() } else { '' }
+    if ([string]::IsNullOrWhiteSpace($metaTree) -or (-not [string]::Equals($metaTree, $fpTree, [System.StringComparison]::OrdinalIgnoreCase))) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = "Package treeHash '$metaTree' does not match current repo treeHash '$fpTree'."
+        }
+    }
+
+    $fpLockProp = $fp.PSObject.Properties['ComposerLockHash']
+    $fpLock = if ($null -ne $fpLockProp -and ($fpLockProp.Value -is [string])) { $fpLockProp.Value.Trim() } else { '' }
+    if ([string]::IsNullOrWhiteSpace($fpLock)) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = 'Current repository composerLockHash is missing/empty; refusing -SkipBuild.'
+        }
+    }
+    $lockProp = $meta.PSObject.Properties['composerLockHash']
+    $metaLock = if ($null -ne $lockProp -and ($lockProp.Value -is [string])) { $lockProp.Value.Trim() } else { '' }
+    if ([string]::IsNullOrWhiteSpace($metaLock) -or (-not [string]::Equals($metaLock, $fpLock, [System.StringComparison]::OrdinalIgnoreCase))) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = "Package composerLockHash '$metaLock' does not match current composer.lock hash '$fpLock'."
+        }
+    }
+
+    $fpVendorProp = $fp.PSObject.Properties['VendorInstalledHash']
+    $fpVendor = if ($null -ne $fpVendorProp -and ($fpVendorProp.Value -is [string])) { $fpVendorProp.Value.Trim() } else { '' }
+    if ([string]::IsNullOrWhiteSpace($fpVendor)) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = 'Current repository vendorInstalledHash is missing/empty; refusing -SkipBuild.'
+        }
+    }
+    $vendorProp = $meta.PSObject.Properties['vendorInstalledHash']
+    $metaVendor = if ($null -ne $vendorProp -and ($vendorProp.Value -is [string])) { $vendorProp.Value.Trim() } else { '' }
+    if ([string]::IsNullOrWhiteSpace($metaVendor) -or (-not [string]::Equals($metaVendor, $fpVendor, [System.StringComparison]::OrdinalIgnoreCase))) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = "Package vendorInstalledHash '$metaVendor' does not match current vendor/composer/installed.json hash '$fpVendor'."
         }
     }
 

@@ -372,52 +372,176 @@ function Get-JunitSummary {
 
 function Test-QaRepeatOutcomesDeterministic {
     param(
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Runs
+        [Parameter(Mandatory = $false)][AllowNull()][AllowEmptyCollection()][object[]]$Runs
     )
 
-    if ($Runs.Count -le 1) {
+    if ($null -eq $Runs -or $Runs.Count -eq 0) {
+        return $false
+    }
+
+    $isStrictInt = {
+        param($val)
+        return ($null -ne $val) -and (($val -is [int]) -or ($val -is [long]))
+    }
+
+    $validateAndExtractRun = {
+        param($runObj)
+        if ($null -eq $runObj) {
+            return $null
+        }
+        $reqProps = @('ExitCode', 'Total', 'Passed', 'Failed', 'Errors', 'Skipped', 'Signature', 'TestOutcomes', 'ParseError')
+        foreach ($p in $reqProps) {
+            if ($null -eq $runObj.PSObject.Properties[$p]) {
+                return $null
+            }
+        }
+        if (($runObj.ParseError -isnot [bool]) -or $runObj.ParseError) {
+            return $null
+        }
+        if (
+            (-not (& $isStrictInt $runObj.ExitCode)) -or
+            (-not (& $isStrictInt $runObj.Total)) -or
+            (-not (& $isStrictInt $runObj.Passed)) -or
+            (-not (& $isStrictInt $runObj.Failed)) -or
+            (-not (& $isStrictInt $runObj.Errors)) -or
+            (-not (& $isStrictInt $runObj.Skipped))
+        ) {
+            return $null
+        }
+        $rTotal = [long]$runObj.Total
+        $rPassed = [long]$runObj.Passed
+        $rFailed = [long]$runObj.Failed
+        $rErrors = [long]$runObj.Errors
+        $rSkipped = [long]$runObj.Skipped
+        if ($rTotal -le 0L -or $rPassed -lt 0L -or $rFailed -lt 0L -or $rErrors -lt 0L -or $rSkipped -lt 0L) {
+            return $null
+        }
+        if ($null -eq $runObj.Signature -or ($runObj.Signature -isnot [string])) {
+            return $null
+        }
+        $rawOutcomes = $runObj.TestOutcomes
+        if ($null -eq $rawOutcomes -or ($rawOutcomes -is [string])) {
+            return $null
+        }
+        $outcomesArr = @($rawOutcomes)
+        if ($outcomesArr.Count -le 0 -or [long]$outcomesArr.Count -ne $rTotal) {
+            return $null
+        }
+
+        $ocPassed = 0L
+        $ocFailed = 0L
+        $ocErrors = 0L
+        $ocSkipped = 0L
+        foreach ($oc in $outcomesArr) {
+            if ($null -eq $oc) {
+                return $null
+            }
+            $cProp = $oc.PSObject.Properties['class']
+            $nProp = $oc.PSObject.Properties['name']
+            $sProp = $oc.PSObject.Properties['status']
+            if (
+                $null -eq $cProp -or ($cProp.Value -isnot [string]) -or
+                $null -eq $nProp -or ($nProp.Value -isnot [string]) -or
+                $null -eq $sProp -or ($sProp.Value -isnot [string])
+            ) {
+                return $null
+            }
+            switch -Exact -CaseSensitive ($sProp.Value) {
+                'P'  { $ocPassed++ }
+                'F'  { $ocFailed++ }
+                'E'  { $ocErrors++ }
+                'FE' { $ocFailed++; $ocErrors++ }
+                'S'  { $ocSkipped++ }
+                default { return $null }
+            }
+        }
+        if ($ocPassed -ne $rPassed -or $ocFailed -ne $rFailed -or $ocErrors -ne $rErrors -or $ocSkipped -ne $rSkipped) {
+            return $null
+        }
+
+        $hasWec = $null -ne $runObj.PSObject.Properties['WorkerExitCodes']
+        $wecArr = $null
+        if ($hasWec) {
+            $rawWec = $runObj.WorkerExitCodes
+            if ($null -eq $rawWec -or ($rawWec -is [string])) {
+                return $null
+            }
+            $wecArr = @($rawWec)
+            if ($wecArr.Count -eq 0) {
+                return $null
+            }
+            foreach ($code in $wecArr) {
+                if (-not (& $isStrictInt $code)) {
+                    return $null
+                }
+            }
+        }
+
+        return [PSCustomObject]@{
+            ExitCode        = [long]$runObj.ExitCode
+            Total           = $rTotal
+            Passed          = $rPassed
+            Failed          = $rFailed
+            Errors          = $rErrors
+            Skipped         = $rSkipped
+            Signature       = [string]$runObj.Signature
+            TestOutcomes    = $outcomesArr
+            HasWorkerCodes  = $hasWec
+            WorkerExitCodes = $wecArr
+        }
+    }
+
+    $base = & $validateAndExtractRun $Runs[0]
+    if ($null -eq $base) {
+        return $false
+    }
+    if ($Runs.Count -eq 1) {
         return $true
     }
 
-    $base = $Runs[0]
-    if ([bool]$base.ParseError) {
-        return $false
-    }
-    $baseOutcomes = if ($base.PSObject.Properties['TestOutcomes'] -and $null -ne $base.TestOutcomes) { @($base.TestOutcomes) } else { $null }
-
     for ($i = 1; $i -lt $Runs.Count; $i++) {
-        $cur = $Runs[$i]
+        $cur = & $validateAndExtractRun $Runs[$i]
+        if ($null -eq $cur) {
+            return $false
+        }
         if (
-            [bool]$cur.ParseError -or
-            ([int]$cur.ExitCode -ne [int]$base.ExitCode) -or
-            ([int]$cur.Total -ne [int]$base.Total) -or
-            ([int]$cur.Passed -ne [int]$base.Passed) -or
-            ([int]$cur.Failed -ne [int]$base.Failed) -or
-            ([int]$cur.Errors -ne [int]$base.Errors) -or
-            ([int]$cur.Skipped -ne [int]$base.Skipped) -or
-            (-not [string]::Equals([string]$cur.Signature, [string]$base.Signature, [System.StringComparison]::Ordinal))
+            ($cur.ExitCode -ne $base.ExitCode) -or
+            ($cur.Total -ne $base.Total) -or
+            ($cur.Passed -ne $base.Passed) -or
+            ($cur.Failed -ne $base.Failed) -or
+            ($cur.Errors -ne $base.Errors) -or
+            ($cur.Skipped -ne $base.Skipped) -or
+            (-not [string]::Equals($cur.Signature, $base.Signature, [System.StringComparison]::Ordinal))
         ) {
             return $false
         }
 
-        $curOutcomes = if ($cur.PSObject.Properties['TestOutcomes'] -and $null -ne $cur.TestOutcomes) { @($cur.TestOutcomes) } else { $null }
-        if (($null -eq $baseOutcomes) -ne ($null -eq $curOutcomes)) {
+        if ($base.HasWorkerCodes -ne $cur.HasWorkerCodes) {
             return $false
         }
-        if ($null -ne $baseOutcomes) {
-            if ($baseOutcomes.Count -ne $curOutcomes.Count) {
+        if ($base.HasWorkerCodes) {
+            if ($base.WorkerExitCodes.Count -ne $cur.WorkerExitCodes.Count) {
                 return $false
             }
-            for ($j = 0; $j -lt $baseOutcomes.Count; $j++) {
-                $bo = $baseOutcomes[$j]
-                $co = $curOutcomes[$j]
-                if (
-                    (-not [string]::Equals([string]$bo.class, [string]$co.class, [System.StringComparison]::Ordinal)) -or
-                    (-not [string]::Equals([string]$bo.name, [string]$co.name, [System.StringComparison]::Ordinal)) -or
-                    (-not [string]::Equals([string]$bo.status, [string]$co.status, [System.StringComparison]::Ordinal))
-                ) {
+            for ($w = 0; $w -lt $base.WorkerExitCodes.Count; $w++) {
+                if ([long]$base.WorkerExitCodes[$w] -ne [long]$cur.WorkerExitCodes[$w]) {
                     return $false
                 }
+            }
+        }
+
+        if ($base.TestOutcomes.Count -ne $cur.TestOutcomes.Count) {
+            return $false
+        }
+        for ($j = 0; $j -lt $base.TestOutcomes.Count; $j++) {
+            $bo = $base.TestOutcomes[$j]
+            $co = $cur.TestOutcomes[$j]
+            if (
+                (-not [string]::Equals([string]$bo.class, [string]$co.class, [System.StringComparison]::Ordinal)) -or
+                (-not [string]::Equals([string]$bo.name, [string]$co.name, [System.StringComparison]::Ordinal)) -or
+                (-not [string]::Equals([string]$bo.status, [string]$co.status, [System.StringComparison]::Ordinal))
+            ) {
+                return $false
             }
         }
     }
@@ -1315,11 +1439,13 @@ try {
                 $combExit = 0
                 $combParseError = $false
                 $workerTimingsDesc = [System.Collections.Generic.List[string]]::new()
+                $workerExitCodes = [System.Collections.Generic.List[int]]::new()
 
                 foreach ($ws in $workerStates) {
                     $spec = $ws.Spec
                     $wSec = [Math]::Round($ws.Stopwatch.Elapsed.TotalSeconds, 3)
                     $workerTimingsDesc.Add("w$($spec.Index)=${wSec}s")
+                    $workerExitCodes.Add([int]$ws.ExitCode)
 
                     $wStdoutText = if (Test-Path -LiteralPath $spec.StdoutLog -PathType Leaf) { Get-Content -LiteralPath $spec.StdoutLog -Raw -Encoding UTF8 -ErrorAction SilentlyContinue } else { '' }
                     $wStderrText = if (Test-Path -LiteralPath $spec.StderrLog -PathType Leaf) { Get-Content -LiteralPath $spec.StderrLog -Raw -Encoding UTF8 -ErrorAction SilentlyContinue } else { '' }
@@ -1407,16 +1533,17 @@ try {
                 })
                 $combinedSignature = if ($combParseError) { 'parse-error' } else { ($combinedParts -join ';') }
                 $repeatOutcomes[$st.Name].Add([PSCustomObject]@{
-                    Run          = $iter
-                    ExitCode     = $combExit
-                    Total        = $combTotal
-                    Passed       = $combPassed
-                    Failed       = $combFailed
-                    Errors       = $combErrors
-                    Skipped      = $combSkipped
-                    Signature    = $combinedSignature
-                    TestOutcomes = if ($combParseError) { @() } else { @($combinedOutcomes) }
-                    ParseError   = $combParseError
+                    Run             = $iter
+                    ExitCode        = $combExit
+                    WorkerExitCodes = @($workerExitCodes)
+                    Total           = $combTotal
+                    Passed          = $combPassed
+                    Failed          = $combFailed
+                    Errors          = $combErrors
+                    Skipped         = $combSkipped
+                    Signature       = $combinedSignature
+                    TestOutcomes    = if ($combParseError) { @() } else { @($combinedOutcomes) }
+                    ParseError      = $combParseError
                 })
 
                 $wallSec = [Math]::Round($wallStopwatch.Elapsed.TotalSeconds, 3)
@@ -1535,16 +1662,17 @@ try {
                 $summary = Get-JunitSummary -JunitFile $junitPath
 
                 $repeatOutcomes[$st.Name].Add([PSCustomObject]@{
-                    Run          = $iter
-                    ExitCode     = $puExit
-                    Total        = $summary.Total
-                    Passed       = $summary.Passed
-                    Failed       = $summary.Failed
-                    Errors       = $summary.Errors
-                    Skipped      = $summary.Skipped
-                    Signature    = $summary.Signature
-                    TestOutcomes = @($summary.TestOutcomes)
-                    ParseError   = $summary.ParseError
+                    Run             = $iter
+                    ExitCode        = $puExit
+                    WorkerExitCodes = @([int]$puExit)
+                    Total           = $summary.Total
+                    Passed          = $summary.Passed
+                    Failed          = $summary.Failed
+                    Errors          = $summary.Errors
+                    Skipped         = $summary.Skipped
+                    Signature       = $summary.Signature
+                    TestOutcomes    = @($summary.TestOutcomes)
+                    ParseError      = $summary.ParseError
                 })
 
                 $singleSec = [Math]::Round($singleSw.Elapsed.TotalSeconds, 3)

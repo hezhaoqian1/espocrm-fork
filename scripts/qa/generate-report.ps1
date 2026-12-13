@@ -796,13 +796,21 @@ foreach ($pf in $validProofFiles) {
 
         $unfixedNoParseErr = (-not $uObj.PSObject.Properties['parseError']) -or (& $isStrictFalse $uObj.parseError)
         $unfixedExpFailOk = (-not $uObj.PSObject.Properties['expectedFailure']) -or (& $isStrictTrue $uObj.expectedFailure)
-        $allowUnfixedErr = ($proofObj.PSObject.Properties['allowUnfixedError']) -and (& $isStrictTrue $proofObj.allowUnfixedError)
-        $expectedErrPatternValid = (-not $allowUnfixedErr) -or (
-            $proofObj.PSObject.Properties['expectedErrorPattern'] -and
-            ($proofObj.expectedErrorPattern -is [string]) -and
-            (-not [string]::IsNullOrWhiteSpace($proofObj.expectedErrorPattern))
+        $allowUnfixedErrTypeValid = (-not $proofObj.PSObject.Properties['allowUnfixedError']) -or ($proofObj.allowUnfixedError -is [bool])
+        $allowUnfixedErr = $allowUnfixedErrTypeValid -and ($proofObj.PSObject.Properties['allowUnfixedError']) -and (& $isStrictTrue $proofObj.allowUnfixedError)
+        $expectedErrPatternTypeValid = (-not $proofObj.PSObject.Properties['expectedErrorPattern']) -or ($proofObj.expectedErrorPattern -is [string])
+        $expectedErrPatternNonEmpty = $expectedErrPatternTypeValid -and ($proofObj.PSObject.Properties['expectedErrorPattern']) -and (-not [string]::IsNullOrWhiteSpace($proofObj.expectedErrorPattern))
+        $expectedErrPatternValid = $expectedErrPatternTypeValid -and $(
+            if ($allowUnfixedErr) {
+                $expectedErrPatternNonEmpty
+            }
+            else {
+                -not $expectedErrPatternNonEmpty
+            }
         )
-        $errPatternMatched = ($uObj.PSObject.Properties['errorPatternMatched']) -and (& $isStrictTrue $uObj.errorPatternMatched)
+        $errPatternMatchedTypeValid = (-not $uObj.PSObject.Properties['errorPatternMatched']) -or ($uObj.errorPatternMatched -is [bool])
+        $errPatternMatched = $errPatternMatchedTypeValid -and ($uObj.PSObject.Properties['errorPatternMatched']) -and (& $isStrictTrue $uObj.errorPatternMatched)
+        $errPatternMatchedConsistent = $errPatternMatchedTypeValid -and ($allowUnfixedErr -or (-not $errPatternMatched))
         $unfixedSkipValid = (-not $uObj.PSObject.Properties['skipped']) -or (
             (& $isStrictInt $uObj.skipped) -and ([long]$uObj.skipped -ge 0L)
         )
@@ -931,9 +939,9 @@ foreach ($pf in $validProofFiles) {
                 }
             }
         }
-        $unfixedFailureKindValid = $unfixedCountsValid -and $unfixedFailuresValid -and $(
+        $unfixedFailureKindValid = $unfixedCountsValid -and $unfixedFailuresValid -and $allowUnfixedErrTypeValid -and $expectedErrPatternValid -and $errPatternMatchedConsistent -and $(
             if ($allowUnfixedErr) {
-                $expectedErrPatternValid -and $errPatternRegexValid -and $errPatternMatched -and $errRecordsMatchPattern -and ([long]$uObj.errors -gt 0)
+                $errPatternRegexValid -and $errPatternMatched -and $errRecordsMatchPattern -and ([long]$uObj.errors -gt 0)
             }
             else {
                 ([long]$uObj.failed -gt 0) -and ([long]$uObj.errors -eq 0)

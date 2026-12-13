@@ -788,36 +788,43 @@ try {
         try {
             $metaPath = Join-Path $tmpDir '.qa-build-meta.json'
             $curHead = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+            $expFp6 = [PSCustomObject]@{
+                GitAvailable        = $true
+                HeadSha             = $curHead
+                TreeHash            = 'b' * 40
+                ComposerLockHash    = 'c' * 64
+                VendorInstalledHash = 'd' * 64
+            }
 
-            (@{ headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'; dirtyAppInstall = $false; isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
-            $rMismatch = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
+            (@{ headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'; treeHash = ('b' * 40); composerLockHash = ('c' * 64); vendorInstalledHash = ('d' * 64); dirtyAppInstall = $false; isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            $rMismatch = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead -ExpectedFingerprint $expFp6
 
-            (@{ headSha = $curHead; dirtyAppInstall = $true; isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
-            $rDirty = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
+            (@{ headSha = $curHead; treeHash = ('b' * 40); composerLockHash = ('c' * 64); vendorInstalledHash = ('d' * 64); dirtyAppInstall = $true; isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            $rDirty = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead -ExpectedFingerprint $expFp6
 
-            (@{ headSha = $curHead; isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
-            $rMissingDirty = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
+            (@{ headSha = $curHead; treeHash = ('b' * 40); composerLockHash = ('c' * 64); vendorInstalledHash = ('d' * 64); isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            $rMissingDirty = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead -ExpectedFingerprint $expFp6
 
-            (@{ headSha = $curHead; dirtyAppInstall = 0; isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
-            $rZeroDirty = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
+            (@{ headSha = $curHead; treeHash = ('b' * 40); composerLockHash = ('c' * 64); vendorInstalledHash = ('d' * 64); dirtyAppInstall = 0; isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            $rZeroDirty = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead -ExpectedFingerprint $expFp6
 
-            (@{ headSha = $curHead; dirtyAppInstall = $false; isOverlay = $true } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
-            $rOverlay = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
+            (@{ headSha = $curHead; treeHash = ('b' * 40); composerLockHash = ('c' * 64); vendorInstalledHash = ('d' * 64); dirtyAppInstall = $false; isOverlay = $true } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            $rOverlay = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead -ExpectedFingerprint $expFp6
 
-            (@{ headSha = $curHead; dirtyAppInstall = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
-            $rMissingOverlay = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
+            (@{ headSha = $curHead; treeHash = ('b' * 40); composerLockHash = ('c' * 64); vendorInstalledHash = ('d' * 64); dirtyAppInstall = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            $rMissingOverlay = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead -ExpectedFingerprint $expFp6
 
-            (@{ headSha = $curHead; dirtyAppInstall = $false; isOverlay = 'false' } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
-            $rStrOverlay = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
+            (@{ headSha = $curHead; treeHash = ('b' * 40); composerLockHash = ('c' * 64); vendorInstalledHash = ('d' * 64); dirtyAppInstall = $false; isOverlay = 'false' } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            $rStrOverlay = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead -ExpectedFingerprint $expFp6
 
             'null' | Set-Content -LiteralPath $metaPath -Encoding UTF8
-            $rNull = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
+            $rNull = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead -ExpectedFingerprint $expFp6
 
-            (@{ headSha = $curHead; dirtyAppInstall = $false; isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
-            $rClean = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
+            (@{ headSha = $curHead; treeHash = ('b' * 40); composerLockHash = ('c' * 64); vendorInstalledHash = ('d' * 64); dirtyAppInstall = $false; isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            $rClean = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead -ExpectedFingerprint $expFp6
 
             Remove-Item -LiteralPath $metaPath -Force
-            $rMissing = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
+            $rMissing = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead -ExpectedFingerprint $expFp6
 
             $ok = (-not $rMismatch.Valid) -and (-not $rDirty.Valid) -and (-not $rMissingDirty.Valid) -and (-not $rZeroDirty.Valid) -and (-not $rOverlay.Valid) -and (-not $rMissingOverlay.Valid) -and (-not $rStrOverlay.Valid) -and (-not $rNull.Valid) -and $rClean.Valid -and (-not $rMissing.Valid)
             Add-HarnessTestResult `
@@ -5345,7 +5352,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -17591,11 +17598,11 @@ echo json_encode(['r1' => $r1, 'r2' => $r2, 'r3' => $r3]);
         }
         else {
             . ([scriptblock]::Create($rrDetFn74.Extent.Text))
-            $r74Base = [PSCustomObject]@{ Run = 1; ExitCode = 0; Total = 1; Passed = 1; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testA=P'; ParseError = $false }
-            $r74Case = [PSCustomObject]@{ Run = 2; ExitCode = 0; Total = 1; Passed = 1; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testa=P'; ParseError = $false }
-            $r74Tot  = [PSCustomObject]@{ Run = 2; ExitCode = 0; Total = 2; Passed = 1; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testA=P'; ParseError = $false }
-            $r74Pass = [PSCustomObject]@{ Run = 2; ExitCode = 0; Total = 1; Passed = 0; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testA=P'; ParseError = $false }
-            $r74PE   = [PSCustomObject]@{ Run = 2; ExitCode = 0; Total = 1; Passed = 1; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testA=P'; ParseError = $true }
+            $r74Base = [PSCustomObject]@{ Run = 1; ExitCode = 0; Total = 1; Passed = 1; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testA=P'; TestOutcomes = @([PSCustomObject]@{ class = 'S'; name = 'testA'; status = 'P' }); ParseError = $false }
+            $r74Case = [PSCustomObject]@{ Run = 2; ExitCode = 0; Total = 1; Passed = 1; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testa=P'; TestOutcomes = @([PSCustomObject]@{ class = 'S'; name = 'testa'; status = 'P' }); ParseError = $false }
+            $r74Tot  = [PSCustomObject]@{ Run = 2; ExitCode = 0; Total = 2; Passed = 1; Failed = 1; Errors = 0; Skipped = 0; Signature = 'S::testA=P'; TestOutcomes = @([PSCustomObject]@{ class = 'S'; name = 'testA'; status = 'P' }, [PSCustomObject]@{ class = 'S'; name = 'testB'; status = 'F' }); ParseError = $false }
+            $r74Pass = [PSCustomObject]@{ Run = 2; ExitCode = 0; Total = 1; Passed = 0; Failed = 1; Errors = 0; Skipped = 0; Signature = 'S::testA=P'; TestOutcomes = @([PSCustomObject]@{ class = 'S'; name = 'testA'; status = 'F' }); ParseError = $false }
+            $r74PE   = [PSCustomObject]@{ Run = 2; ExitCode = 0; Total = 1; Passed = 1; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testA=P'; TestOutcomes = @([PSCustomObject]@{ class = 'S'; name = 'testA'; status = 'P' }); ParseError = $true }
             if (Test-QaRepeatOutcomesDeterministic -Runs @($r74Base, $r74Case)) { $q3605Fail.Add('rr:missing-sig-cne') }
             if (Test-QaRepeatOutcomesDeterministic -Runs @($r74Base, $r74Tot)) { $q3605Fail.Add('rr:missing-total-parity') }
             if (Test-QaRepeatOutcomesDeterministic -Runs @($r74Base, $r74Pass)) { $q3605Fail.Add('rr:missing-passed-parity') }
@@ -24701,6 +24708,306 @@ echo json_encode(['caseA' => $caseA, 'caseB' => $caseB]);
 }
 catch {
     Add-HarnessTestResult -Id 'T100-AUDIT-6001' -Name 'AUDIT-6001 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T101-AUDIT-6101:
+#   Q61-01: Test-QaRepeatOutcomesDeterministic rejects empty/null/malformed runs & outcomes under StrictMode, enforces non-null TestOutcomes matching Total>0 and valid P|F|E|FE|S count parity, and checks per-worker WorkerExitCodes across parallel/single runs.
+#   Q61-02: verify-repro.ps1 rejects -ExpectedErrorPattern without -AllowUnfixedError and enforces git merge-base --is-ancestor $fullSha $headSha before building Phase A/B.
+#   Q61-03: generate-report.ps1 enforces strict [bool] on allowUnfixedError/errorPatternMatched and strict [string] + cross-field consistency on expectedErrorPattern.
+#   Q61-04: run-live-repros.ps1 Test-LiveReproSkipBuildPackageValid fails closed when $fp is null, GitAvailable is false, or TreeHash/ComposerLockHash/VendorInstalledHash is empty.
+#   Q61-05: verify-live-bugs.php BUG-07 adds User B delete=own own-record positive controls for revert() & removeDuplicates(), adds ImportEntityEntity::ENTITY_TYPE to sweep, syncs DEV_ENV.md 1971ec9064 into docs/WINDOWS.md, and updates docs/QA.md to 101 checks.
+try {
+    $t101Dir = Join-Path $tmpRoot ("qa-harness-t101-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t101Dir -Force | Out-Null
+    try {
+        # Q61-01: Test-QaRepeatOutcomesDeterministic strictness + WorkerExitCodes
+        $q6101Fail = [System.Collections.Generic.List[string]]::new()
+        $rrPath101 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $rrSrc101 = Get-Content -LiteralPath $rrPath101 -Raw -Encoding UTF8
+        $rrDetFn101 = Get-AstFunctionDefinition -ScriptPath $rrPath101 -FunctionName 'Test-QaRepeatOutcomesDeterministic'
+        if ($null -eq $rrDetFn101) {
+            $q6101Fail.Add('missing-Test-QaRepeatOutcomesDeterministic')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($rrDetFn101.Extent.Text))
+                $mkRun101 = {
+                    param(
+                        [int]$Run = 1,
+                        [int]$ExitCode = 0,
+                        [int]$Total = 1,
+                        [int]$Passed = 1,
+                        [int]$Failed = 0,
+                        [int]$Errors = 0,
+                        [int]$Skipped = 0,
+                        [string]$Signature = 'S::testA=P',
+                        $TestOutcomes = @([PSCustomObject]@{ class = 'S'; name = 'testA'; status = 'P' }),
+                        [bool]$ParseError = $false,
+                        $WorkerExitCodes = $null
+                    )
+                    $ht = [ordered]@{
+                        Run          = $Run
+                        ExitCode     = $ExitCode
+                        Total        = $Total
+                        Passed       = $Passed
+                        Failed       = $Failed
+                        Errors       = $Errors
+                        Skipped      = $Skipped
+                        Signature    = $Signature
+                        TestOutcomes = $TestOutcomes
+                        ParseError   = $ParseError
+                    }
+                    if ($null -ne $WorkerExitCodes) {
+                        $ht['WorkerExitCodes'] = $WorkerExitCodes
+                    }
+                    return [PSCustomObject]$ht
+                }
+                $okA = & $mkRun101 -Run 1
+                $okB = & $mkRun101 -Run 2
+                if (-not (Test-QaRepeatOutcomesDeterministic -Runs @($okA, $okB))) { $q6101Fail.Add('rejected-valid-identical-runs') }
+                if (Test-QaRepeatOutcomesDeterministic -Runs @()) { $q6101Fail.Add('accepted-empty-runs') }
+                try {
+                    if (Test-QaRepeatOutcomesDeterministic -Runs @($okA, $null)) { $q6101Fail.Add('accepted-null-run-element') }
+                }
+                catch {
+                    $q6101Fail.Add("threw-on-null-run-element($($_.Exception.Message))")
+                }
+                $noOutA = [PSCustomObject]@{ Run = 1; ExitCode = 0; Total = 1; Passed = 1; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testA=P'; ParseError = $false }
+                $noOutB = [PSCustomObject]@{ Run = 2; ExitCode = 0; Total = 1; Passed = 1; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testA=P'; ParseError = $false }
+                if (Test-QaRepeatOutcomesDeterministic -Runs @($noOutA, $noOutB)) { $q6101Fail.Add('accepted-missing-TestOutcomes') }
+                $nullOutA = & $mkRun101 -Run 1 -TestOutcomes $null
+                $nullOutB = & $mkRun101 -Run 2 -TestOutcomes $null
+                if (Test-QaRepeatOutcomesDeterministic -Runs @($nullOutA, $nullOutB)) { $q6101Fail.Add('accepted-null-TestOutcomes') }
+                $zeroA = & $mkRun101 -Run 1 -Total 0 -Passed 0 -Signature '' -TestOutcomes @()
+                $zeroB = & $mkRun101 -Run 2 -Total 0 -Passed 0 -Signature '' -TestOutcomes @()
+                if (Test-QaRepeatOutcomesDeterministic -Runs @($zeroA, $zeroB)) { $q6101Fail.Add('accepted-zero-total-runs') }
+                $badStA = & $mkRun101 -Run 1 -TestOutcomes @([PSCustomObject]@{ class = 'S'; name = 'testA'; status = 'X' })
+                $badStB = & $mkRun101 -Run 2 -TestOutcomes @([PSCustomObject]@{ class = 'S'; name = 'testA'; status = 'X' })
+                if (Test-QaRepeatOutcomesDeterministic -Runs @($badStA, $badStB)) { $q6101Fail.Add('accepted-invalid-status-X') }
+                $lowStA = & $mkRun101 -Run 1 -TestOutcomes @([PSCustomObject]@{ class = 'S'; name = 'testA'; status = 'p' })
+                $lowStB = & $mkRun101 -Run 2 -TestOutcomes @([PSCustomObject]@{ class = 'S'; name = 'testA'; status = 'p' })
+                if (Test-QaRepeatOutcomesDeterministic -Runs @($lowStA, $lowStB)) { $q6101Fail.Add('accepted-lowercase-status-p') }
+                $misCntA = & $mkRun101 -Run 1 -Total 1 -Passed 1 -Skipped 0 -TestOutcomes @([PSCustomObject]@{ class = 'S'; name = 'testA'; status = 'S' })
+                $misCntB = & $mkRun101 -Run 2 -Total 1 -Passed 1 -Skipped 0 -TestOutcomes @([PSCustomObject]@{ class = 'S'; name = 'testA'; status = 'S' })
+                if (Test-QaRepeatOutcomesDeterministic -Runs @($misCntA, $misCntB)) { $q6101Fail.Add('accepted-outcome-vs-count-mismatch') }
+                try {
+                    $malA = & $mkRun101 -Run 1 -TestOutcomes @([PSCustomObject]@{ class = 'S'; name = 'testA' })
+                    $malB = & $mkRun101 -Run 2 -TestOutcomes @([PSCustomObject]@{ class = 'S'; name = 'testA' })
+                    if (Test-QaRepeatOutcomesDeterministic -Runs @($malA, $malB)) { $q6101Fail.Add('accepted-malformed-outcome-missing-status') }
+                }
+                catch {
+                    $q6101Fail.Add("threw-on-malformed-outcome($($_.Exception.Message))")
+                }
+                $feA = & $mkRun101 -Run 1 -ExitCode 2 -Total 1 -Passed 0 -Failed 1 -Errors 1 -Skipped 0 -Signature 'S::testFE=FE' -TestOutcomes @([PSCustomObject]@{ class = 'S'; name = 'testFE'; status = 'FE' })
+                $feB = & $mkRun101 -Run 2 -ExitCode 2 -Total 1 -Passed 0 -Failed 1 -Errors 1 -Skipped 0 -Signature 'S::testFE=FE' -TestOutcomes @([PSCustomObject]@{ class = 'S'; name = 'testFE'; status = 'FE' })
+                if (-not (Test-QaRepeatOutcomesDeterministic -Runs @($feA, $feB))) { $q6101Fail.Add('rejected-valid-FE-runs') }
+                $wecDiffA = & $mkRun101 -Run 1 -ExitCode 1 -Total 1 -Passed 0 -Failed 1 -Signature 'S::testA=F' -TestOutcomes @([PSCustomObject]@{ class = 'S'; name = 'testA'; status = 'F' }) -WorkerExitCodes @(0, 1)
+                $wecDiffB = & $mkRun101 -Run 2 -ExitCode 1 -Total 1 -Passed 0 -Failed 1 -Signature 'S::testA=F' -TestOutcomes @([PSCustomObject]@{ class = 'S'; name = 'testA'; status = 'F' }) -WorkerExitCodes @(1, 0)
+                if (Test-QaRepeatOutcomesDeterministic -Runs @($wecDiffA, $wecDiffB)) { $q6101Fail.Add('missed-WorkerExitCodes-divergence') }
+                $wecSameA = & $mkRun101 -Run 1 -WorkerExitCodes @(0, 0)
+                $wecSameB = & $mkRun101 -Run 2 -WorkerExitCodes @(0, 0)
+                if (-not (Test-QaRepeatOutcomesDeterministic -Runs @($wecSameA, $wecSameB))) { $q6101Fail.Add('rejected-identical-WorkerExitCodes') }
+            }
+        }
+        $wecWiredCount101 = ([regex]::Matches($rrSrc101, 'WorkerExitCodes\s*=')).Count
+        if ($wecWiredCount101 -lt 2) {
+            $q6101Fail.Add("rr-missing-WorkerExitCodes-wiring(count=$wecWiredCount101)")
+        }
+        $q6101Ok = ($q6101Fail.Count -eq 0)
+
+        # Q61-02: verify-repro.ps1 -ExpectedErrorPattern without -AllowUnfixedError + git merge-base --is-ancestor
+        $q6102Fail = [System.Collections.Generic.List[string]]::new()
+        $vrPath101 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $vrSrc101 = Get-Content -LiteralPath $vrPath101 -Raw -Encoding UTF8
+        $vrThrewOrphanPat = $false
+        $vrOrphanMsg = ''
+        try {
+            & $vrPath101 -FixCommit HEAD -TestPath 'tests/integration/Espo/Actions/ActionTest.php' -ExpectedErrorPattern 'PDOException' *> $null
+        }
+        catch {
+            $vrThrewOrphanPat = $true
+            $vrOrphanMsg = $_.Exception.Message
+        }
+        if (-not $vrThrewOrphanPat -or $vrOrphanMsg -notmatch 'ExpectedErrorPattern.*AllowUnfixedError|AllowUnfixedError.*ExpectedErrorPattern') {
+            $q6102Fail.Add("vr-allowed-orphan-ExpectedErrorPattern(threw=$vrThrewOrphanPat,msg=$vrOrphanMsg)")
+        }
+        $vrAncFn101 = Get-AstFunctionDefinition -ScriptPath $vrPath101 -FunctionName 'Test-QaCommitIsAncestor'
+        if ($null -eq $vrAncFn101) {
+            $q6102Fail.Add('vr-missing-Test-QaCommitIsAncestor')
+        }
+        else {
+            & {
+                . ([scriptblock]::Create($vrAncFn101.Extent.Text))
+                if (-not (Test-QaCommitIsAncestor -RepoRoot $repoRoot -AncestorRef 'HEAD~1' -DescendantRef 'HEAD')) {
+                    $q6102Fail.Add('vr-ancestor-rejected-HEAD~1-of-HEAD')
+                }
+                if (Test-QaCommitIsAncestor -RepoRoot $repoRoot -AncestorRef 'HEAD' -DescendantRef 'HEAD~1') {
+                    $q6102Fail.Add('vr-ancestor-accepted-HEAD-of-HEAD~1')
+                }
+            }
+        }
+        $ancCallIdx101 = $vrSrc101.IndexOf('Test-QaCommitIsAncestor -RepoRoot', [System.StringComparison]::Ordinal)
+        $touchedCallIdx101 = $vrSrc101.IndexOf('Get-QaReproTouchedEntries -RepoRoot', [System.StringComparison]::Ordinal)
+        if ($ancCallIdx101 -lt 0 -or $touchedCallIdx101 -lt 0 -or $ancCallIdx101 -gt $touchedCallIdx101) {
+            $q6102Fail.Add("vr-ancestor-check-not-before-overlay(anc=$ancCallIdx101,touched=$touchedCallIdx101)")
+        }
+        $q6102Ok = ($q6102Fail.Count -eq 0)
+
+        # Q61-03: generate-report.ps1 strict types & cross-field consistency on allowUnfixedError / expectedErrorPattern / errorPatternMatched
+        $q6103Fail = [System.Collections.Generic.List[string]]::new()
+        $mkProof101 = {
+            param($AllowErr, $ExpPat, $ErrMatched)
+            return [ordered]@{
+                verified             = $true
+                fixCommit            = '3333333333333333333333333333333333333333'
+                fixShortSha          = '3333333333'
+                fixSubject           = 'Q61-03 proof check'
+                testPath             = 'tests/unit/Q61Test.php'
+                repeatFixed          = 1
+                allowUnfixedError    = $AllowErr
+                expectedErrorPattern = $ExpPat
+                testCountParity      = $true
+                unfixed              = [ordered]@{
+                    exitCode            = 1
+                    expectedFailure     = $true
+                    actualFailed        = $true
+                    errorPatternMatched = $ErrMatched
+                    total               = 1
+                    passed              = 0
+                    failed              = 1
+                    errors              = 0
+                    skipped             = 0
+                    durationSec         = 0.1
+                    parseError          = $false
+                    failures            = @(
+                        [ordered]@{ test = 'Q61::testA'; kind = 'failure'; type = 'ExpectationFailedException'; message = 'expected fail' }
+                    )
+                }
+                fixed                = [ordered]@{
+                    allPassed     = $true
+                    deterministic = $true
+                    runs          = @(
+                        [ordered]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; signature = 'Q61::testA=P'; parseError = $false }
+                    )
+                }
+            }
+        }
+        $grCases101 = @(
+            @{ Name = 'str-allowErr';       Obj = (& $mkProof101 'false' '' $false);           ExpectPass = $false },
+            @{ Name = 'orphan-expPat';      Obj = (& $mkProof101 $false 'PDOException' $false); ExpectPass = $false },
+            @{ Name = 'int-expPat';         Obj = (& $mkProof101 $false 123 $false);            ExpectPass = $false },
+            @{ Name = 'str-errMatched';     Obj = (& $mkProof101 $false '' 'false');            ExpectPass = $false },
+            @{ Name = 'true-errMatched-no'; Obj = (& $mkProof101 $false '' $true);              ExpectPass = $false },
+            @{ Name = 'valid-normal';       Obj = (& $mkProof101 $false '' $false);             ExpectPass = $true }
+        )
+        $prevNative101 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            foreach ($gc in $grCases101) {
+                $pj101 = Join-Path $t101Dir ("proof-" + $gc.Name + ".json")
+                $md101 = Join-Path $t101Dir ("rep-" + $gc.Name + ".md")
+                [System.IO.File]::WriteAllText($pj101, ($gc.Obj | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+                & (Join-Path $PSScriptRoot 'generate-report.ps1') -ProofJson @($pj101) -OutputPath $md101 -PhpVersion '8.4.28' -MariaDbVersion '11.4.14' *> $null
+                $mdTxt = if (Test-Path -LiteralPath $md101 -PathType Leaf) { Get-Content -LiteralPath $md101 -Raw -Encoding UTF8 } else { '' }
+                $isVer = ($mdTxt -match '\(\*\*VERIFIED\*\*\)') -and ($mdTxt -notmatch '\(\*\*FAILED\*\*\)')
+                if ($gc.ExpectPass -and -not $isVer) { $q6103Fail.Add("gr-rejected-$($gc.Name)") }
+                if (-not $gc.ExpectPass -and $isVer) { $q6103Fail.Add("gr-accepted-$($gc.Name)") }
+            }
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative101 }
+        $q6103Ok = ($q6103Fail.Count -eq 0)
+
+        # Q61-04: run-live-repros.ps1 Test-LiveReproSkipBuildPackageValid fail-closed on null/incomplete fingerprint
+        $q6104Fail = [System.Collections.Generic.List[string]]::new()
+        $rlrPath101 = Join-Path $PSScriptRoot 'run-live-repros.ps1'
+        $rlrFn101 = Get-AstFunctionDefinition -ScriptPath $rlrPath101 -FunctionName 'Test-LiveReproSkipBuildPackageValid'
+        if ($null -eq $rlrFn101) {
+            $q6104Fail.Add('missing-Test-LiveReproSkipBuildPackageValid')
+        }
+        else {
+            $pkg101 = Join-Path $t101Dir 'rlr-pkg'
+            New-Item -ItemType Directory -Path $pkg101 -Force | Out-Null
+            $head101 = 'a' * 40
+            $metaObj101 = @{
+                headSha             = $head101
+                treeHash            = 'b' * 40
+                composerLockHash    = 'c' * 64
+                vendorInstalledHash = 'd' * 64
+                isOverlay           = $false
+                dirtyAppInstall     = $false
+            }
+            [System.IO.File]::WriteAllText((Join-Path $pkg101 '.qa-build-meta.json'), ($metaObj101 | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+            & {
+                . ([scriptblock]::Create($rlrFn101.Extent.Text))
+                if ((Test-LiveReproSkipBuildPackageValid -PackageDir $pkg101 -CurrentHeadSha $head101).Valid) { $q6104Fail.Add('accepted-null-fingerprint') }
+                $fpNoGit = [PSCustomObject]@{ GitAvailable = $false; HeadSha = $head101; TreeHash = 'b' * 40; ComposerLockHash = 'c' * 64; VendorInstalledHash = 'd' * 64 }
+                if ((Test-LiveReproSkipBuildPackageValid -PackageDir $pkg101 -CurrentHeadSha $head101 -ExpectedFingerprint $fpNoGit).Valid) { $q6104Fail.Add('accepted-GitAvailable-false') }
+                $fpEmptyTree = [PSCustomObject]@{ GitAvailable = $true; HeadSha = $head101; TreeHash = ''; ComposerLockHash = 'c' * 64; VendorInstalledHash = 'd' * 64 }
+                if ((Test-LiveReproSkipBuildPackageValid -PackageDir $pkg101 -CurrentHeadSha $head101 -ExpectedFingerprint $fpEmptyTree).Valid) { $q6104Fail.Add('accepted-empty-TreeHash') }
+                $fpEmptyLock = [PSCustomObject]@{ GitAvailable = $true; HeadSha = $head101; TreeHash = 'b' * 40; ComposerLockHash = ''; VendorInstalledHash = 'd' * 64 }
+                if ((Test-LiveReproSkipBuildPackageValid -PackageDir $pkg101 -CurrentHeadSha $head101 -ExpectedFingerprint $fpEmptyLock).Valid) { $q6104Fail.Add('accepted-empty-ComposerLockHash') }
+                $fpEmptyVendor = [PSCustomObject]@{ GitAvailable = $true; HeadSha = $head101; TreeHash = 'b' * 40; ComposerLockHash = 'c' * 64; VendorInstalledHash = '' }
+                if ((Test-LiveReproSkipBuildPackageValid -PackageDir $pkg101 -CurrentHeadSha $head101 -ExpectedFingerprint $fpEmptyVendor).Valid) { $q6104Fail.Add('accepted-empty-VendorInstalledHash') }
+                $fpValid = [PSCustomObject]@{ GitAvailable = $true; HeadSha = $head101; TreeHash = 'b' * 40; ComposerLockHash = 'c' * 64; VendorInstalledHash = 'd' * 64 }
+                if (-not (Test-LiveReproSkipBuildPackageValid -PackageDir $pkg101 -CurrentHeadSha $head101 -ExpectedFingerprint $fpValid).Valid) { $q6104Fail.Add('rejected-valid-fingerprint') }
+            }
+        }
+        $q6104Ok = ($q6104Fail.Count -eq 0)
+
+        # Q61-05: BUG-07 User B delete=own own-record positive controls, ImportEntityEntity sweep, DEV_ENV.md 1971ec9064 sync & docs101
+        $q6105Fail = [System.Collections.Generic.List[string]]::new()
+        $vlbSrc101 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'repros\verify-live-bugs.php') -Raw -Encoding UTF8
+        $sweepFnM101 = [regex]::Match($vlbSrc101, '(?s)function\s+reproSweepableDomainEntityTypes\b.*?(?=\r?\nfunction\s+reproSweepableIdentityEntityTypes)')
+        if (-not $sweepFnM101.Success) {
+            $q6105Fail.Add('sweep-domain-fn-not-found')
+        }
+        else {
+            $idxImpEnt101 = $sweepFnM101.Value.IndexOf('ImportEntityEntity::ENTITY_TYPE', [System.StringComparison]::Ordinal)
+            $idxImp101 = $sweepFnM101.Value.IndexOf('ImportEntity::ENTITY_TYPE', [System.StringComparison]::Ordinal)
+            if ($idxImpEnt101 -lt 0 -or $idxImp101 -lt 0 -or $idxImpEnt101 -gt $idxImp101) {
+                $q6105Fail.Add('sweep-missing-ImportEntityEntity-before-ImportEntity')
+            }
+        }
+        if ($vlbSrc101 -notmatch '(?s)EmailQueueItem::ENTITY_TYPE\s*\|\|\s*\$entityType\s*===\s*ImportEntityEntity::ENTITY_TYPE') {
+            $q6105Fail.Add('sweep-missing-ImportEntityEntity-physical-delete')
+        }
+        $b07M101 = [regex]::Match($vlbSrc101, '(?s)function\s+runBug07ImportServiceRevertDeleteAcl\b.*?(?=\r?\nfunction\s+runBug08)')
+        if (-not $b07M101.Success) {
+            $q6105Fail.Add('bug07-fn-not-found')
+        }
+        else {
+            $b07Body101 = $b07M101.Value
+            if ($b07Body101 -notmatch 'userBOwnRevertPositivePassed' -or $b07Body101 -notmatch 'userBOwnRemoveDupPositivePassed') {
+                $q6105Fail.Add('bug07-missing-userB-own-positive-controls')
+            }
+            if ($b07Body101 -notmatch "'userB_recordOwnDeleteOwnPositive'") {
+                $q6105Fail.Add('bug07-missing-userB-own-positive-evidence')
+            }
+        }
+        $winDoc101 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $qaDoc101 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        foreach ($tok in @('1971ec9064', 'Get-EspoDevCredentials -RequireRoot', 'MariaDbDir', 'InjectableFactoryAware', "getFetched\('data'\)", 'RDBRelationSelectBuilder', 'Params::createWithIds')) {
+            if ($winDoc101 -notmatch $tok) { $q6105Fail.Add("win-doc-missing-$tok") }
+        }
+        if ($qaDoc101 -notmatch '(?:10[1-9]|1[1-9][0-9])\s*项\s*`?T1\.\.T(?:10[1-9]|1[1-9][0-9])`?') {
+            $q6105Fail.Add('qa-doc-missing-101-count')
+        }
+        $q6105Ok = ($q6105Fail.Count -eq 0)
+
+        $ok101 = $q6101Ok -and $q6102Ok -and $q6103Ok -and $q6104Ok -and $q6105Ok
+        Add-HarnessTestResult `
+            -Id 'T101-AUDIT-6101' `
+            -Name 'AUDIT-6101 Q61-01..Q61-05 (run-regression strict Test-QaRepeatOutcomesDeterministic & WorkerExitCodes; verify-repro ancestor & orphan ExpectedErrorPattern guard; generate-report strict allowUnfixedError/expectedErrorPattern/errorPatternMatched; run-live-repros fail-closed fingerprint; BUG-07 User B delete=own positive controls, ImportEntityEntity sweep, DEV_ENV 1971ec9064 & docs101)' `
+            -Passed $ok101 `
+            -Detail "q6101=$q6101Ok([$($q6101Fail -join ';')]), q6102=$q6102Ok([$($q6102Fail -join ';')]), q6103=$q6103Ok([$($q6103Fail -join ';')]), q6104=$q6104Ok([$($q6104Fail -join ';')]), q6105=$q6105Ok([$($q6105Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t101Dir) { Remove-Item -LiteralPath $t101Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T101-AUDIT-6101' -Name 'AUDIT-6101 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -38,6 +38,9 @@ if ($AllowUnfixedError) {
         throw "Invalid -ExpectedErrorPattern regex '$ExpectedErrorPattern': $($_.Exception.Message)"
     }
 }
+elseif (-not [string]::IsNullOrWhiteSpace($ExpectedErrorPattern)) {
+    throw '-ExpectedErrorPattern cannot be used without -AllowUnfixedError.'
+}
 
 . (Join-Path $PSScriptRoot 'common.ps1')
 
@@ -857,6 +860,32 @@ function Parse-QaJunitFile {
     }
 }
 
+function Test-QaCommitIsAncestor {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$AncestorRef,
+        [Parameter(Mandatory = $true)][string]$DescendantRef
+    )
+
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        & git -C $RepoRoot merge-base --is-ancestor $AncestorRef $DescendantRef 2>&1 | Out-Null
+        $ec = $LASTEXITCODE
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+
+    if ($ec -eq 0) {
+        return $true
+    }
+    if ($ec -eq 1) {
+        return $false
+    }
+    throw "git merge-base --is-ancestor '$AncestorRef' '$DescendantRef' failed with exit code $ec."
+}
+
 # Validate TestPath is an integration test (swapping build/EspoCRM-<version> does not affect tests/unit).
 $normalizedTestPath = $TestPath.Replace('\', '/')
 if ($normalizedTestPath -match '(^|/)tests/unit(/|$)') {
@@ -871,6 +900,9 @@ if (-not (Test-Path -LiteralPath $resolvedTestFull)) {
 $headSha = (@(Invoke-GitCapture -GitArgs @('rev-parse', '--verify', 'HEAD^{commit}'))[0]).Trim()
 $fullSha = (@(Invoke-GitCapture -GitArgs @('rev-parse', '--verify', "${FixCommit}^{commit}"))[0]).Trim()
 $shortSha = (@(Invoke-GitCapture -GitArgs @('rev-parse', '--short', $fullSha))[0]).Trim()
+if (-not (Test-QaCommitIsAncestor -RepoRoot $repoRoot -AncestorRef $fullSha -DescendantRef $headSha)) {
+    throw "FixCommit '$FixCommit' ($shortSha) is not an ancestor of current HEAD ($headSha). Checkout a branch/commit containing $shortSha (or use scripts/qa/verify-change.ps1 -TargetRef $shortSha for cross-branch verification)."
+}
 $parentSha = (@(Invoke-GitCapture -GitArgs @('rev-parse', '--verify', "${fullSha}~1^{commit}"))[0]).Trim()
 $fixSubject = (@(Invoke-GitCapture -GitArgs @('show', '-s', '--format=%s', $fullSha))[0]).Trim()
 

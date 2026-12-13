@@ -1451,6 +1451,7 @@ function reproSweepableDomainEntityTypes(): array
         Campaign::ENTITY_TYPE,
         TargetList::ENTITY_TYPE,
         ImportError::ENTITY_TYPE,
+        ImportEntityEntity::ENTITY_TYPE,
         ImportEntity::ENTITY_TYPE,
         ExportEntity::ENTITY_TYPE,
         MassActionEntity::ENTITY_TYPE,
@@ -1692,6 +1693,7 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
                 || $entityType === WebhookEventQueueItem::ENTITY_TYPE
                 || $entityType === CampaignLogRecord::ENTITY_TYPE
                 || $entityType === EmailQueueItem::ENTITY_TYPE
+                || $entityType === ImportEntityEntity::ENTITY_TYPE
             ) {
                 // Physically delete newly recorded leaf log/queue rows so repeated `--skip-install` runs
                 // never accumulate >10 denied attempts for 127.0.0.1 (FailedAttemptsLimit) or bloat log/history/queue tables.
@@ -5013,6 +5015,121 @@ function runBug07ImportServiceRevertDeleteAcl(
         ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userBDupContactId}'")
         ->fetchColumn();
 
+    // User B Own-Record Positive Control 1: revert() MUST still succeed on User B's OWN imported Contact
+    // (guards against over-broad fixes that break delete=own users on their own records).
+    $userBOwnRevertCsv = "firstName,lastName\nBUG07UserBOwn,OwnDeleteRevertPositive\n";
+    $userBOwnRevertAtt = reproCreateCsvAttachment($userBEm, 'bug07-userb-own-revert.csv', $userBOwnRevertCsv);
+    $userBOwnRevertImportTool = $userBApp->getInjectableFactory()->create(ImportTool::class);
+    $userBOwnRevertImportTool
+        ->setUser($userBLoggedIn)
+        ->setEntityType(Contact::ENTITY_TYPE)
+        ->setParams(
+            ImportParams::create()
+                ->withHeaderRow(true)
+                ->withDefaultValues(['assignedUserId' => $userBLoggedIn->getId()])
+        )
+        ->setAttachmentId($userBOwnRevertAtt->getId())
+        ->setAttributeList(['firstName', 'lastName']);
+    $userBOwnRevertImportResult = $userBOwnRevertImportTool->run();
+    $userBOwnRevertImportId = $userBOwnRevertImportResult->getId();
+    if ($userBOwnRevertImportId === null || $userBOwnRevertImportId === '' || $userBOwnRevertImportResult->getCountCreated() !== 1) {
+        throw new RuntimeException('BUG-07 User B own revert positive setup failed: ImportTool::run() did not create 1 Contact.');
+    }
+
+    $userBOwnRevertContact = $em->getRDBRepositoryByClass(Contact::class)
+        ->where([
+            'firstName' => 'BUG07UserBOwn',
+            'lastName' => 'OwnDeleteRevertPositive',
+        ])
+        ->findOne();
+    if ($userBOwnRevertContact === null) {
+        throw new RuntimeException('BUG-07 User B own revert positive setup failed: imported Contact not found.');
+    }
+    $userBOwnRevertContactId = $userBOwnRevertContact->getId();
+
+    $userBOwnRevertException = '';
+    try {
+        $userBApp->getInjectableFactory()->create(ImportService::class)->revert($userBOwnRevertImportId);
+    } catch (Forbidden $e) {
+        $userBOwnRevertException = get_class($e) . ': ' . $e->getMessage();
+    }
+
+    $userBOwnRevertRemainingActive = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userBOwnRevertContactId}' AND deleted = 0")
+        ->fetchColumn();
+    $userBOwnRevertPositivePassed = $userBOwnRevertException === ''
+        && $userBOwnRevertRemainingActive === 0;
+
+    // User B Own-Record Positive Control 2: removeDuplicates() MUST still remove User B's OWN duplicate
+    // while leaving Admin's original Contact intact.
+    $userBOwnExistingContact = $em->createEntity(Contact::ENTITY_TYPE, [
+        'firstName' => 'BUG07UserBOwnDup',
+        'lastName' => 'OwnDeleteDupPositive',
+        'assignedUserId' => $admin->getId(),
+    ]);
+    $userBOwnExistingContactId = $userBOwnExistingContact->getId();
+
+    $userBOwnDupCsv = "firstName,lastName\nBUG07UserBOwnDup,OwnDeleteDupPositive\n";
+    $userBOwnDupAtt = reproCreateCsvAttachment($userBEm, 'bug07-userb-own-remove-duplicates.csv', $userBOwnDupCsv);
+    $userBOwnDupImportTool = $userBApp->getInjectableFactory()->create(ImportTool::class);
+    $userBOwnDupImportTool
+        ->setUser($userBLoggedIn)
+        ->setEntityType(Contact::ENTITY_TYPE)
+        ->setParams(
+            ImportParams::create()
+                ->withHeaderRow(true)
+                ->withSkipDuplicateChecking(false)
+                ->withDefaultValues(['assignedUserId' => $userBLoggedIn->getId()])
+        )
+        ->setAttachmentId($userBOwnDupAtt->getId())
+        ->setAttributeList(['firstName', 'lastName']);
+    $userBOwnDupImportResult = $userBOwnDupImportTool->run();
+    $userBOwnDupImportId = $userBOwnDupImportResult->getId();
+    if (
+        $userBOwnDupImportId === null
+        || $userBOwnDupImportId === ''
+        || $userBOwnDupImportResult->getCountCreated() !== 1
+        || $userBOwnDupImportResult->getCountDuplicate() !== 1
+    ) {
+        throw new RuntimeException(sprintf(
+            'BUG-07 User B own removeDuplicates positive setup failed: expected 1 created & 1 duplicate, got created=%d, duplicate=%d.',
+            $userBOwnDupImportResult->getCountCreated(),
+            $userBOwnDupImportResult->getCountDuplicate(),
+        ));
+    }
+
+    $userBOwnDupContactIdRaw = $em->getSqlExecutor()
+        ->execute(
+            "SELECT entity_id FROM import_entity WHERE import_id = '{$userBOwnDupImportId}' "
+            . "AND entity_type = 'Contact' AND is_duplicate = 1 LIMIT 1"
+        )
+        ->fetchColumn();
+    if (!is_string($userBOwnDupContactIdRaw) || $userBOwnDupContactIdRaw === '' || $userBOwnDupContactIdRaw === $userBOwnExistingContactId) {
+        throw new RuntimeException('BUG-07 User B own removeDuplicates positive setup failed: import_entity.is_duplicate=1 Contact not found.');
+    }
+    $userBOwnDupContactId = $userBOwnDupContactIdRaw;
+
+    $userBOwnDupException = '';
+    try {
+        $userBApp->getInjectableFactory()->create(ImportService::class)->removeDuplicates($userBOwnDupImportId);
+    } catch (Forbidden $e) {
+        $userBOwnDupException = get_class($e) . ': ' . $e->getMessage();
+    }
+
+    $userBOwnDupRemainingActive = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userBOwnDupContactId}' AND deleted = 0")
+        ->fetchColumn();
+    $userBOwnExistingRemainingActive = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userBOwnExistingContactId}' AND deleted = 0")
+        ->fetchColumn();
+    $userBOwnRemoveDupPositivePassed = $userBOwnDupException === ''
+        && $userBOwnDupRemainingActive === 0
+        && $userBOwnExistingRemainingActive === 1;
+
+    $positiveControlsPassed = $positiveControlsPassed
+        && $userBOwnRevertPositivePassed
+        && $userBOwnRemoveDupPositivePassed;
+
     $anyUnauthorizedDeleted = $userARevertRemainingActive === 0
         || $userADupRemainingActive === 0
         || $userBRevertRemainingActive === 0
@@ -5037,12 +5154,14 @@ function runBug07ImportServiceRevertDeleteAcl(
     return [
         'bugId' => BUG_07_ID,
         'status' => $status,
-        'expected' => 'Authorized user (Contact delete=all) succeeds on BOTH revert() and removeDuplicates() '
-            . '(positive controls); User A (Contact delete=no, scope-level) throws Forbidden and preserves rows on '
-            . 'BOTH revert() and removeDuplicates(); User B (Contact delete=own, record-level) preserves Admin\'s '
-            . 'reassigned Contacts (remainingActive=1) on BOTH revert() and removeDuplicates().',
+        'expected' => 'Authorized user (Contact delete=all) and User B (Contact delete=own, own records) succeed on '
+            . 'BOTH revert() and removeDuplicates() (positive controls); User A (Contact delete=no, scope-level) '
+            . 'throws Forbidden and preserves rows on BOTH revert() and removeDuplicates(); User B (Contact '
+            . 'delete=own, record-level) preserves Admin\'s reassigned Contacts (remainingActive=1) on BOTH '
+            . 'revert() and removeDuplicates().',
         'actual' => sprintf(
-            'PositiveControls(revert=%s [rem=%d], removeDuplicates=%s [dupRem=%d, origRem=%d]); '
+            'PositiveControls(all: revert=%s [rem=%d], removeDuplicates=%s [dupRem=%d, origRem=%d]; '
+            . 'own: revert=%s [rem=%d], removeDuplicates=%s [dupRem=%d, origRem=%d]); '
             . 'UserA(delete=no): revert(forbidden=%s, rem=%d), removeDuplicates(forbidden=%s, rem=%d); '
             . 'UserB(delete=own, Admin-reassigned): revert(forbidden=%s, rem=%d), removeDuplicates(forbidden=%s, rem=%d).',
             $positiveControlRevertPassed ? 'PASS' : 'FAIL',
@@ -5050,6 +5169,11 @@ function runBug07ImportServiceRevertDeleteAcl(
             $positiveControlRemoveDupPassed ? 'PASS' : 'FAIL',
             $ctrlDupRemainingActiveRows,
             $ctrlExistingRemainingActiveRows,
+            $userBOwnRevertPositivePassed ? 'PASS' : 'FAIL',
+            $userBOwnRevertRemainingActive,
+            $userBOwnRemoveDupPositivePassed ? 'PASS' : 'FAIL',
+            $userBOwnDupRemainingActive,
+            $userBOwnExistingRemainingActive,
             $userARevertThrewForbidden ? 'YES' : 'NO',
             $userARevertRemainingActive,
             $userADupThrewForbidden ? 'YES' : 'NO',
@@ -5078,6 +5202,25 @@ function runBug07ImportServiceRevertDeleteAcl(
                     'removeDupException' => $ctrlRemoveDupException,
                     'duplicateRemainingActiveRows' => $ctrlDupRemainingActiveRows,
                     'existingRemainingActiveRows' => $ctrlExistingRemainingActiveRows,
+                ],
+            ],
+            'userB_recordOwnDeleteOwnPositive' => [
+                'userId' => $userB->getId(),
+                'revert' => [
+                    'passed' => $userBOwnRevertPositivePassed,
+                    'importId' => $userBOwnRevertImportId,
+                    'contactId' => $userBOwnRevertContactId,
+                    'exception' => $userBOwnRevertException,
+                    'remainingActiveRows' => $userBOwnRevertRemainingActive,
+                ],
+                'removeDuplicates' => [
+                    'passed' => $userBOwnRemoveDupPositivePassed,
+                    'importId' => $userBOwnDupImportId,
+                    'existingAdminContactId' => $userBOwnExistingContactId,
+                    'importedDuplicateContactId' => $userBOwnDupContactId,
+                    'exception' => $userBOwnDupException,
+                    'duplicateRemainingActiveRows' => $userBOwnDupRemainingActive,
+                    'existingRemainingActiveRows' => $userBOwnExistingRemainingActive,
                 ],
             ],
             'userA_scopeNoDelete' => [
