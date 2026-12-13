@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -27518,6 +27518,271 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T108-AUDIT-7101' -Name 'AUDIT-7101 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T109-AUDIT-7201:
+#   Q72-01: verify-change.ps1 Get-VcTargetIntegrationSupportPaths excludes tests/integration/Core/DataLoader.php alongside Tester/Registry/BaseTestCase (preventing cross-branch Call to undefined method DataLoader::hasLoadedFiles()), AND Tester::loadData() safely guards method_exists($dataLoader, 'hasLoadedFiles').
+#   Q72-02: check-env.php rejects --db-password followed by -- or any known --<opt> token (preventing --db-password --check-live-db from silently skipping live DB checks), while still accepting non-flag passwords and remaining safe under disable_classes=Closure.
+#   Q72-03: verify-live-bugs.php BUG-45 gates B1 on $vecB1Own/$b1ValidOutcome (no false-FIXED on silent empty-set); BUG-46 gates V1/V2/V3 on $v1OutcomeOk/$v2OutcomeOk/$v3OutcomeOk (persisted Email, !readThrewForbidden, and V3 preserved parentType=Case & parentId=$ownCaseWithSecretAcctId).
+#   Q72-04: verify-live-bugs.php BUG-56 V2 probes Account scope read=no ($userNoAcctScope) and Contact.account link-field read=no ($userNoContactAcctField) alongside Account.type read=no.
+#   Q72-05: router.php expands $mimeMap (woff/ttf/eot/ogg/mp3/wav/txt/jpeg/gif/webp/map + application/octet-stream fallback); docs/QA.md documents verify-change.ps1 -SkipUnit & generate-report.ps1 -SlowestCount/-LogTailLines/-WallClockSeconds and updates harness count to 109 T1..T109.
+try {
+    $t109Dir = Join-Path $defaults.TmpRoot ("qa-harness-t109-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t109Dir -Force | Out-Null
+    try {
+        # Q72-01: verify-change.ps1 excludes Core/DataLoader.php + Tester.php defensive method_exists($dataLoader, 'hasLoadedFiles')
+        $q7201Fail = [System.Collections.Generic.List[string]]::new()
+        $vcPath109 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnSupp109 = Get-AstFunctionDefinition -ScriptPath $vcPath109 -FunctionName 'Get-VcTargetIntegrationSupportPaths'
+        if ($null -eq $fnSupp109) {
+            $q7201Fail.Add('missing-Get-VcTargetIntegrationSupportPaths')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnSupp109.Extent.Text))
+                $picked109 = @(Get-VcTargetIntegrationSupportPaths -RelativePaths @(
+                    'tests/integration/Core/DataLoader.php',
+                    'tests/integration/Core/Tester.php',
+                    'tests/integration/Core/Registry.php',
+                    'tests/integration/Core/BaseTestCase.php',
+                    'tests/integration/testClasses/CustomHelper109.php'
+                ))
+                if ($picked109 -contains 'tests/integration/Core/DataLoader.php') {
+                    $q7201Fail.Add('verify-change-exported-Core-DataLoader')
+                }
+                if ($picked109 -notcontains 'tests/integration/testClasses/CustomHelper109.php') {
+                    $q7201Fail.Add('verify-change-dropped-valid-helper')
+                }
+            }
+        }
+        # Behavioral PHP 8.4 proof: simulate a legacy TargetRef DataLoader (lacking hasLoadedFiles()) shadowed via autoload before Tester loads; Tester::loadData() MUST NOT throw Call to undefined method AND must still clear install state conservatively!
+        $probe7201 = Join-Path $t109Dir 'probe-tester-legacy-dl.php'
+        [System.IO.File]::WriteAllText($probe7201, @'
+<?php
+declare(strict_types=1);
+namespace tests\integration\Core {
+    class DataLoader {
+        public bool $setDataCalled = false;
+        public function setData(mixed $data): void { $this->setDataCalled = true; }
+    }
+}
+namespace {
+    require_once $argv[1] . '/vendor/autoload.php';
+    $tmpDir = $argv[2];
+    $rcTester = new \ReflectionClass(\tests\integration\Core\Tester::class);
+    $mWriteState = $rcTester->getMethod('writeInstallState');
+    $mReadState  = $rcTester->getMethod('readInstallState');
+    $caseDir = $tmpDir . DIRECTORY_SEPARATOR . 'legacy-dl';
+    $instDir = $caseDir . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . 'test';
+    mkdir($instDir, 0777, true);
+    $legacyLoader = new \tests\integration\Core\DataLoader();
+    $tester = new class() extends \tests\integration\Core\Tester {
+        public function __construct() {}
+        public function getApplication(
+            bool $reload = false,
+            bool $clearCache = true,
+            ?string $portalId = null,
+            ?\Espo\Core\Binding\BindingProcessor $binding = null,
+            bool $reuse = false,
+            bool $noUser = false
+        ): \Espo\Core\Application {
+            throw new \RuntimeException('STOP_AFTER_SETDATA');
+        }
+    };
+    $rcTester->getProperty('installPath')->setValue($tester, 'build/test');
+    $rcTester->getProperty('params')->setValue($tester, ['initData' => ['Account' => []]]);
+    $rcTester->getProperty('dataLoader')->setValue($tester, $legacyLoader);
+    $origCwd = getcwd();
+    $threw = null;
+    try {
+        chdir($caseDir);
+        $mWriteState->invoke($tester, 12345, 'tok-109');
+        $before = $mReadState->invoke($tester) !== null;
+        chdir('build/test');
+        try {
+            $tester->loadData();
+        } catch (\Throwable $e) {
+            $threw = $e->getMessage();
+        }
+        chdir($caseDir);
+        $after = $mReadState->invoke($tester) !== null;
+    } finally {
+        if (is_string($origCwd) && $origCwd !== '') { chdir($origCwd); }
+    }
+    echo json_encode(['before' => $before, 'after' => $after, 'called' => $legacyLoader->setDataCalled, 'threw' => $threw]);
+}
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevN7201 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw7201 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe7201 $repoRoot $t109Dir 2>&1)
+            $ec7201 = $LASTEXITCODE
+            $out7201 = (@($raw7201 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN7201 }
+        $obj7201 = try { if ($ec7201 -eq 0 -and $out7201.IndexOf('{') -ge 0) { $out7201.Substring($out7201.IndexOf('{')) | ConvertFrom-Json } else { $null } } catch { $null }
+        if ($null -eq $obj7201 -or -not [bool]$obj7201.before -or [bool]$obj7201.after -or -not [bool]$obj7201.called -or ([string]$obj7201.threw -match 'undefined method|hasLoadedFiles')) {
+            $q7201Fail.Add("tester-legacy-dataloader-guard-failed(ec=$ec7201,out=$out7201)")
+        }
+        $q7201Ok = ($q7201Fail.Count -eq 0)
+
+        # Q72-02: check-env.php --db-password rejects -- and known --<opt> tokens, allows non-flag passwords, safe under disable_classes=Closure
+        $q7202Fail = [System.Collections.Generic.List[string]]::new()
+        $cePath109 = Join-Path $PSScriptRoot 'check-env.php'
+        foreach ($badPwdVec in @(
+            @{ Tag = 'next-check-live-db'; Args = @('--json', '--db-password', '--check-live-db'); ExtraIni = @() },
+            @{ Tag = 'next-db-port-eq';    Args = @('--json', '--db-password', '--db-port=3307'); ExtraIni = @() },
+            @{ Tag = 'next-dashdash';      Args = @('--json', '--db-password', '--'); ExtraIni = @() },
+            @{ Tag = 'next-json-closure';  Args = @('--db-password', '--json'); ExtraIni = @('disable_classes=Closure') }
+        )) {
+            $argsList = [System.Collections.Generic.List[string]]::new()
+            $argsList.Add('-d'); $argsList.Add('opcache.enable_cli=0')
+            foreach ($ei in $badPwdVec.ExtraIni) { $argsList.Add('-d'); $argsList.Add($ei) }
+            $argsList.Add($cePath109)
+            foreach ($sa in $badPwdVec.Args) { $argsList.Add($sa) }
+            $prevN = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $allR = @(& $toolchain.PhpBin @argsList 2>&1)
+                $ecR = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN }
+            $outR = (@($allR | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $errR = (@($allR | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $objR = try { if ($outR.StartsWith('{') -and $outR.EndsWith('}')) { $outR | ConvertFrom-Json } else { $null } } catch { $null }
+            $cliHit = ($null -ne $objR) -and (@($objR.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP CLI Arguments*' -and $_.value -match 'Missing value for --db-password' }).Count -ge 1)
+            if ($ecR -ne 1 -or $errR -ne '' -or $null -eq $objR -or [bool]$objR.ok -or -not $cliHit) {
+                $q7202Fail.Add("ce-pwd-$($badPwdVec.Tag)(ec=$ecR,errLen=$($errR.Length),hit=$cliHit)")
+            }
+        }
+        # Positive control: non-known-flag password starting with -- (e.g. --my-secret-pw) or plain word still accepted cleanly
+        foreach ($goodPwdVec in @(
+            @{ Tag = 'custom-dashdash-pw'; Args = @('--json', '--db-password', '--my-secret-pw') },
+            @{ Tag = 'eq-known-flag-pw';   Args = @('--json', '--db-password=--check-live-db') }
+        )) {
+            $prevN = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $allG = @(& $toolchain.PhpBin -d opcache.enable_cli=0 $cePath109 @($goodPwdVec.Args) 2>&1)
+                $ecG = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN }
+            $outG = (@($allG | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $objG = try { if ($outG.StartsWith('{') -and $outG.EndsWith('}')) { $outG | ConvertFrom-Json } else { $null } } catch { $null }
+            if ($ecG -ne 0 -or $null -eq $objG -or -not [bool]$objG.ok) {
+                $q7202Fail.Add("ce-good-$($goodPwdVec.Tag)(ec=$ecG)")
+            }
+        }
+        $q7202Ok = ($q7202Fail.Count -eq 0)
+
+        # Q72-03 & Q72-04: verify-live-bugs.php token-stripped AST/code verification for BUG-45, BUG-46, BUG-56
+        $q7203Fail = [System.Collections.Generic.List[string]]::new()
+        $q7204Fail = [System.Collections.Generic.List[string]]::new()
+        $probe7203 = Join-Path $t109Dir 'probe-vlb-109.php'
+        [System.IO.File]::WriteAllText($probe7203, @'
+<?php
+declare(strict_types=1);
+$src = file_get_contents($argv[1]);
+if (!is_string($src)) { exit(2); }
+$tokens = token_get_all($src);
+$clean = '';
+foreach ($tokens as $tok) {
+    if (is_array($tok)) {
+        if ($tok[0] === T_COMMENT || $tok[0] === T_DOC_COMMENT) { continue; }
+        $clean .= $tok[1];
+    } else {
+        $clean .= $tok;
+    }
+}
+$extractFn = static function (string $code, string $fnName): string {
+    $toks = token_get_all($code);
+    $n = count($toks);
+    for ($i = 0; $i < $n; $i++) {
+        if (is_array($toks[$i]) && $toks[$i][0] === T_FUNCTION) {
+            $j = $i + 1;
+            while ($j < $n && is_array($toks[$j]) && $toks[$j][0] === T_WHITESPACE) { $j++; }
+            if ($j < $n && is_array($toks[$j]) && $toks[$j][0] === T_STRING && $toks[$j][1] === $fnName) {
+                $out = ''; $depth = 0; $started = false;
+                for ($k = $i; $k < $n; $k++) {
+                    $t = $toks[$k]; $txt = is_array($t) ? $t[1] : $t; $out .= $txt;
+                    if ($txt === '{' || (is_array($t) && ($t[0] === T_CURLY_OPEN || $t[0] === T_DOLLAR_OPEN_CURLY_BRACES))) { $depth++; $started = true; }
+                    elseif ($txt === '}') { $depth--; if ($started && $depth === 0) { return $out; } }
+                }
+            }
+        }
+    }
+    return '';
+};
+$b45 = $extractFn($clean, 'runBug45WhereDottedRelationAclAndFieldBypass');
+$b46 = $extractFn($clean, 'runBug46ImportEmlSecretParentAndAclBypass');
+$b56 = $extractFn($clean, 'runBug56EmailTextFilterAndForeignFieldReadAclBypass');
+
+echo json_encode([
+    'b45Found' => $b45 !== '',
+    'b45HasVecB1Own' => str_contains($b45, '$vecB1Own') && str_contains($b45, '$b1ValidOutcome') && preg_match('/\$outcomesValid\s*=[^;]*\$b1ValidOutcome/s', $b45) === 1,
+    'b46Found' => $b46 !== '',
+    'b46HasOutcomeGates' => str_contains($b46, '$v1OutcomeOk') && str_contains($b46, '$v2OutcomeOk') && str_contains($b46, '$v3OutcomeOk')
+        && str_contains($b46, '$v3ImportedParentType') && str_contains($b46, '$v3ImportedParentId')
+        && preg_match('/!\$v1OutcomeOk|!\$v2OutcomeOk|!\$v3OutcomeOk/', $b46) === 1,
+    'b56Found' => $b56 !== '',
+    'b56HasScopeAndLinkProbes' => str_contains($b56, '$userNoAcctScope') && str_contains($b56, '$userNoContactAcctField')
+        && str_contains($b56, '$v2bNoAcctScope') && str_contains($b56, '$v2cNoContactAcctField'),
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevN7203 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw7203 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe7203 (Join-Path $PSScriptRoot 'repros\verify-live-bugs.php') 2>&1)
+            $ec7203 = $LASTEXITCODE
+            $out7203 = (@($raw7203 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN7203 }
+        $obj7203 = try { if ($ec7203 -eq 0 -and $out7203.IndexOf('{') -ge 0) { $out7203.Substring($out7203.IndexOf('{')) | ConvertFrom-Json } else { $null } } catch { $null }
+        if ($null -eq $obj7203) {
+            $q7203Fail.Add("probe-failed(ec=$ec7203)")
+            $q7204Fail.Add("probe-failed(ec=$ec7203)")
+        }
+        else {
+            if (-not [bool]$obj7203.b45Found -or -not [bool]$obj7203.b45HasVecB1Own) { $q7203Fail.Add('bug45-missing-vecB1Own-b1ValidOutcome') }
+            if (-not [bool]$obj7203.b46Found -or -not [bool]$obj7203.b46HasOutcomeGates) { $q7203Fail.Add('bug46-missing-v1v2v3-outcome-and-v3-parentId-gates') }
+            if (-not [bool]$obj7203.b56Found -or -not [bool]$obj7203.b56HasScopeAndLinkProbes) { $q7204Fail.Add('bug56-missing-v2b-scope-and-v2c-link-field-probes') }
+        }
+        $q7203Ok = ($q7203Fail.Count -eq 0)
+        $q7204Ok = ($q7204Fail.Count -eq 0)
+
+        # Q72-05: router.php MIME map expansion & fallback + docs/QA.md -SkipUnit, generate-report flags & 109 count
+        $q7205Fail = [System.Collections.Generic.List[string]]::new()
+        $routerSrc109 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'router.php') -Raw -Encoding UTF8
+        foreach ($mimeTok in @("'woff'", "'ttf'", "'eot'", "'ogg'", "'mp3'", "'wav'", "'txt'", "'jpeg'", "'gif'", "'webp'", "'map'", 'application/octet-stream')) {
+            if ($routerSrc109 -notmatch [regex]::Escape($mimeTok)) {
+                $q7205Fail.Add("router-missing-$mimeTok")
+            }
+        }
+        $qaDoc109 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        foreach ($docTok in @('-SkipUnit', '-SlowestCount', '-LogTailLines', '-WallClockSeconds')) {
+            if ($qaDoc109 -notmatch [regex]::Escape($docTok)) {
+                $q7205Fail.Add("qa-doc-missing-$docTok")
+            }
+        }
+        if ($qaDoc109 -notmatch '(?:109|1[1-9][0-9])\s*项\s*`?T1\.\.T(?:109|1[1-9][0-9])`?') {
+            $q7205Fail.Add('qa-doc-missing-109-count')
+        }
+        $q7205Ok = ($q7205Fail.Count -eq 0)
+
+        $ok109 = $q7201Ok -and $q7202Ok -and $q7203Ok -and $q7204Ok -and $q7205Ok
+        Add-HarnessTestResult `
+            -Id 'T109-AUDIT-7201' `
+            -Name 'AUDIT-7201 Q72-01..Q72-05 (verify-change Core/DataLoader.php exclusion & Tester method_exists guard; check-env --db-password known-flag & Closure-safe guard; BUG-45 vecB1Own/b1ValidOutcome & BUG-46 V1/V2/V3 outcome+parentId gates; BUG-56 V2 Account scope & Contact.account link-field probes; router.php MIME map/fallback & QA.md flags + docs109)' `
+            -Passed $ok109 `
+            -Detail "q7201=$q7201Ok([$($q7201Fail -join ';')]), q7202=$q7202Ok([$($q7202Fail -join ';')]), q7203=$q7203Ok([$($q7203Fail -join ';')]), q7204=$q7204Ok([$($q7204Fail -join ';')]), q7205=$q7205Ok([$($q7205Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t109Dir) { Remove-Item -LiteralPath $t109Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T109-AUDIT-7201' -Name 'AUDIT-7201 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

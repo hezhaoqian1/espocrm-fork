@@ -280,6 +280,27 @@ function qaIsAsciiWhitespace(string $ch): bool
     return $ch === ' ' || $ch === "\t" || $ch === "\n" || $ch === "\r" || $ch === "\f" || $ch === "\v";
 }
 
+/**
+ * Returns true if $tok is '--' or a known long option token (--<opt> or --<opt>=...)
+ * without using Closure (safe under disable_classes=Closure) or str_starts_with/strpos.
+ *
+ * @param list<string> $knownBoolOpts
+ * @param list<string> $knownValueOpts
+ */
+function qaCheckEnvIsKnownLongOptToken(string $tok, array $knownBoolOpts, array $knownValueOpts): bool
+{
+    if ($tok === '--') {
+        return true;
+    }
+    if (!qaStrStartsWithSafe($tok, '--')) {
+        return false;
+    }
+    $eqPos = qaFindSubstringOffset($tok, '=');
+    $tokName = $eqPos !== false ? substr($tok, 2, $eqPos - 2) : substr($tok, 2);
+
+    return in_array($tokName, $knownBoolOpts, true) || in_array($tokName, $knownValueOpts, true);
+}
+
 function qaStripParenthesizedBlocks(string $text): string
 {
     $len = strlen($text);
@@ -1758,7 +1779,10 @@ for ($ai = 1, $ac = count($cliArgs); $ai < $ac; $ai++) {
             $optVal = substr($arg, $eqPos + 1);
         } elseif (($ai + 1) < $ac) {
             $nextArg = (string) $cliArgs[$ai + 1];
-            if ($optName !== 'db-password' && qaStrStartsWithSafe($nextArg, '--')) {
+            $nextIsUnexpectedFlag = $optName === 'db-password'
+                ? qaCheckEnvIsKnownLongOptToken($nextArg, $knownBoolOpts, $knownValueOpts)
+                : qaStrStartsWithSafe($nextArg, '--');
+            if ($nextIsUnexpectedFlag) {
                 $cliArgIssues[] = "Missing value for --{$optName} option.";
                 continue;
             }

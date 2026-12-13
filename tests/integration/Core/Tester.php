@@ -1154,8 +1154,13 @@ class Tester
                 $applyChanges = true;
             }
         } finally {
-            if ($dataLoader !== null && $dataLoader->hasLoadedFiles()) {
-                $this->clearInstallState();
+            if ($dataLoader !== null) {
+                $shouldClearInstallState = !is_callable([$dataLoader, 'hasLoadedFiles'])
+                    || $dataLoader->hasLoadedFiles();
+
+                if ($shouldClearInstallState) {
+                    $this->clearInstallState();
+                }
             }
         }
 

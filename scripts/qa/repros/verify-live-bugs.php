@@ -16946,6 +16946,8 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
         // - Vector B1: dotted account.name under Account read=own (no foreign record-level ACL).
         $vecB1 = $runDottedSelectBuilder($userBApp, 'account.name', 'Secret Acct 45');
         $vecB1Leaked = !$vecB1['blocked'] && $vecB1['matchedSecret'];
+        // Positive-control companion for B1 under SQL foreign-ACL fix: User B's OWN Account matches when not Forbidden.
+        $vecB1Own = $runDottedSelectBuilder($userBApp, 'account.name', 'Own Acct 45');
 
         // - Vector B2: dotted account.name under Contact.account field read=no (Checker:282 omits getScopeForbiddenFieldList).
         $vecB2 = $runDottedSelectBuilder($userCApp, 'account.name', 'Secret Acct 45');
@@ -16958,12 +16960,22 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
         // Strict non-vacuous outcome gates:
         // - A1a/A1b/A1c/A2/B2/B3 MUST either reproduce the leak OR be explicitly blocked (Forbidden);
         //   silent empty-set returns without Forbidden fail as ERROR rather than false FIXED.
+        // - B1 (dotted account.name under Account read=own) accepts reproduced, blocked (Forbidden), OR a working
+        //   SQL foreign-ACL filter that still returns User B's own Account on $vecB1Own (preventing silent empty-set false-FIXED).
         // - B0a (isLinked under Account read=own) accepts blocked OR exact own-only match;
         //   B0b (isNotLinked under Account read=own) accepts blocked OR returning unlinked + secret-only (no visible Account) while excluding own.
         $a1aBlockedOk = $a1aLeaked || $vecA1a['blocked'];
         $a1bBlockedOk = $a1bLeaked || $vecA1b['blocked'];
         $a1cBlockedOk = $a1cLeaked || $vecA1c['forbidden'];
         $a2BlockedOk = $vecA2Leaked || $vecA2['blocked'];
+        $b1ValidOutcome = $vecB1Leaked
+            || $vecB1['blocked']
+            || (
+                !$vecB1Own['blocked']
+                && $vecB1Own['matchedOwn']
+                && !$vecB1Own['matchedSecret']
+                && !$vecB1Own['matchedUnlinked']
+            );
         $b2BlockedOk = $vecB2Leaked || $vecB2['blocked'];
         $b3BlockedOk = $vecB3Leaked || $vecB3['blocked'];
         $b0aValidOutcome = $b0aLeaked
@@ -16976,6 +16988,7 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
             && $a1bBlockedOk
             && $a1cBlockedOk
             && $a2BlockedOk
+            && $b1ValidOutcome
             && $b2BlockedOk
             && $b3BlockedOk
             && $b0aValidOutcome
@@ -17095,6 +17108,8 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
             'vecA2' => $vecA2,
             'vecA2Leaked' => $vecA2Leaked,
             'vecB1' => $vecB1,
+            'vecB1Own' => $vecB1Own,
+            'b1ValidOutcome' => $b1ValidOutcome,
             'vecB1Leaked' => $vecB1Leaked,
             'vecB2' => $vecB2,
             'vecB2Leaked' => $vecB2Leaked,
@@ -17489,6 +17504,9 @@ function runBug46ImportEmlSecretParentAndAclBypass(
                 || $v1ReadAccountName === 'Secret Board Account 46'
             );
         $v1Leaked = $v1PostCommitLeaked || $v1LinkedSecretCase || $v1ExposedViaRead;
+        $v1OutcomeOk = $v1Leaked
+            || $v1Blocked
+            || ($v1Persisted instanceof Email && !$v1ReadThrewForbidden);
 
         // Vector 2: import .eml whose From address resolves to an unreadable Account (Account read=no).
         $v2MessageId = "<bug46-secret-acct-{$runToken}@example.test>";
@@ -17567,6 +17585,9 @@ function runBug46ImportEmlSecretParentAndAclBypass(
                 || $v2ReadAccountName === 'Secret Board Account 46'
             );
         $v2Leaked = $v2PostCommitLeaked || $v2LinkedSecretAcct || $v2ExposedViaRead;
+        $v2OutcomeOk = $v2Leaked
+            || $v2Blocked
+            || ($v2Persisted instanceof Email && !$v2ReadThrewForbidden);
 
         // Vector 3: import .eml referencing $lowUser's OWN readable Case linked to unreadable $secretAccount
         // (Email::fillAccount() silently binds accountId = $secretAccountId despite Account read=no).
@@ -17586,6 +17607,8 @@ function runBug46ImportEmlSecretParentAndAclBypass(
         $v3Blocked = false;
         $v3StatusCode = null;
         $v3UnexpectedResponse = false;
+        $v3ImportedParentType = null;
+        $v3ImportedParentId = null;
         $v3ImportedAccountId = null;
         $v3ReadAccountId = null;
         $v3ReadAccountName = null;
@@ -17612,6 +17635,12 @@ function runBug46ImportEmlSecretParentAndAclBypass(
             if (!in_array($v3PersistedId, $createdEmailIds, true)) {
                 $createdEmailIds[] = $v3PersistedId;
             }
+            $v3ImportedParentType = is_string($v3Persisted->get('parentType'))
+                ? $v3Persisted->get('parentType')
+                : null;
+            $v3ImportedParentId = is_string($v3Persisted->get('parentId'))
+                ? $v3Persisted->get('parentId')
+                : null;
             $v3ImportedAccountId = is_string($v3Persisted->get('accountId'))
                 ? $v3Persisted->get('accountId')
                 : null;
@@ -17632,6 +17661,14 @@ function runBug46ImportEmlSecretParentAndAclBypass(
                 || $v3ReadAccountName === 'Secret Board Account 46'
             );
         $v3Leaked = $v3PostCommitLeaked || $v3LinkedSecretAcct || $v3ExposedViaRead;
+        $v3OutcomeOk = $v3Leaked
+            || $v3Blocked
+            || (
+                $v3Persisted instanceof Email
+                && !$v3ReadThrewForbidden
+                && $v3ImportedParentType === CaseObj::ENTITY_TYPE
+                && $v3ImportedParentId === $ownCaseWithSecretAcctId
+            );
     } finally {
         reproRunCleanupSteps(
             static function () use ($em, &$createdEmailIds): void {
@@ -17709,7 +17746,16 @@ function runBug46ImportEmlSecretParentAndAclBypass(
         );
     }
 
-    if (!$aclSanityOk || !$posCtrlOk || $v1UnexpectedResponse || $v2UnexpectedResponse || $v3UnexpectedResponse) {
+    if (
+        !$aclSanityOk
+        || !$posCtrlOk
+        || $v1UnexpectedResponse
+        || $v2UnexpectedResponse
+        || $v3UnexpectedResponse
+        || !$v1OutcomeOk
+        || !$v2OutcomeOk
+        || !$v3OutcomeOk
+    ) {
         $status = 'ERROR';
     } elseif ($v1Leaked || $v2Leaked || $v3Leaked) {
         $status = 'REPRODUCED';
@@ -17767,6 +17813,7 @@ function runBug46ImportEmlSecretParentAndAclBypass(
             'v1ReadParentName' => $v1ReadParentName,
             'v1ReadAccountId' => $v1ReadAccountId,
             'v1ReadAccountName' => $v1ReadAccountName,
+            'v1OutcomeOk' => $v1OutcomeOk,
             'v1Leaked' => $v1Leaked,
             'v2Blocked' => $v2Blocked,
             'v2StatusCode' => $v2StatusCode,
@@ -17780,15 +17827,19 @@ function runBug46ImportEmlSecretParentAndAclBypass(
             'v2ReadParentName' => $v2ReadParentName,
             'v2ReadAccountId' => $v2ReadAccountId,
             'v2ReadAccountName' => $v2ReadAccountName,
+            'v2OutcomeOk' => $v2OutcomeOk,
             'v2Leaked' => $v2Leaked,
             'v3Blocked' => $v3Blocked,
             'v3StatusCode' => $v3StatusCode,
             'v3UnexpectedResponse' => $v3UnexpectedResponse,
             'v3PostCommitLeaked' => $v3PostCommitLeaked,
+            'v3ImportedParentType' => $v3ImportedParentType,
+            'v3ImportedParentId' => $v3ImportedParentId,
             'v3ImportedAccountId' => $v3ImportedAccountId,
             'v3ReadThrewForbidden' => $v3ReadThrewForbidden,
             'v3ReadAccountId' => $v3ReadAccountId,
             'v3ReadAccountName' => $v3ReadAccountName,
+            'v3OutcomeOk' => $v3OutcomeOk,
             'v3Leaked' => $v3Leaked,
         ],
         'sourceFile' => $sourceFile,
@@ -24353,6 +24404,8 @@ function runBug56EmailTextFilterAndForeignFieldReadAclBypass(
     $userAuthLogin = 'repro_bug56_auth';
     $userNoBccLogin = 'repro_bug56_no_bcc';
     $userNoAcctTypeLogin = 'repro_bug56_no_acct_type';
+    $userNoAcctScopeLogin = 'repro_bug56_no_acct_scope';
+    $userNoContactAcctFieldLogin = 'repro_bug56_no_contact_acct';
     $userNoPhoneLogin = 'repro_bug56_no_phone';
 
     /** @var EntityManager $em */
@@ -24446,6 +24499,58 @@ function runBug56EmailTextFilterAndForeignFieldReadAclBypass(
         );
         $createdUserIds[] = $userNoAcctType->getId();
 
+        $userNoAcctScope = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userNoAcctScopeLogin,
+            $password,
+            [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        );
+        $createdUserIds[] = $userNoAcctScope->getId();
+
+        $userNoContactAcctField = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userNoContactAcctFieldLogin,
+            $password,
+            [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            [
+                Role::FIELD_FIELD_DATA => (object) [
+                    Contact::ENTITY_TYPE => (object) [
+                        'account' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+        $createdUserIds[] = $userNoContactAcctField->getId();
+
         $userNoPhone = reproCreateRegularUserWithRole(
             $setupApp,
             $userNoPhoneLogin,
@@ -24520,18 +24625,26 @@ function runBug56EmailTextFilterAndForeignFieldReadAclBypass(
         $authApp = reproBootAuthenticatedApp($applicationParams, $userAuthLogin, $password);
         $noBccApp = reproBootAuthenticatedApp($applicationParams, $userNoBccLogin, $password);
         $noAcctTypeApp = reproBootAuthenticatedApp($applicationParams, $userNoAcctTypeLogin, $password);
+        $noAcctScopeApp = reproBootAuthenticatedApp($applicationParams, $userNoAcctScopeLogin, $password);
+        $noContactAcctFieldApp = reproBootAuthenticatedApp($applicationParams, $userNoContactAcctFieldLogin, $password);
         $noPhoneApp = reproBootAuthenticatedApp($applicationParams, $userNoPhoneLogin, $password);
 
         /** @var Acl $noBccAcl */
         $noBccAcl = $noBccApp->getContainer()->getByClass(Acl::class);
         /** @var Acl $noAcctTypeAcl */
         $noAcctTypeAcl = $noAcctTypeApp->getContainer()->getByClass(Acl::class);
+        /** @var Acl $noAcctScopeAcl */
+        $noAcctScopeAcl = $noAcctScopeApp->getContainer()->getByClass(Acl::class);
+        /** @var Acl $noContactAcctFieldAcl */
+        $noContactAcctFieldAcl = $noContactAcctFieldApp->getContainer()->getByClass(Acl::class);
         /** @var Acl $noPhoneAcl */
         $noPhoneAcl = $noPhoneApp->getContainer()->getByClass(Acl::class);
 
         $aclSanityOk = in_array('bcc', $noBccAcl->getScopeForbiddenFieldList(Email::ENTITY_TYPE), true)
             && !in_array('to', $noBccAcl->getScopeForbiddenFieldList(Email::ENTITY_TYPE), true)
             && in_array('type', $noAcctTypeAcl->getScopeForbiddenFieldList(Account::ENTITY_TYPE), true)
+            && !$noAcctScopeAcl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ)
+            && in_array('account', $noContactAcctFieldAcl->getScopeForbiddenFieldList(Contact::ENTITY_TYPE), true)
             && in_array('phoneNumber', $noPhoneAcl->getScopeForbiddenFieldList(Contact::ENTITY_TYPE), true);
 
         /**
@@ -24628,6 +24741,16 @@ function runBug56EmailTextFilterAndForeignFieldReadAclBypass(
             'attribute' => 'lastName',
             'value' => 'PartnerContact',
         ]);
+        $pcV2bNoAcctScopeLastName = $runContactWhere($noAcctScopeApp, [
+            'type' => WhereItemType::EQUALS,
+            'attribute' => 'lastName',
+            'value' => 'PartnerContact',
+        ]);
+        $pcV2cNoContactAcctLastName = $runContactWhere($noContactAcctFieldApp, [
+            'type' => WhereItemType::EQUALS,
+            'attribute' => 'lastName',
+            'value' => 'PartnerContact',
+        ]);
         $pcV3AuthNumericContains = $runContactWhere($authApp, [
             'type' => WhereItemType::CONTAINS,
             'attribute' => 'phoneNumberNumeric',
@@ -24650,6 +24773,8 @@ function runBug56EmailTextFilterAndForeignFieldReadAclBypass(
             && !$pcV1AuthBccWhere['forbidden'] && $pcV1AuthBccWhere['matchedSecret']
             && !$pcV2AuthAcctType['forbidden'] && $pcV2AuthAcctType['matchedPartner'] && !$pcV2AuthAcctType['matchedCustomer']
             && !$pcV2RestrictedLastName['forbidden'] && $pcV2RestrictedLastName['matchedPartner'] && !$pcV2RestrictedLastName['matchedCustomer']
+            && !$pcV2bNoAcctScopeLastName['forbidden'] && $pcV2bNoAcctScopeLastName['matchedPartner'] && !$pcV2bNoAcctScopeLastName['matchedCustomer']
+            && !$pcV2cNoContactAcctLastName['forbidden'] && $pcV2cNoContactAcctLastName['matchedPartner'] && !$pcV2cNoContactAcctLastName['matchedCustomer']
             && !$pcV3AuthNumericContains['forbidden'] && $pcV3AuthNumericContains['matchedPartner'] && !$pcV3AuthNumericContains['matchedCustomer']
             && !$pcV3AuthNumericEquals['forbidden'] && $pcV3AuthNumericEquals['matchedPartner'] && !$pcV3AuthNumericEquals['matchedCustomer']
             && !$pcV3RestrictedLastName['forbidden'] && $pcV3RestrictedLastName['matchedPartner'] && !$pcV3RestrictedLastName['matchedCustomer'];
@@ -24672,15 +24797,37 @@ function runBug56EmailTextFilterAndForeignFieldReadAclBypass(
             && ($v1bEquals['matchedSecret'] || count($v1bEquals['ids']) === 0);
         $v1bBypassed = $v1bEquals['matchedSecret'];
 
-        // V2 attack: non-dotted AttributeType::FOREIGN Contact.accountType when Account.type read=no.
+        // V2 attacks: non-dotted AttributeType::FOREIGN Contact.accountType across:
+        //   V2a: Account.type read=no, V2b: Account scope read=no, V2c: Contact.account link-field read=no.
         $v2Foreign = $runContactWhere($noAcctTypeApp, [
             'type' => WhereItemType::EQUALS,
             'attribute' => 'accountType',
             'value' => 'Partner',
         ]);
-        $v2ValidOutcome = ($v2Foreign['forbidden'] && !$v2Foreign['matchedPartner'])
+        $v2aValidOutcome = ($v2Foreign['forbidden'] && !$v2Foreign['matchedPartner'])
             || (!$v2Foreign['forbidden'] && $v2Foreign['matchedPartner'] && !$v2Foreign['matchedCustomer']);
-        $v2Bypassed = !$v2Foreign['forbidden'] || $v2Foreign['matchedPartner'];
+        $v2aBypassed = !$v2Foreign['forbidden'] || $v2Foreign['matchedPartner'];
+
+        $v2bNoAcctScope = $runContactWhere($noAcctScopeApp, [
+            'type' => WhereItemType::EQUALS,
+            'attribute' => 'accountType',
+            'value' => 'Partner',
+        ]);
+        $v2bValidOutcome = ($v2bNoAcctScope['forbidden'] && !$v2bNoAcctScope['matchedPartner'])
+            || (!$v2bNoAcctScope['forbidden'] && $v2bNoAcctScope['matchedPartner'] && !$v2bNoAcctScope['matchedCustomer']);
+        $v2bBypassed = !$v2bNoAcctScope['forbidden'] || $v2bNoAcctScope['matchedPartner'];
+
+        $v2cNoContactAcctField = $runContactWhere($noContactAcctFieldApp, [
+            'type' => WhereItemType::EQUALS,
+            'attribute' => 'accountType',
+            'value' => 'Partner',
+        ]);
+        $v2cValidOutcome = ($v2cNoContactAcctField['forbidden'] && !$v2cNoContactAcctField['matchedPartner'])
+            || (!$v2cNoContactAcctField['forbidden'] && $v2cNoContactAcctField['matchedPartner'] && !$v2cNoContactAcctField['matchedCustomer']);
+        $v2cBypassed = !$v2cNoContactAcctField['forbidden'] || $v2cNoContactAcctField['matchedPartner'];
+
+        $v2ValidOutcome = $v2aValidOutcome && $v2bValidOutcome && $v2cValidOutcome;
+        $v2Bypassed = $v2aBypassed || $v2bBypassed || $v2cBypassed;
 
         // V3a & V3b attacks: Contact.phoneNumberNumeric (contains & equals) when phoneNumber read=no.
         $v3aContains = $runContactWhere($noPhoneApp, [
@@ -24789,7 +24936,9 @@ function runBug56EmailTextFilterAndForeignFieldReadAclBypass(
             'posCtrlOk' => $posCtrlOk,
             'v1aBccTextFilter' => array_merge($v1aText, ['bypassed' => $v1aBypassed]),
             'v1bBccEmailAddressEquals' => array_merge($v1bEquals, ['bypassed' => $v1bBypassed]),
-            'v2ForeignAccountType' => array_merge($v2Foreign, ['bypassed' => $v2Bypassed]),
+            'v2ForeignAccountType' => array_merge($v2Foreign, ['bypassed' => $v2aBypassed]),
+            'v2bForeignNoAcctScope' => array_merge($v2bNoAcctScope, ['bypassed' => $v2bBypassed]),
+            'v2cForeignNoContactAcctField' => array_merge($v2cNoContactAcctField, ['bypassed' => $v2cBypassed]),
             'v3aPhoneNumericContains' => array_merge($v3aContains, ['bypassed' => $v3aBypassed]),
             'v3bPhoneNumericEquals' => array_merge($v3bEquals, ['bypassed' => $v3bBypassed]),
         ],

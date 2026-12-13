@@ -2685,6 +2685,7 @@ function Get-VcTargetIntegrationSupportPaths {
         'tests/integration/config.php',
         'tests/integration/config-env.php',
         'tests/integration/Core/Tester.php',
+        'tests/integration/Core/DataLoader.php',
         'tests/integration/Core/Registry.php',
         'tests/integration/Core/BaseTestCase.php'
     )) {
