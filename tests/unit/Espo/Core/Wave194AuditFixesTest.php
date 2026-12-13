@@ -465,11 +465,17 @@ class Wave194AuditFixesTest extends TestCase
 
         $txManager = $this->createMock(TransactionManager::class);
         $txManager->method('getLevel')->willReturn(0);
-        $txManager->expects($this->once())->method('run')->willReturnCallback(function (Closure $fn) use (&$events): mixed {
-            $events[] = 'tx_run';
+        $txManager->expects($this->once())->method('run')->willReturnCallback(
+            function (Closure $fn, ?Closure $beforeStart = null) use (&$events): mixed {
+                if ($beforeStart !== null) {
+                    $beforeStart();
+                }
 
-            return $fn();
-        });
+                $events[] = 'tx_run';
+
+                return $fn();
+            }
+        );
 
         $em = $this->createMock(EntityManager::class);
         $em->method('getPDO')->willReturn($pdo);
@@ -562,10 +568,19 @@ class Wave194AuditFixesTest extends TestCase
         $txManager2 = $this->createMock(TransactionManager::class);
         $txManager2->expects($this->once())->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
 
+        $userLockSb2 = $this->createMock(RDBSelectBuilder::class);
+        $userLockSb2->method('where')->willReturnSelf();
+        $userLockSb2->method('order')->willReturnSelf();
+        $userLockSb2->method('forUpdate')->willReturnSelf();
+        $userLockSb2->method('find')->willReturn(new EntityCollection([], User::ENTITY_TYPE));
+        $userLockRepo2 = $this->createMock(RDBRepository::class);
+        $userLockRepo2->method('select')->willReturn($userLockSb2);
+
         $savedIds = [];
         $em2 = $this->createMock(EntityManager::class);
         $em2->method('getTransactionManager')->willReturn($txManager2);
         $em2->method('getRDBRepositoryByClass')->willReturnMap([
+            [User::class, $userLockRepo2],
             [AuthorizationCode::class, $acRepo],
             [RefreshToken::class, $rtRepo],
             [AccessToken::class, $atRepo],

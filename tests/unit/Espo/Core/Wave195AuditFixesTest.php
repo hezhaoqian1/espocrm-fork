@@ -213,8 +213,8 @@ class Wave195AuditFixesTest extends TestCase
         }
 
         $this->assertTrue($caughtError);
-        $this->assertTrue($rolledBack, 'SMTP SendingError must roll back the password change transaction.');
-        $this->assertSame(['tx:start', 'save_password', 'send_password', 'tx:rollback'], $events);
+        $this->assertFalse($rolledBack, 'DB transaction must commit and release FOR UPDATE locks BEFORE synchronous external SMTP sendPassword().');
+        $this->assertSame(['tx:start', 'save_password', 'tx:commit', 'send_password'], $events);
     }
 
     public function testRevokeServiceAdminOnlyLocksAdminUsersOrderByIdBeforeTokenTables(): void
@@ -276,10 +276,12 @@ class Wave195AuditFixesTest extends TestCase
                 'User:FOR_UPDATE',
                 'AuthorizationCode:FOR_UPDATE',
                 'RefreshToken:FOR_UPDATE',
+                'RefreshToken:FOR_UPDATE',
+                'AccessToken:FOR_UPDATE',
                 'AccessToken:FOR_UPDATE',
             ],
             $lockOrder,
-            'RevokeService(adminOnly: true) must lock admin User rows ORDER BY id FOR UPDATE BEFORE token tables to preserve canonical User -> AC -> RT -> AT lock DAG.'
+            'RevokeService(adminOnly: true) must lock admin User rows ORDER BY id FOR UPDATE BEFORE token tables and finish all RT passes before AT to preserve canonical User -> AC -> RT -> AT lock DAG.'
         );
     }
 

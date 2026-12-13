@@ -200,6 +200,8 @@ class UpcomingService
             return RecordCollection::create($collection, 0);
         }
 
+        $hasCustomAccessChecker = $this->hasCustomRestrictingAccessChecker($entityTypeList);
+
         if ($maxSize === 0) {
             /** @var array<string, true> $seenKeys */
             $seenKeys = [];
@@ -253,9 +255,15 @@ class UpcomingService
 
                 $rawOffset += $batchCount;
 
-                // If totalCount exceeds the bounded probe window and zero rows in the first
-                // batch were denied/deleted, SQL strict access control is exact — return totalCount.
-                if ($page === 0 && $totalCount > $maxZeroScanRows && $deniedCount === 0 && $seenReadable > 0) {
+                // Only fast-return SQL totalCount when no custom restricting PHP accessChecker
+                // is configured and zero rows in the first probe batch were denied/deleted.
+                if (
+                    !$hasCustomAccessChecker &&
+                    $page === 0 &&
+                    $totalCount > $maxZeroScanRows &&
+                    $deniedCount === 0 &&
+                    $seenReadable > 0
+                ) {
                     /** @var RecordCollection<Entity> */
                     return RecordCollection::create($collection, $totalCount);
                 }
@@ -275,15 +283,18 @@ class UpcomingService
             return RecordCollection::create($collection, $effectiveTotal);
         }
 
-        // Fast direct-offset path for deep offsets (> MAX_PRE_OFFSET_SCAN): avoids hard
-        // 1,000-row truncation for authorized users and prevents 4,000-query N+1 DoS when
-        // offset exceeds totalCount.
-        if ($offset > self::MAX_PRE_OFFSET_SCAN) {
-            if ($offset >= $totalCount) {
-                /** @var RecordCollection<Entity> */
-                return RecordCollection::create($collection, $totalCount);
-            }
+        if ($offset >= $totalCount) {
+            /** @var RecordCollection<Entity> */
+            return RecordCollection::create(
+                $collection,
+                $hasCustomAccessChecker ? RecordCollection::TOTAL_HAS_NO_MORE : $totalCount
+            );
+        }
 
+        // Fast direct-offset path for deep offsets (> MAX_PRE_OFFSET_SCAN) when SQL strict
+        // access control aligns with PHP ACL (no custom restricting accessCheckerClassName):
+        // avoids hard 1,000-row truncation and prevents 4,000-query N+1 DoS.
+        if (!$hasCustomAccessChecker && $offset > self::MAX_PRE_OFFSET_SCAN) {
             /** @var array<string, true> $seenKeys */
             $seenKeys = [];
             $rawOffset = $offset;
@@ -367,11 +378,11 @@ class UpcomingService
             if ($deniedCount === 0) {
                 $effectiveTotal = $totalCount;
             } elseif ($reachedEnd) {
-                $effectiveTotal = count($collection) > 0 ? $offset + count($collection) : 0;
-            } elseif ($hasMoreReadable) {
-                $effectiveTotal = count($collection) > 0 ? RecordCollection::TOTAL_HAS_MORE : 0;
+                $effectiveTotal = RecordCollection::TOTAL_HAS_NO_MORE;
+            } elseif ($hasMoreReadable || count($collection) > 0) {
+                $effectiveTotal = RecordCollection::TOTAL_HAS_MORE;
             } else {
-                $effectiveTotal = count($collection) > 0 ? RecordCollection::TOTAL_HAS_MORE : 0;
+                $effectiveTotal = RecordCollection::TOTAL_HAS_NO_MORE;
             }
 
             /** @var RecordCollection<Entity> */
@@ -464,14 +475,41 @@ class UpcomingService
 
         if ($reachedEnd) {
             $effectiveTotal = $seenReadable;
-        } elseif ($hasMoreReadable) {
-            $effectiveTotal = count($collection) > 0 ? RecordCollection::TOTAL_HAS_MORE : 0;
+        } elseif ($hasMoreReadable || count($collection) > 0) {
+            $effectiveTotal = count($collection) > 0
+                ? RecordCollection::TOTAL_HAS_MORE
+                : ($seenReadable > 0 ? RecordCollection::TOTAL_HAS_NO_MORE : 0);
         } else {
-            $effectiveTotal = count($collection) > 0 ? RecordCollection::TOTAL_HAS_MORE : 0;
+            $effectiveTotal = $seenReadable > 0 ? RecordCollection::TOTAL_HAS_NO_MORE : 0;
         }
 
         /** @var RecordCollection<Entity> */
         return RecordCollection::create($collection, $effectiveTotal);
+    }
+
+    /**
+     * @param string[] $entityTypeList
+     */
+    private function hasCustomRestrictingAccessChecker(array $entityTypeList): bool
+    {
+        $sqlAlignedBuiltInCheckers = [
+            'Espo\\Modules\\Crm\\Classes\\Acl\\Meeting\\AccessChecker',
+            'Espo\\Modules\\Crm\\Classes\\Acl\\Call\\AccessChecker',
+        ];
+
+        foreach ($entityTypeList as $entityType) {
+            $checkerClass = $this->metadata->get(['aclDefs', $entityType, 'accessCheckerClassName']);
+
+            if (
+                is_string($checkerClass) &&
+                $checkerClass !== '' &&
+                !in_array($checkerClass, $sqlAlignedBuiltInCheckers, true)
+            ) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

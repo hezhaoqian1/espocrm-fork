@@ -907,14 +907,23 @@ class PasswordHardeningTest extends TestCase
         $accessToken->expects($this->once())->method('setRevoked');
 
         $makeRepo = function (string $entityType, object $token, string $expectedJoin): RDBRepository {
+            $call = 0;
             $builder = $this->createMock(RDBSelectBuilder::class);
             $builder->expects($this->never())->method('sth');
-            $builder->expects($this->once())->method('join')->with($expectedJoin)->willReturnSelf();
+            $builder->expects($this->atLeastOnce())->method('join')->with($expectedJoin)->willReturnSelf();
             $builder->method('where')->willReturnSelf();
             $builder->method('order')->willReturnSelf();
             $builder->method('limit')->willReturnSelf();
-            $builder->expects($this->once())->method('forUpdate')->willReturnSelf();
-            $builder->expects($this->once())->method('find')->willReturn(new EntityCollection([$token], $entityType));
+            $builder->expects($this->atLeastOnce())->method('forUpdate')->willReturnSelf();
+            $builder->expects($this->atLeastOnce())->method('find')->willReturnCallback(
+                static function () use (&$call, $token, $entityType): EntityCollection {
+                    $call++;
+
+                    return $call === 1
+                        ? new EntityCollection([$token], $entityType)
+                        : new EntityCollection([], $entityType);
+                }
+            );
 
             $repo = $this->createMock(RDBRepository::class);
             // Calling $repo->join() and discarding the returned builder was the original bug!

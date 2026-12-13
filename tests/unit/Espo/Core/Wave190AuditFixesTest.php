@@ -371,10 +371,19 @@ class Wave190AuditFixesTest extends TestCase
         $tm = $this->createMock(TransactionManager::class);
         $tm->method('run')->willReturnCallback(static fn (callable $fn): mixed => $fn());
 
+        $userLockSb = $this->createMock(RDBSelectBuilder::class);
+        $userLockSb->method('where')->willReturnSelf();
+        $userLockSb->method('order')->willReturnSelf();
+        $userLockSb->method('forUpdate')->willReturnSelf();
+        $userLockSb->method('find')->willReturn(new EntityCollection([], User::ENTITY_TYPE));
+        $userLockRepo = $this->createMock(RDBRepository::class);
+        $userLockRepo->method('select')->willReturn($userLockSb);
+
         $savedEntities = [];
         $em = $this->createMock(EntityManager::class);
         $em->method('getTransactionManager')->willReturn($tm);
         $em->method('getRDBRepositoryByClass')->willReturnMap([
+            [User::class, $userLockRepo],
             [RefreshToken::class, $refreshRepo],
             [AccessToken::class, $accessRepo],
             [AuthorizationCode::class, $authCodeRepo],

@@ -34,6 +34,7 @@ use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Entities\AuthToken;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
@@ -132,7 +133,13 @@ class AuthorizationService
                 function () use ($server, $authorizationRequest, $response, $user): ResponseInterface {
                     $lockedUser = $this->entityManager
                         ->getRDBRepositoryByClass(User::class)
-                        ->select([Attribute::ID, Attribute::DELETED, User::ATTR_TYPE, User::FIELD_IS_ACTIVE])
+                        ->select([
+                            Attribute::ID,
+                            Attribute::DELETED,
+                            User::ATTR_TYPE,
+                            User::FIELD_IS_ACTIVE,
+                            User::FIELD_PASSWORD_VERSION,
+                        ])
                         ->where([Attribute::ID => $user->getId()])
                         ->forShare()
                         ->findOne();
@@ -141,9 +148,36 @@ class AuthorizationService
                         !$lockedUser ||
                         (bool) $lockedUser->get(Attribute::DELETED) ||
                         !$lockedUser->isActive() ||
-                        !($lockedUser->isRegular() || $lockedUser->getType() === User::TYPE_ADMIN)
+                        !($lockedUser->isRegular() || $lockedUser->getType() === User::TYPE_ADMIN) ||
+                        (
+                            $user->has(User::FIELD_PASSWORD_VERSION) &&
+                            $lockedUser->get(User::FIELD_PASSWORD_VERSION) !== $user->get(User::FIELD_PASSWORD_VERSION)
+                        )
                     ) {
                         $this->throwUserIsNotAllowed($authorizationRequest);
+                    }
+
+                    $authTokenId = $user->get(User::ATTR_AUTH_TOKEN_ID);
+
+                    if (is_string($authTokenId) && $authTokenId !== '') {
+                        $lockedAuthToken = $this->entityManager
+                            ->getRDBRepositoryByClass(AuthToken::class)
+                            ->select([
+                                Attribute::ID,
+                                AuthToken::FIELD_IS_ACTIVE,
+                                'userId',
+                            ])
+                            ->where([Attribute::ID => $authTokenId])
+                            ->forShare()
+                            ->findOne();
+
+                        if (
+                            !$lockedAuthToken ||
+                            !$lockedAuthToken->isActive() ||
+                            $lockedAuthToken->getUserId() !== $user->getId()
+                        ) {
+                            $this->throwUserIsNotAllowed($authorizationRequest);
+                        }
                     }
 
                     return $server->completeAuthorizationRequest($authorizationRequest, $response);
@@ -164,14 +198,17 @@ class AuthorizationService
         $server = $this->authorizationServerFactory->create();
         $transactionManager = $this->entityManager->getTransactionManager();
 
-        if ($transactionManager->getLevel() === 0) {
-            $this->setNextTransactionReadCommitted();
-        }
+        $beforeStart = $transactionManager->getLevel() === 0
+            ? function (): void {
+                $this->setNextTransactionReadCommitted();
+            }
+            : null;
 
         try {
             /** @var ResponseInterface $tokenResponse */
             $tokenResponse = $transactionManager->run(
-                fn (): ResponseInterface => $server->respondToAccessTokenRequest($request, $response)
+                fn (): ResponseInterface => $server->respondToAccessTokenRequest($request, $response),
+                $beforeStart
             );
 
             return $tokenResponse;

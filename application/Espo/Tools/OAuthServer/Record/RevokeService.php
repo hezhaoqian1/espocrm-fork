@@ -59,7 +59,11 @@ class RevokeService
 
         $this->entityManager->getTransactionManager()->run(
             function () use ($where, $params, $isSingleUser): void {
-                if ($params->adminOnly) {
+                if ($isSingleUser) {
+                    // Canonical User -> AuthToken -> AC -> RT -> AT lock order serializes
+                    // single-user revocation ahead of concurrent authorizeComplete() FOR SHARE.
+                    $this->lockTargetUsersForUpdate($params);
+                } elseif ($params->adminOnly) {
                     // Canonical User -> AC -> RT -> AT lock order prevents AB-BA deadlocks
                     // with concurrent User saves / authorizeComplete() when INNER JOIN user
                     // runs with FOR UPDATE on token tables.
@@ -68,17 +72,46 @@ class RevokeService
 
                 $this->revokeAuthorizationCodes($where, $params->adminOnly);
                 $this->revokeRefreshTokens($where, $params->adminOnly);
+                // Verification sweep on RefreshToken strictly BEFORE touching AccessToken:
+                // preserves canonical AC -> RT -> AT lock DAG (ZERO AT -> RT back-edge with
+                // concurrent RefreshTokenGrant) and covers all modes (single-user, adminOnly,
+                // and global revocation) to catch concurrently rotated earlier-ID RT2.
+                $this->revokeRefreshTokens($where, $params->adminOnly);
                 $this->revokeAccessTokens($where, $params->adminOnly);
-
-                if ($isSingleUser) {
-                    // Verification sweep catches any newly minted RefreshToken/AccessToken
-                    // committed by a concurrent POST /oauth/token while pass 1 blocked on
-                    // the rotated code/refresh token (even when the new ID sorts earlier).
-                    $this->revokeRefreshTokens($where, false);
-                    $this->revokeAccessTokens($where, false);
-                }
+                // Same-table AccessToken verification sweep (AT -> AT only, strictly after all
+                // AC and RT rows are locked/revoked) catches any concurrently committed AT2.
+                $this->revokeAccessTokens($where, $params->adminOnly);
             }
         );
+    }
+
+    private function lockTargetUsersForUpdate(Params $params): void
+    {
+        $userWhere = [];
+
+        if ($params->userId !== null) {
+            $userWhere[Attribute::ID] = $params->userId;
+        }
+
+        if ($params->userName !== null) {
+            $userWhere[User::FIELD_USER_NAME] = $params->userName;
+        }
+
+        if ($userWhere === []) {
+            return;
+        }
+
+        $targetUsers = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->select([Attribute::ID])
+            ->where($userWhere)
+            ->order(Attribute::ID)
+            ->forUpdate()
+            ->find();
+
+        foreach ($targetUsers as $_) {
+            // Drain SthCollection cursor cleanly to release statement handle before token queries.
+        }
     }
 
     private function lockAdminUsersForUpdate(): void

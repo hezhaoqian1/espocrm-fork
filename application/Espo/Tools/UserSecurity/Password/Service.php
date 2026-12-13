@@ -44,6 +44,7 @@ use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\PasswordHash;
 use Espo\Entities\PasswordChangeRequest;
+use Espo\Entities\Portal;
 use Espo\Entities\User;
 use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\EntityManager;
@@ -389,9 +390,11 @@ class Service
         }
 
         $password = $this->generator->generate();
+        $transactionManager = $this->entityManager->getTransactionManager();
 
-        $this->entityManager->getTransactionManager()->run(
-            function () use ($id, $password): void {
+        /** @var User $freshUser */
+        $freshUser = $transactionManager->run(
+            function () use ($id, $password): User {
                 $lockedUser = $this->entityManager
                     ->getRDBRepositoryByClass(User::class)
                     ->select([Attribute::ID, Attribute::DELETED, User::ATTR_TYPE, User::FIELD_IS_ACTIVE])
@@ -420,19 +423,50 @@ class Service
                     throw new Forbidden("Generate new password: Can't process because user doesn't have email address.");
                 }
 
+                if ($freshUser->isPortal() && !$this->hasActivePortalForUser($id)) {
+                    throw new Forbidden("Generate new password: Can't process because portal user has no active portals.");
+                }
+
                 $this->savePassword($freshUser, $password);
 
                 $this->recovery->removeRequestsForUser($id);
 
                 $this->revokeAuthenticationTokensService->revokeAll($id);
 
-                try {
-                    $this->sender->sendPassword($freshUser, $password);
-                } catch (SendingError) {
-                    throw new Error("Email sending error.");
-                }
+                return $freshUser;
             }
         );
+
+        $sendPassword = function () use ($freshUser, $password): void {
+            try {
+                $this->sender->sendPassword($freshUser, $password);
+            } catch (SendingError) {
+                throw new Error("Email sending error.");
+            }
+        };
+
+        if ($transactionManager->isStarted()) {
+            $transactionManager->addAfterCommitCallback($sendPassword);
+
+            return;
+        }
+
+        $sendPassword();
+    }
+
+    private function hasActivePortalForUser(string $userId): bool
+    {
+        $portal = $this->entityManager
+            ->getRDBRepositoryByClass(Portal::class)
+            ->distinct()
+            ->join('users')
+            ->where([
+                'isActive' => true,
+                'users.id' => $userId,
+            ])
+            ->findOne();
+
+        return $portal !== null;
     }
 
     private function savePassword(User $user, #[SensitiveParameter] string $password): void
@@ -458,9 +492,7 @@ class Service
 
     private function isSmtpConfigured(): bool
     {
-        return
-            $this->emailSender->hasSystemSmtp() ||
-            $this->config->get('internalSmtpServer');
+        return $this->emailSender->hasSystemSmtp();
     }
 
     private function isPortalLdapDisabled(): bool

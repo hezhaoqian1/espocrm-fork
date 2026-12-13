@@ -30,22 +30,54 @@
 namespace Espo\Tools\UserSecurity;
 
 use Espo\Core\Authentication\AuthToken\Manager;
+use Espo\Core\Di\EntityManagerAware;
+use Espo\Entities\User;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\OAuthServer\Record\RevokeService;
 
 /**
  * @internal
  */
-class RevokeAuthenticationTokensService
+class RevokeAuthenticationTokensService implements EntityManagerAware
 {
+    private ?EntityManager $entityManager = null;
+
     public function __construct(
         private Manager $authTokenManager,
         private RevokeService $oAuthRevokeService,
     ) {}
 
+    public function setEntityManager(EntityManager $entityManager): void
+    {
+        $this->entityManager = $entityManager;
+    }
+
     public function revokeAll(string $userId): void
     {
-        $this->authTokenManager->inactivateAllForUser($userId);
+        $doRevoke = function () use ($userId): void {
+            if ($this->entityManager !== null) {
+                // Canonical User -> AuthToken -> AC -> RT -> AT lock order ensures atomic
+                // AuthToken + OAuth2 revocation and blocks concurrent authorizeComplete().
+                $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->select([Attribute::ID])
+                    ->where([Attribute::ID => $userId])
+                    ->forUpdate()
+                    ->findOne();
+            }
 
-        $this->oAuthRevokeService->revoke(new RevokeService\Params(userId: $userId));
+            $this->authTokenManager->inactivateAllForUser($userId);
+
+            $this->oAuthRevokeService->revoke(new RevokeService\Params(userId: $userId));
+        };
+
+        if ($this->entityManager !== null) {
+            $this->entityManager->getTransactionManager()->run($doRevoke);
+
+            return;
+        }
+
+        $doRevoke();
     }
 }

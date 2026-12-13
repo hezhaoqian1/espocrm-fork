@@ -117,22 +117,32 @@ class TransactionManager
     /**
      * Run a function in a transaction. Commits if success, rolls back if an exception occurs.
      *
+     * @param ?Closure(): void $beforeStartCallback Executed before each outermost beginTransaction()
+     *        (including deadlock retries), e.g. to set per-transaction isolation level.
      * @return mixed A function result.
      */
-    public function run(Closure $function): mixed
+    public function run(Closure $function, ?Closure $beforeStartCallback = null): mixed
     {
-        return $this->runInternal($function);
+        return $this->runInternal($function, beforeStartCallback: $beforeStartCallback);
     }
 
     /**
+     * @param ?Closure(): void $beforeStartCallback
      * @throws PDOException
      */
-    private function runInternal(Closure $function, ?int $counter = null): mixed
-    {
+    private function runInternal(
+        Closure $function,
+        ?int $counter = null,
+        ?Closure $beforeStartCallback = null,
+    ): mixed {
         $counter ??= self::MAX_ATTEMPT_COUNT;
 
         $startLevel = $this->level;
         $isOutermost = $startLevel === 0;
+
+        if ($isOutermost && $beforeStartCallback !== null) {
+            $beforeStartCallback();
+        }
 
         $this->start();
 
@@ -166,7 +176,7 @@ class TransactionManager
                 throw $e;
             }
 
-            return $this->runInternal($function, $counter);
+            return $this->runInternal($function, $counter, $beforeStartCallback);
         } catch (Throwable $e) {
             while ($this->level > $startLevel) {
                 try {
