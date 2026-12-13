@@ -164,16 +164,62 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return $this->aclManager->tryCheck($user, $parent, Table::ACTION_STREAM);
         }
 
-        if ($user->isEffectiveAdmin() && !$user->isPortal()) {
-            return true;
-        }
-
         if ($noteType !== Note::TYPE_POST) {
             return false;
         }
 
         if ($entity->getCreatedById() === $user->getId()) {
             return true;
+        }
+
+        if ($user->isEffectiveAdmin() && !$user->isPortal()) {
+            $targetType = $entity->getTargetType();
+
+            if ($targetType === Note::TARGET_SELF) {
+                $creatorId = $entity->getCreatedById();
+
+                if (!is_string($creatorId) || $creatorId === '') {
+                    return false;
+                }
+
+                $creator = $this->entityManager->getEntityById(User::ENTITY_TYPE, $creatorId);
+
+                return $creator !== null && $this->aclManager->tryCheck($user, $creator, Table::ACTION_READ);
+            }
+
+            if ($targetType === Note::TARGET_USERS) {
+                $targetUserIds = $entity->getLinkMultipleIdList('users');
+
+                if (in_array($user->getId(), $targetUserIds, true)) {
+                    return true;
+                }
+
+                $creatorId = $entity->getCreatedById();
+
+                if (is_string($creatorId) && $creatorId !== '') {
+                    $creator = $this->entityManager->getEntityById(User::ENTITY_TYPE, $creatorId);
+
+                    if ($creator !== null && !$this->aclManager->tryCheck($user, $creator, Table::ACTION_READ)) {
+                        return false;
+                    }
+                }
+
+                foreach ($targetUserIds as $targetUserId) {
+                    $targetUser = $this->entityManager->getEntityById(User::ENTITY_TYPE, $targetUserId);
+
+                    if ($targetUser !== null && $this->aclManager->tryCheck($user, $targetUser, Table::ACTION_READ)) {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            return in_array(
+                $targetType,
+                [Note::TARGET_ALL, Note::TARGET_TEAMS, Note::TARGET_PORTALS],
+                true
+            );
         }
 
         if ($entity->getTargetType() === Note::TARGET_ALL) {

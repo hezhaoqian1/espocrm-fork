@@ -97,6 +97,18 @@ class Finder implements Di\InjectableFactoryAware, Di\AclManagerAware, Di\AclAwa
 
     public function setAcl(Acl $acl): void
     {
+        if (
+            $this->user !== null &&
+            $this->user->isPortal() &&
+            !$acl instanceof \Espo\Core\Portal\Acl
+        ) {
+            $this->acl = null;
+            $this->aclResolutionFailed = true;
+            $this->whereBuilderMap = [];
+
+            return;
+        }
+
         $this->acl = $acl;
         $this->aclResolutionFailed = false;
         $this->whereBuilderMap = [];

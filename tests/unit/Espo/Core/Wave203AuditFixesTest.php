@@ -813,7 +813,9 @@ class Wave203AuditFixesTest extends TestCase
             });
 
         $injFactory = $this->createMock(InjectableFactory::class);
-        $injFactory->method('create')->with(RevokeAuthenticationTokensService::class)->willReturn($revokeTokensSvc);
+        $injFactory->method('createWithBinding')
+            ->with(RevokeAuthenticationTokensService::class, $this->anything())
+            ->willReturn($revokeTokensSvc);
 
         $logout = new BackchannelLogout(
             $this->createMock(Log::class),

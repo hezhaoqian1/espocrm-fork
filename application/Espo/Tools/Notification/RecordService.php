@@ -1692,8 +1692,12 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         $isPortalAcl = $acl instanceof PortalAcl;
 
         if (
-            ($user !== null && $user->isEffectiveAdmin() && !$user->isPortal()) ||
-            ($user === null && !$isPortalAcl && $acl->checkAdmin())
+            $user !== null &&
+            $user->isSuperAdmin() &&
+            $user->isEffectiveAdmin() &&
+            !$user->isPortal() &&
+            !$isPortalAcl &&
+            $acl->checkAdmin()
         ) {
             return [];
         }
@@ -3047,6 +3051,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
         if ($effectiveUser === null) {
             if (
+                !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterResolverClassName'])) ||
+                !empty($this->metadata->get(['selectDefs', $entityType, 'portalAccessControlFilterResolverClassName'])) ||
                 !empty($this->metadata->get(['aclDefs', $entityType, 'accessCheckerClassName'])) ||
                 !empty($this->metadata->get(['aclDefs', $entityType, 'portalAccessCheckerClassName']))
             ) {
@@ -3054,6 +3060,14 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             }
 
             return true;
+        }
+
+        $resolverKey = $effectiveUser->isPortal()
+            ? 'portalAccessControlFilterResolverClassName'
+            : 'accessControlFilterResolverClassName';
+
+        if (!empty($this->metadata->get(['selectDefs', $entityType, $resolverKey]))) {
+            return false;
         }
 
         $checkerKey = $effectiveUser->isPortal()

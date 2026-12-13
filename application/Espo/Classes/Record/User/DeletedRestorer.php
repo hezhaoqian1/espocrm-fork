@@ -29,8 +29,11 @@
 
 namespace Espo\Classes\Record\User;
 
+use Espo\Core\Acl\Cache\Clearer;
 use Espo\Core\Di\EntityManagerAware;
+use Espo\Core\Di\InjectableFactoryAware;
 use Espo\Core\Exceptions\Conflict;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Record\Deleted\DefaultRestorer;
 use Espo\Core\Record\Deleted\Restorer;
 use Espo\Entities\User;
@@ -45,9 +48,10 @@ use RuntimeException;
 /**
  * @implements Restorer<User>
  */
-class DeletedRestorer implements Restorer, EntityManagerAware
+class DeletedRestorer implements Restorer, EntityManagerAware, InjectableFactoryAware
 {
     private ?EntityManager $entityManager = null;
+    private ?InjectableFactory $injectableFactory = null;
 
     public function __construct(
         private DefaultRestorer $defaultRestorer,
@@ -59,6 +63,11 @@ class DeletedRestorer implements Restorer, EntityManagerAware
         $this->entityManager = $entityManager;
     }
 
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
+
     /**
      * @inheritDoc
      */
@@ -68,11 +77,21 @@ class DeletedRestorer implements Restorer, EntityManagerAware
             throw new RuntimeException('EntityManager is required to restore User atomically with UserData.');
         }
 
-        $this->entityManager->getTransactionManager()->run(
-            function () use ($entity): void {
+        $txManager = $this->entityManager->getTransactionManager();
+
+        $txManager->run(
+            function () use ($entity, $txManager): void {
                 $this->processUserExistsChecking($entity);
                 $this->defaultRestorer->restore($entity);
                 $this->restoreUserData($entity->getId());
+
+                if ($this->injectableFactory !== null) {
+                    $injectableFactory = $this->injectableFactory;
+
+                    $txManager->addAfterCommitCallback(static function () use ($injectableFactory, $entity): void {
+                        $injectableFactory->create(Clearer::class)->clearForUser($entity);
+                    });
+                }
             }
         );
     }

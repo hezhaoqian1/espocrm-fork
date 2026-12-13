@@ -56,8 +56,20 @@ class AfterUpdate implements SaveHook
             return;
         }
 
-        $this->clearer->clearForAllPortalUsers();
-        $this->dataManager->updateCacheTimestamp();
+        $fn = function (): void {
+            $this->clearer->clearForAllPortalUsers();
+            $this->dataManager->updateCacheTimestamp();
+        };
+
+        $txManager = $this->entityManager->getTransactionManager();
+
+        if ($txManager->getLevel() > 0) {
+            $txManager->addAfterCommitCallback($fn);
+
+            return;
+        }
+
+        $fn();
     }
 
     private function getPortalRepository(): PortalRepository

@@ -35,6 +35,7 @@ use Espo\Core\Authentication\Jwt\Exceptions\SignatureNotVerified;
 use Espo\Core\Authentication\Jwt\Token;
 use Espo\Core\Authentication\Jwt\Validator;
 use Espo\Core\Authentication\Oidc\UserProvider\UserRepository;
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Di\InjectableFactoryAware;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Utils\Log;
@@ -100,9 +101,17 @@ class BackchannelLogout implements InjectableFactoryAware
         }
 
         if ($this->injectableFactory !== null) {
-            $this->revokeAuthenticationTokensService ??= $this->injectableFactory->create(
-                RevokeAuthenticationTokensService::class
-            );
+            if ($this->revokeAuthenticationTokensService === null) {
+                $bindingContainer = BindingContainerBuilder::create()
+                    ->bindInstance(AuthTokenManager::class, $this->authTokenManager)
+                    ->build();
+
+                $this->revokeAuthenticationTokensService = $this->injectableFactory->createWithBinding(
+                    RevokeAuthenticationTokensService::class,
+                    $bindingContainer
+                );
+            }
+
             $this->revokeAuthenticationTokensService->revokeAll($user->getId());
 
             return;

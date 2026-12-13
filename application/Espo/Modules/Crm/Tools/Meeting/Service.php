@@ -257,9 +257,6 @@ class Service
             $list = array_merge($list, [...$itemCollection]);
         }
 
-        /** @var Collection<Entity> $collection */
-        $collection = $this->entityManager->getCollectionFactory()->create(null, $list);
-
         $allowedAttributes = [
             Attribute::ID,
             Field::NAME,
@@ -267,17 +264,23 @@ class Service
             Field::EMAIL_ADDRESS,
         ];
 
-        foreach ($collection as $e) {
+        $readableNamedList = [];
+        $readableMaskedList = [];
+        $unreadableList = [];
+
+        foreach ($list as $e) {
             $canReadEntity = $this->acl->checkEntityRead($e);
             $attendeeType = $e->getEntityType();
-            $canReadName = $canReadEntity && $this->acl->checkField($attendeeType, Field::NAME, Table::ACTION_READ);
+            $canReadName = $canReadEntity && $this->canReadAttendeeName($attendeeType);
             $canReadEmail = $canReadEntity && $this->acl->checkField($attendeeType, Field::EMAIL_ADDRESS, Table::ACTION_READ);
 
             $name = $canReadName ? $e->get(Field::NAME) : null;
             $acceptanceStatus = $e->get('acceptanceStatus');
             $emailAddress = $e->get(Field::EMAIL_ADDRESS);
 
-            if ($emailAddress && !$canReadEmail) {
+            if (!$canReadEntity) {
+                $emailAddress = null;
+            } elseif ($emailAddress && !$canReadEmail) {
                 $emailAddress = 'dummy@dummy.dummy';
             }
 
@@ -290,8 +293,50 @@ class Service
             $e->set(Field::NAME, $name);
             $e->set('acceptanceStatus', $acceptanceStatus);
             $e->set(Field::EMAIL_ADDRESS, $emailAddress);
+
+            if ($canReadEntity && $canReadName) {
+                $readableNamedList[] = $e;
+            } elseif ($canReadEntity) {
+                $readableMaskedList[] = $e;
+            } else {
+                $unreadableList[] = $e;
+            }
         }
 
+        $deterministicSort = static fn (Entity $a, Entity $b): int =>
+            strcmp($a->getEntityType(), $b->getEntityType()) ?: strcmp($a->getId(), $b->getId());
+
+        if ($readableMaskedList !== []) {
+            usort($readableMaskedList, $deterministicSort);
+        }
+
+        if ($unreadableList !== []) {
+            usort($unreadableList, $deterministicSort);
+        }
+
+        /** @var Collection<Entity> $collection */
+        $collection = $this->entityManager->getCollectionFactory()->create(
+            null,
+            array_merge($readableNamedList, $readableMaskedList, $unreadableList)
+        );
+
         return RecordCollection::create($collection);
+    }
+
+    private function canReadAttendeeName(string $entityType): bool
+    {
+        if (!$this->acl->checkField($entityType, Field::NAME, Table::ACTION_READ)) {
+            return false;
+        }
+
+        if ($this->metadata->get(['entityDefs', $entityType, 'fields', Field::NAME, 'type']) === 'personName') {
+            foreach (['salutationName', 'firstName', 'middleName', 'lastName'] as $partField) {
+                if (!$this->acl->checkField($entityType, $partField, Table::ACTION_READ)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 }

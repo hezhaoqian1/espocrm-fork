@@ -533,6 +533,9 @@ class Wave202AuditFixesTest extends TestCase
         $partialContact->method('isAttributeChanged')->willReturnCallback(
             static fn (string $a): bool => $a === Contact::ATTR_ACCOUNT_ID
         );
+        $partialContact->method('get')->willReturnCallback(
+            static fn (string $a): mixed => $a === Contact::ATTR_ACCOUNT_ID ? 'acc-soft-deleted' : null
+        );
         $partialContact->method('getAccount')->willReturn($deletedAccObj);
         $partialContact->method('getFetched')->with(Contact::ATTR_ACCOUNT_ID)->willReturn('acc-a1');
         $partialContact->method('getAccountsLinkMultiple')->willReturn(LinkMultiple::create([]));
@@ -564,6 +567,9 @@ class Wave202AuditFixesTest extends TestCase
         $clearContact->method('getId')->willReturn('c-clear-all');
         $clearContact->method('isAttributeChanged')->willReturnCallback(
             static fn (string $a): bool => $a === Contact::FIELD_ACCOUNTS . 'Ids'
+        );
+        $clearContact->method('get')->willReturnCallback(
+            static fn (string $a): mixed => $a === Contact::ATTR_ACCOUNT_ID ? 'acc-soft-deleted' : null
         );
         $clearContact->method('getAccount')->willReturn($deletedAccObj);
         $clearContact->method('getFetched')->with(Contact::ATTR_ACCOUNT_ID)->willReturn('acc-soft-deleted');
@@ -646,8 +652,27 @@ class Wave202AuditFixesTest extends TestCase
             }
         );
 
+        $parentPipeline = $this->createMock(Pipeline::class);
+        $parentPipeline->method('getId')->willReturn('pipe-1');
+
+        $pipeSb = $this->createMock(RDBSelectBuilder::class);
+        $pipeSb->method('select')->willReturnSelf();
+        $pipeSb->method('where')->willReturnSelf();
+        $pipeSb->method('forUpdate')->willReturnCallback(static function () use (&$events, $pipeSb): RDBSelectBuilder {
+            $events[] = 'lock_parent_pipeline';
+
+            return $pipeSb;
+        });
+        $pipeSb->method('findOne')->willReturn($parentPipeline);
+
+        $pipeRepo = $this->createMock(RDBRepository::class);
+        $pipeRepo->method('select')->willReturn($pipeSb);
+        $pipeRepo->method('where')->willReturn($pipeSb);
+
         $em = $this->createMock(EntityManager::class);
-        $em->method('getRDBRepositoryByClass')->with(PipelineStage::class)->willReturn($stageRepo);
+        $em->method('getRDBRepositoryByClass')->willReturnCallback(
+            static fn (string $cls): RDBRepository => $cls === Pipeline::class ? $pipeRepo : $stageRepo
+        );
         $em->method('getTransactionManager')->willReturn($txManager);
 
         $reordered = [];
@@ -680,9 +705,9 @@ class Wave202AuditFixesTest extends TestCase
         $stageRestorer->restore($stage);
 
         $this->assertSame(
-            ['tx:start', 'order:id', 'forUpdate', 'lock_siblings', 'default_restore', 'reOrder', 'register_after_commit', 'tx:commit'],
+            ['tx:start', 'lock_parent_pipeline', 'order:id', 'forUpdate', 'lock_siblings', 'default_restore', 'reOrder', 'register_after_commit', 'tx:commit'],
             $events,
-            'R1 Blocker #2: PipelineStage\\DeletedRestorer must wrap in tx, acquire ascending-ID forUpdate lock BEFORE defaultRestorer->restore(), reOrder atomically, and defer cache clear to afterCommit.'
+            'R1 Blocker #2: PipelineStage\\DeletedRestorer must wrap in tx, lock active parent Pipeline, acquire ascending-ID forUpdate lock BEFORE defaultRestorer->restore(), reOrder atomically, and defer cache clear to afterCommit.'
         );
         $this->assertSame([[PipelineStage::class, 'pipe-1']], $reordered);
         $this->assertSame(0, $cacheClears);

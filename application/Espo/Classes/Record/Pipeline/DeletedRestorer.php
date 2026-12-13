@@ -36,8 +36,10 @@ use Espo\Entities\Pipeline;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\Pipeline\CacheClearer;
 use Espo\Tools\Pipeline\MoveService;
+use RuntimeException;
 
 /**
  * @implements Restorer<Pipeline>
@@ -66,10 +68,7 @@ class DeletedRestorer implements Restorer, EntityManagerAware
         $entityManager = $this->entityManager;
 
         if ($entityManager === null) {
-            $this->defaultRestorer->restore($entity);
-            $this->cacheClearer->clear();
-
-            return;
+            throw new RuntimeException('EntityManager is required to restore Pipeline atomically.');
         }
 
         $txManager = $entityManager->getTransactionManager();
@@ -77,13 +76,20 @@ class DeletedRestorer implements Restorer, EntityManagerAware
         $txManager->run(function () use ($entity, $entityManager, $txManager): void {
             $order = $entity->get(Pipeline::FIELD_ORDER);
 
-            // Lock active siblings in ascending-ID order BEFORE restoring to match
-            // MoveService::lockRows() (zero AB-BA lock inversion, zero unlocked TOCTOU).
+            // Lock all Pipeline rows (including soft-deleted) in ascending-ID order BEFORE restoring
+            // so concurrent restores serialize even when 0 active rows exist (zero AB-BA inversion,
+            // zero 0-row PostgreSQL duplicate-order race).
             $lockedRows = $entityManager
                 ->getRDBRepositoryByClass(Pipeline::class)
-                ->select([Attribute::ID, Pipeline::FIELD_ORDER])
-                ->order(Attribute::ID)
-                ->forUpdate()
+                ->clone(
+                    SelectBuilder::create()
+                        ->from(Pipeline::ENTITY_TYPE)
+                        ->select([Attribute::ID, Pipeline::FIELD_ORDER, Attribute::DELETED])
+                        ->withDeleted()
+                        ->order(Attribute::ID)
+                        ->forUpdate()
+                        ->build()
+                )
                 ->find();
 
             $needsReorder = $order === null;
@@ -91,6 +97,7 @@ class DeletedRestorer implements Restorer, EntityManagerAware
             foreach ($lockedRows as $row) {
                 if (
                     !$needsReorder &&
+                    !(bool) $row->get(Attribute::DELETED) &&
                     $row->getId() !== $entity->getId() &&
                     $row->get(Pipeline::FIELD_ORDER) !== null &&
                     (int) $row->get(Pipeline::FIELD_ORDER) === (int) $order
@@ -103,6 +110,18 @@ class DeletedRestorer implements Restorer, EntityManagerAware
 
             if ($needsReorder) {
                 $this->moveService->reOrder(Pipeline::class);
+
+                $refreshed = $entityManager
+                    ->getRDBRepositoryByClass(Pipeline::class)
+                    ->select([Attribute::ID, Pipeline::FIELD_ORDER])
+                    ->where([Attribute::ID => $entity->getId()])
+                    ->findOne();
+
+                if ($refreshed !== null) {
+                    $refreshedOrder = $refreshed->get(Pipeline::FIELD_ORDER);
+                    $entity->set(Pipeline::FIELD_ORDER, $refreshedOrder);
+                    $entity->setFetched(Pipeline::FIELD_ORDER, $refreshedOrder);
+                }
             }
 
             $txManager->addAfterCommitCallback(function (): void {

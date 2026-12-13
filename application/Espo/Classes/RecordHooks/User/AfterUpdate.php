@@ -64,6 +64,16 @@ class AfterUpdate implements SaveHook
             $entity->isAttributeChanged('contactId') ||
             $entity->isAttributeChanged('accountsIds')
         ) {
+            $txManager = $this->entityManager->getTransactionManager();
+
+            if ($txManager->getLevel() > 0) {
+                $txManager->addAfterCommitCallback(function () use ($entity): void {
+                    $this->clearer->clearForUser($entity);
+                });
+
+                return;
+            }
+
             $this->clearer->clearForUser($entity);
         }
     }

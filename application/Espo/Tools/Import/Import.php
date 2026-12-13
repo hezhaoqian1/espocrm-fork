@@ -591,11 +591,7 @@ class Import
             $compiledBaseQuery = $plan['baseQuery'];
 
             if ($hasEmptyTypedLookup) {
-                if (
-                    $action === Params::ACTION_CREATE_AND_UPDATE &&
-                    is_string($whereClause[Attribute::ID] ?? null) &&
-                    $whereClause[Attribute::ID] !== ''
-                ) {
+                if ($action === Params::ACTION_CREATE_AND_UPDATE) {
                     $this->createError(
                         type: ImportError::TYPE_VALIDATION,
                         index: $index,
@@ -1123,10 +1119,14 @@ class Import
         );
 
         if (!$isTypedDecimal && !$isTypedScalar) {
+            if ($fieldType === FieldType::URL && $rawValue !== '') {
+                return self::encodeUrl($rawValue);
+            }
+
             return $rawValue;
         }
 
-        if ($rawValue === '') {
+        if (trim($rawValue) === '') {
             return null;
         }
 
@@ -1161,7 +1161,8 @@ class Import
             $params->getTimeFormat() ?? self::DEFAULT_TIME_FORMAT
         );
 
-        $timezone = $params->getTimezone() ?? 'UTC';
+        $rawTimezone = $params->getTimezone();
+        $timezone = ($rawTimezone !== null && $rawTimezone !== '') ? $rawTimezone : 'UTC';
 
         $type = $entity->getAttributeType($attribute);
 
@@ -1260,7 +1261,9 @@ class Import
                 return $intValue;
 
             case Entity::BOOL:
-                if ($value !== '0' && $value && strtolower($value) !== 'false') {
+                $trimmedBool = trim($value);
+
+                if ($trimmedBool !== '' && $trimmedBool !== '0' && strtolower($trimmedBool) !== 'false') {
                     return true;
                 }
 
@@ -1580,7 +1583,18 @@ class Import
         $sqlState = $e->errorInfo[0] ?? null;
 
         if (is_string($sqlState) && $sqlState !== '') {
-            return str_starts_with($sqlState, '22');
+            if (str_starts_with($sqlState, '22')) {
+                return true;
+            }
+
+            // MariaDB/MySQL report certain data/charset truncation errors under HY000 with specific driver errnos.
+            if ($sqlState === 'HY000') {
+                $driverCode = $e->errorInfo[1] ?? null;
+
+                return is_int($driverCode) && in_array($driverCode, [1264, 1265, 1267, 1292, 1366, 1406], true);
+            }
+
+            return false;
         }
 
         $code = (string) $e->getCode();

@@ -66,5 +66,16 @@ class BeforeDelete implements DeleteHook
                 Body::create()->withMessageTranslation('cannotRemoveUsedByPortals', PortalRole::ENTITY_TYPE)
             );
         }
+
+        $user = $this->entityManager
+            ->getRelation($entity, 'users')
+            ->findOne();
+
+        if ($user) {
+            throw Conflict::createWithBody(
+                'Cannot remove a portal role assigned to users.',
+                Body::create()->withMessageTranslation('cannotRemoveUsedByUsers', PortalRole::ENTITY_TYPE)
+            );
+        }
     }
 }

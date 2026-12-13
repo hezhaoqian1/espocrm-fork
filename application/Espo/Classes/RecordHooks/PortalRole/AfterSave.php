@@ -31,23 +31,46 @@ namespace Espo\Classes\RecordHooks\PortalRole;
 
 use Espo\Core\Acl\Cache\Clearer;
 use Espo\Core\DataManager;
+use Espo\Core\Di\EntityManagerAware;
 use Espo\Core\Record\Hook\SaveHook;
 use Espo\Entities\PortalRole;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
 
 /**
  * @implements SaveHook<PortalRole>
  */
-class AfterSave implements SaveHook
+class AfterSave implements SaveHook, EntityManagerAware
 {
+    private ?EntityManager $entityManager = null;
+
     public function __construct(
         private Clearer $clearer,
         private DataManager $dataManager
     ) {}
 
+    public function setEntityManager(EntityManager $entityManager): void
+    {
+        $this->entityManager = $entityManager;
+    }
+
     public function process(Entity $entity): void
     {
-        $this->clearer->clearForAllPortalUsers();
-        $this->dataManager->updateCacheTimestamp();
+        $fn = function (): void {
+            $this->clearer->clearForAllPortalUsers();
+            $this->dataManager->updateCacheTimestamp();
+        };
+
+        if ($this->entityManager !== null) {
+            $txManager = $this->entityManager->getTransactionManager();
+
+            if ($txManager->getLevel() > 0) {
+                $txManager->addAfterCommitCallback($fn);
+
+                return;
+            }
+        }
+
+        $fn();
     }
 }

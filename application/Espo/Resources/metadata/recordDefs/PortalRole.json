@@ -20,5 +20,6 @@
     ],
     "beforeDeleteHookClassNameList": [
         "Espo\\Classes\\RecordHooks\\PortalRole\\BeforeDelete"
-    ]
+    ],
+    "deletedRestorerClassName": "Espo\\Classes\\Record\\PortalRole\\DeletedRestorer"
 }

@@ -213,9 +213,11 @@ class Authentication
         }
 
         if (
-            !$result->isSecondStepRequired() &&
+            $result->isSuccess() &&
             $authToken instanceof AuthTokenEntity &&
             $authToken->hasId() &&
+            $authToken->isActive() &&
+            $authToken->getUserId() === $loggedUser->getId() &&
             !$loggedUser->has(User::ATTR_AUTH_TOKEN_ID)
         ) {
             $loggedUser->set(User::ATTR_AUTH_TOKEN_ID, $authToken->getId());

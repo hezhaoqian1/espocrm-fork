@@ -68,7 +68,8 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate
 
         /** @var ?string $fetchedAccountId */
         $fetchedAccountId = $entity->getFetched(Contact::ATTR_ACCOUNT_ID);
-        $accountId = $entity->getAccount()?->getId();
+        $rawAccountId = $entity->get(Contact::ATTR_ACCOUNT_ID);
+        $accountId = is_string($rawAccountId) && $rawAccountId !== '' ? $rawAccountId : null;
         $title = $entity->getTitle();
 
         $relation = $this->entityManager
@@ -76,7 +77,10 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate
             ->getRelation($entity, Contact::FIELD_ACCOUNTS);
 
         if (!$accountId && $fetchedAccountId) {
-            if (!$options->get('skipAccountUnrelate')) {
+            if (
+                !$options->get('skipAccountUnrelate') &&
+                $this->entityManager->getEntityById(Account::ENTITY_TYPE, $fetchedAccountId) !== null
+            ) {
                 $relation->unrelateById($fetchedAccountId);
             }
 
@@ -114,47 +118,38 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate
 
     private function setPrimary(Contact $entity): void
     {
+        // Read raw accountId directly rather than $entity->getAccount(), because
+        // RDBRelations::getPartiallyLoadedForeignEntity() returns null via deleted=0 lookup
+        // when accountName is null and account_id points to a soft-deleted Account.
+        $rawAccountId = $entity->get(Contact::ATTR_ACCOUNT_ID);
+        $currentAccountId = is_string($rawAccountId) && $rawAccountId !== '' ? $rawAccountId : null;
+        $hasUnresolvedAccountName = $currentAccountId !== null && $entity->get('accountName') === null;
+
         if (
             !$entity->isAttributeChanged(Contact::ATTR_ACCOUNT_ID) &&
-            !$entity->isAttributeChanged(Contact::FIELD_ACCOUNTS . 'Ids')
+            !$entity->isAttributeChanged(Contact::FIELD_ACCOUNTS . 'Ids') &&
+            !$hasUnresolvedAccountName
         ) {
             return;
         }
 
-        $currentAccount = $entity->getAccount();
         $clearedSoftDeletedPrimary = false;
 
-        if ($currentAccount !== null) {
-            $activeCurrent = $this->entityManager->getEntityById(Account::ENTITY_TYPE, $currentAccount->getId());
+        if ($currentAccountId !== null) {
+            $activeCurrent = $this->entityManager->getEntityById(Account::ENTITY_TYPE, $currentAccountId);
 
             if ($activeCurrent === null) {
                 $entity->setAccount(null);
-                $currentAccount = null;
+                $currentAccountId = null;
                 $clearedSoftDeletedPrimary = true;
             }
         }
 
-        if (!$currentAccount && $entity->getAccountsLinkMultiple()->getList()) {
-            foreach ($entity->getAccountsLinkMultiple()->getList() as $item) {
-                $activeAccount = $this->entityManager->getEntityById(Account::ENTITY_TYPE, $item->getId());
+        $accountsIdsChanged = $entity->isAttributeChanged(Contact::FIELD_ACCOUNTS . 'Ids');
 
-                if ($activeAccount !== null) {
-                    $name = $activeAccount->get(Field::NAME);
-                    $entity->setAccount(Link::create(
-                        $activeAccount->getId(),
-                        is_string($name) ? $name : $item->getName()
-                    ));
-
-                    return;
-                }
-            }
-        }
-
-        if (
-            $clearedSoftDeletedPrimary &&
-            $entity->hasId() &&
-            !$entity->isAttributeChanged(Contact::FIELD_ACCOUNTS . 'Ids')
-        ) {
+        // When rejecting a soft-deleted primary accountId without changing accountsIds, preserve
+        // the original active fetched primary FIRST (never let unchanged hydrated accountsIds[0] overwrite it).
+        if ($clearedSoftDeletedPrimary && $entity->hasId() && !$accountsIdsChanged) {
             /** @var ?string $fetchedAccountId */
             $fetchedAccountId = $entity->getFetched(Contact::ATTR_ACCOUNT_ID);
 
@@ -171,7 +166,25 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate
                     return;
                 }
             }
+        }
 
+        if ($currentAccountId === null && $entity->getAccountsLinkMultiple()->getList()) {
+            foreach ($entity->getAccountsLinkMultiple()->getList() as $item) {
+                $activeAccount = $this->entityManager->getEntityById(Account::ENTITY_TYPE, $item->getId());
+
+                if ($activeAccount !== null) {
+                    $name = $activeAccount->get(Field::NAME);
+                    $entity->setAccount(Link::create(
+                        $activeAccount->getId(),
+                        is_string($name) ? $name : $item->getName()
+                    ));
+
+                    return;
+                }
+            }
+        }
+
+        if ($clearedSoftDeletedPrimary && $entity->hasId() && !$accountsIdsChanged) {
             $existingActiveAccount = $this->entityManager
                 ->getRelation($entity, Contact::FIELD_ACCOUNTS)
                 ->select([Attribute::ID, Field::NAME])

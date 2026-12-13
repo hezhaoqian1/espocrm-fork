@@ -1142,6 +1142,14 @@ class AccessChecker
             return false;
         }
 
+        $resolverKey = $user->isPortal()
+            ? 'portalAccessControlFilterResolverClassName'
+            : 'accessControlFilterResolverClassName';
+
+        if (!empty($this->metadata->get(['selectDefs', $entityType, $resolverKey]))) {
+            return false;
+        }
+
         $checkerKey = $user->isPortal() ? 'portalAccessCheckerClassName' : 'accessCheckerClassName';
 
         if (!empty($this->metadata->get(['aclDefs', $entityType, $checkerKey]))) {

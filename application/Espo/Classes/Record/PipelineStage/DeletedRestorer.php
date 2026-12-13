@@ -30,14 +30,17 @@
 namespace Espo\Classes\Record\PipelineStage;
 
 use Espo\Core\Di\EntityManagerAware;
+use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Record\Deleted\DefaultRestorer;
 use Espo\Core\Record\Deleted\Restorer;
+use Espo\Entities\Pipeline;
 use Espo\Entities\PipelineStage;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Pipeline\CacheClearer;
 use Espo\Tools\Pipeline\MoveService;
+use RuntimeException;
 
 /**
  * @implements Restorer<PipelineStage>
@@ -66,10 +69,7 @@ class DeletedRestorer implements Restorer, EntityManagerAware
         $entityManager = $this->entityManager;
 
         if ($entityManager === null) {
-            $this->defaultRestorer->restore($entity);
-            $this->cacheClearer->clear();
-
-            return;
+            throw new RuntimeException('EntityManager is required to restore PipelineStage atomically.');
         }
 
         $txManager = $entityManager->getTransactionManager();
@@ -80,6 +80,20 @@ class DeletedRestorer implements Restorer, EntityManagerAware
             $needsReorder = false;
 
             if (is_string($pipelineId) && $pipelineId !== '') {
+                // Lock active parent Pipeline row FIRST: blocks restoring an orphan stage under a
+                // soft-deleted Pipeline AND serializes concurrent restores even when 0 active
+                // sibling stages exist (zero MariaDB gap-lock deadlock, zero PG 0-row race).
+                $parentPipeline = $entityManager
+                    ->getRDBRepositoryByClass(Pipeline::class)
+                    ->select([Attribute::ID])
+                    ->where([Attribute::ID => $pipelineId])
+                    ->forUpdate()
+                    ->findOne();
+
+                if ($parentPipeline === null) {
+                    throw new Conflict('Cannot restore a pipeline stage whose parent pipeline is deleted or missing.');
+                }
+
                 // Lock active sibling stages in ascending-ID order BEFORE restoring to match
                 // MoveService::lockRows() (zero AB-BA lock inversion, zero unlocked TOCTOU).
                 $lockedRows = $entityManager
@@ -108,6 +122,18 @@ class DeletedRestorer implements Restorer, EntityManagerAware
 
             if ($needsReorder && is_string($pipelineId) && $pipelineId !== '') {
                 $this->moveService->reOrder(PipelineStage::class, $pipelineId);
+
+                $refreshed = $entityManager
+                    ->getRDBRepositoryByClass(PipelineStage::class)
+                    ->select([Attribute::ID, PipelineStage::FIELD_ORDER])
+                    ->where([Attribute::ID => $entity->getId()])
+                    ->findOne();
+
+                if ($refreshed !== null) {
+                    $refreshedOrder = $refreshed->get(PipelineStage::FIELD_ORDER);
+                    $entity->set(PipelineStage::FIELD_ORDER, $refreshedOrder);
+                    $entity->setFetched(PipelineStage::FIELD_ORDER, $refreshedOrder);
+                }
             }
 
             $txManager->addAfterCommitCallback(function (): void {

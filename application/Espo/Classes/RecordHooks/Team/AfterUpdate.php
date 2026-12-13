@@ -31,20 +31,29 @@ namespace Espo\Classes\RecordHooks\Team;
 
 use Espo\Core\Acl\Cache\Clearer;
 use Espo\Core\DataManager;
+use Espo\Core\Di\EntityManagerAware;
 use Espo\Core\Record\Hook\SaveHook;
 use Espo\Entities\Team;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
 
 /**
  * @implements SaveHook<Team>
  * @noinspection PhpUnused
  */
-class AfterUpdate implements SaveHook
+class AfterUpdate implements SaveHook, EntityManagerAware
 {
+    private ?EntityManager $entityManager = null;
+
     public function __construct(
         private Clearer $clearer,
         private DataManager $dataManager
     ) {}
+
+    public function setEntityManager(EntityManager $entityManager): void
+    {
+        $this->entityManager = $entityManager;
+    }
 
     public function process(Entity $entity): void
     {
@@ -52,7 +61,21 @@ class AfterUpdate implements SaveHook
             return;
         }
 
-        $this->clearer->clearForAllInternalUsers();
-        $this->dataManager->updateCacheTimestamp();
+        $fn = function (): void {
+            $this->clearer->clearForAllInternalUsers();
+            $this->dataManager->updateCacheTimestamp();
+        };
+
+        if ($this->entityManager !== null) {
+            $txManager = $this->entityManager->getTransactionManager();
+
+            if ($txManager->getLevel() > 0) {
+                $txManager->addAfterCommitCallback($fn);
+
+                return;
+            }
+        }
+
+        $fn();
     }
 }

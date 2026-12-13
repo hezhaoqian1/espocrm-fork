@@ -570,16 +570,18 @@ class Wave201AuditFixesTest extends TestCase
         $items = $result->getValueMapList();
         $this->assertCount(2, $items);
 
-        // Super-admin attendee email MUST be masked, forbidden name cleared, and password/type stripped
-        $this->assertSame('dummy@dummy.dummy', $items[0]->emailAddress);
+        // Readable active regular attendee comes FIRST (no alphabetical leak from unreadable attendee),
+        // email preserved, forbidden name cleared, extra attrs stripped.
+        $this->assertSame('reg@example.test', $items[0]->emailAddress);
         $this->assertNull($items[0]->name ?? null, 'QA 199-MED-1: Forbidden User.name must be cleared.');
-        $this->assertFalse(property_exists($items[0], 'password'), 'Projected attendee must never leak password attribute.');
-        $this->assertFalse(property_exists($items[0], 'type'), 'Projected attendee must strip extra attributes after ACL check.');
+        $this->assertFalse(property_exists($items[0], 'password'));
 
-        // Active regular attendee email preserved, forbidden name cleared, extra attrs stripped
-        $this->assertSame('reg@example.test', $items[1]->emailAddress);
+        // Unreadable super-admin attendee comes AFTER readable attendees, email masked to null (no existence oracle),
+        // forbidden name cleared, and password/type stripped.
+        $this->assertNull($items[1]->emailAddress ?? null);
         $this->assertNull($items[1]->name ?? null);
-        $this->assertFalse(property_exists($items[1], 'password'));
+        $this->assertFalse(property_exists($items[1], 'password'), 'Projected attendee must never leak password attribute.');
+        $this->assertFalse(property_exists($items[1], 'type'), 'Projected attendee must strip extra attributes after ACL check.');
     }
 
     public function testAccountContactsAfterRemovePassesSkipHooksAndContactAccountsClearsSoftDeletedDirectAccountId(): void
@@ -640,6 +642,9 @@ class Wave201AuditFixesTest extends TestCase
 
         $contactEntity = $this->createMock(Contact::class);
         $contactEntity->method('isAttributeChanged')->willReturn(true);
+        $contactEntity->method('get')->willReturnCallback(
+            static fn (string $a): mixed => $a === Contact::ATTR_ACCOUNT_ID ? 'acc-soft-deleted' : null
+        );
         $contactEntity->method('getAccount')->willReturn($deletedAccountLink);
         $contactEntity->method('getAccountsLinkMultiple')->willReturn(
             LinkMultiple::create([
