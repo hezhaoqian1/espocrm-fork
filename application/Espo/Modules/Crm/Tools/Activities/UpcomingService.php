@@ -43,8 +43,11 @@ use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Preferences;
 use Espo\Entities\User;
+use Espo\Modules\Crm\Classes\Select\Meeting\BoolFilters\OnlyMy as MeetingOnlyMy;
 use Espo\Modules\Crm\Classes\Select\Meeting\PrimaryFilters\Planned;
 use Espo\Modules\Crm\Classes\Select\Task\PrimaryFilters\Actual;
+use Espo\Modules\Crm\Entities\Call;
+use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Task;
 use Espo\Modules\Crm\Tools\Activities\Upcoming\Params;
 use Espo\ORM\EntityCollection;
@@ -57,6 +60,7 @@ use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Core\Select\Where\ConverterFactory as WhereConverterFactory;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Repository\RDBRepository;
 
 use Exception;
 use PDO;
@@ -65,6 +69,8 @@ use RuntimeException;
 
 class UpcomingService
 {
+    public const int MAX_FUTURE_DAYS = 3650;
+
     private const UPCOMING_ACTIVITIES_FUTURE_DAYS = 1;
     private const UPCOMING_ACTIVITIES_TASK_FUTURE_DAYS = 7;
 
@@ -98,10 +104,32 @@ class UpcomingService
 
         $this->accessCheck($user);
 
-        $entityTypeList = $params->entityTypeList ?? $this->config->get('activitiesEntityList', []);
+        $rawEntityTypeList = $params->entityTypeList ?? $this->config->get('activitiesEntityList', []);
+        $entityTypeList = [];
+
+        if (is_array($rawEntityTypeList)) {
+            foreach ($rawEntityTypeList as $item) {
+                if (is_string($item) && $item !== '') {
+                    $entityTypeList[] = $item;
+                }
+            }
+        }
+
+        $entityTypeList = array_values(array_unique($entityTypeList));
 
         $futureDays = $params->futureDays ??
             $this->config->get('activitiesUpcomingFutureDays', self::UPCOMING_ACTIVITIES_FUTURE_DAYS);
+
+        if (!is_int($futureDays) || $futureDays < 0 || $futureDays > self::MAX_FUTURE_DAYS) {
+            throw new BadRequest("Invalid futureDays.");
+        }
+
+        $offset = $params->offset ?? 0;
+        $maxSize = $params->maxSize ?? 0;
+
+        if ($offset < 0 || $maxSize < 0) {
+            throw new BadRequest("Invalid pagination parameters.");
+        }
 
         $queryList = [];
 
@@ -114,9 +142,10 @@ class UpcomingService
             }
 
             if (
-                !$this->acl->checkScope($entityType, Table::ACTION_READ) ||
+                !$this->acl->tryCheck($entityType, Table::ACTION_READ) ||
                 !$this->metadata->get(['entityDefs', $entityType, 'fields', 'dateStart']) ||
-                !$this->metadata->get(['entityDefs', $entityType, 'fields', 'dateEnd'])
+                !$this->metadata->get(['entityDefs', $entityType, 'fields', 'dateEnd']) ||
+                !$this->canReadRequiredUpcomingFields($entityType, $user)
             ) {
                 continue;
             }
@@ -148,10 +177,7 @@ class UpcomingService
 
         $row = $countSth->fetch(PDO::FETCH_ASSOC);
 
-        $totalCount = $row['count'];
-
-        $offset = $params->offset ?? 0;
-        $maxSize = $params->maxSize ?? 0;
+        $totalCount = is_array($row) && isset($row['count']) ? (int) $row['count'] : 0;
 
         $unionQuery = $builder
             ->order('dateEndIsNull')
@@ -176,18 +202,17 @@ class UpcomingService
 
             $entity = $this->entityManager->getEntityById($itemEntityType, $itemId);
 
-            if (!$entity) {
-                // @todo Revise.
-                $entity = $this->entityManager->getNewEntity($itemEntityType);
+            if (!$entity || !$this->acl->tryCheck($entity, Table::ACTION_READ)) {
+                $totalCount = max(0, $totalCount - 1);
 
-                $entity->set('id', $itemId);
+                continue;
             }
 
             if (
                 $entity instanceof CoreEntity &&
                 $entity->hasLinkParentField(Field::PARENT)
             ) {
-                $entity->loadParentNameField(Field::PARENT);
+                $this->loadParentNameSafely($entity, $itemEntityType);
             }
 
             $this->serviceContainer->get($itemEntityType)->prepareEntityForOutput($entity);
@@ -212,15 +237,19 @@ class UpcomingService
             throw new RuntimeException($e->getMessage(), 0, $e);
         }
 
-        $builder = $this->selectBuilderFactory
+        $targetBuilder = $this->selectBuilderFactory
             ->create()
             ->from($entityType)
             ->forUser($user)
-            ->withBoolFilter(OnlyMy::NAME)
-            ->withStrictAccessControl();
+            ->withBoolFilter(OnlyMy::NAME);
 
-        if ($includeShared && $this->metadata->get("scopes.$entityType.collaborators")) {
-            $builder->withBoolFilter(Shared::NAME);
+        if (
+            $includeShared &&
+            $this->metadata->get("scopes.$entityType.collaborators") &&
+            $this->acl->checkField($entityType, Field::COLLABORATORS, Table::ACTION_READ) &&
+            $this->acl->checkLink($entityType, Field::COLLABORATORS, Table::ACTION_READ)
+        ) {
+            $targetBuilder->withBoolFilter(Shared::NAME);
         }
 
         $orderField = 'dateStart';
@@ -231,15 +260,26 @@ class UpcomingService
             $primaryFilter = Actual::NAME;
         }
 
-        $builder->withPrimaryFilter($primaryFilter);
+        $targetBuilder->withPrimaryFilter($primaryFilter);
 
-        $queryBuilder = $builder->buildQueryBuilder();
+        $targetQuery = $targetBuilder->build();
+
+        $queryBuilder = $this->selectBuilderFactory
+            ->create()
+            ->from($entityType)
+            ->clone($targetQuery)
+            ->withStrictAccessControl()
+            ->buildQueryBuilder();
 
         $this->apply($entityType, $user, $queryBuilder, $beforeString);
 
+        $nameSelect = $this->acl->checkField($entityType, Field::NAME, Table::ACTION_READ)
+            ? Field::NAME
+            : ['null', Field::NAME];
+
         $queryBuilder->select([
             'id',
-            'name',
+            $nameSelect,
             'dateStart',
             'dateEnd',
             ['"' . $entityType . '"', 'entityType'],
@@ -248,6 +288,94 @@ class UpcomingService
         ]);
 
         return $queryBuilder->build();
+    }
+
+    private function canReadRequiredUpcomingFields(string $entityType, User $targetUser): bool
+    {
+        foreach (['dateStart', 'dateEnd', 'status'] as $field) {
+            if (!$this->acl->checkField($entityType, $field, Table::ACTION_READ)) {
+                return false;
+            }
+        }
+
+        foreach (['dateStartDate', 'dateEndDate'] as $utilityDateField) {
+            if (
+                $this->metadata->get(['entityDefs', $entityType, 'fields', $utilityDateField]) &&
+                !$this->acl->checkField($entityType, $utilityDateField, Table::ACTION_READ)
+            ) {
+                return false;
+            }
+        }
+
+        return $this->canReadOnlyMyOwnershipField($entityType, $targetUser);
+    }
+
+    private function canReadOnlyMyOwnershipField(string $entityType, User $targetUser): bool
+    {
+        $onlyMyClass = $this->metadata->get(['selectDefs', $entityType, 'boolFilterClassNameMap', OnlyMy::NAME]);
+
+        if (
+            $onlyMyClass === MeetingOnlyMy::class ||
+            $entityType === Meeting::ENTITY_TYPE ||
+            $entityType === Call::ENTITY_TYPE
+        ) {
+            return $this->acl->checkField($entityType, 'users', Table::ACTION_READ) &&
+                $this->acl->checkLink($entityType, 'users', Table::ACTION_READ);
+        }
+
+        if ($targetUser->isPortal()) {
+            $ownerField = 'createdBy';
+        } elseif ($this->metadata->get(['entityDefs', $entityType, 'fields', Field::ASSIGNED_USERS])) {
+            $ownerField = Field::ASSIGNED_USERS;
+        } elseif ($this->metadata->get(['entityDefs', $entityType, 'fields', Field::ASSIGNED_USER])) {
+            $ownerField = Field::ASSIGNED_USER;
+        } else {
+            $ownerField = 'createdBy';
+        }
+
+        return $this->acl->checkField($entityType, $ownerField, Table::ACTION_READ) &&
+            $this->acl->checkLink($entityType, $ownerField, Table::ACTION_READ);
+    }
+
+    private function loadParentNameSafely(CoreEntity $entity, string $entityType): void
+    {
+        if (!$this->acl->checkField($entityType, Field::PARENT, Table::ACTION_READ)) {
+            $entity->clear(Field::PARENT . 'Name');
+
+            return;
+        }
+
+        $parentType = $entity->get(Field::PARENT . 'Type');
+        $parentId = $entity->get(Field::PARENT . 'Id');
+
+        if (!is_string($parentType) || $parentType === '' || !is_string($parentId) || $parentId === '') {
+            return;
+        }
+
+        if (
+            !$this->entityManager->hasRepository($parentType) ||
+            !$this->entityManager->getRepository($parentType) instanceof RDBRepository ||
+            !$this->entityManager->getDefs()->hasEntity($parentType) ||
+            $this->entityManager->getDefs()->getEntity($parentType)->getParam('skipRebuild') ||
+            !$this->acl->tryCheck($parentType, Table::ACTION_READ) ||
+            !$this->acl->checkField($parentType, Field::NAME, Table::ACTION_READ)
+        ) {
+            $entity->clear(Field::PARENT . 'Name');
+
+            return;
+        }
+
+        $parent = $this->entityManager->getEntityById($parentType, $parentId);
+
+        if (!$parent || !$this->acl->tryCheck($parent, Table::ACTION_READ)) {
+            $entity->clear(Field::PARENT . 'Name');
+
+            return;
+        }
+
+        $parentName = $parent->get(Field::NAME);
+
+        $entity->set(Field::PARENT . 'Name', is_string($parentName) ? $parentName : null);
     }
 
     private function getUserTimeZone(User $user): string
@@ -295,10 +423,14 @@ class UpcomingService
         $converter = $this->whereConverterFactory->create(Task::ENTITY_TYPE, $user);
         $timeZone = $this->getUserTimeZone($user);
 
-        $upcomingTaskFutureDays = $this->config->get(
+        $rawTaskFutureDays = $this->config->get(
             'activitiesUpcomingTaskFutureDays',
             self::UPCOMING_ACTIVITIES_TASK_FUTURE_DAYS
         );
+
+        $upcomingTaskFutureDays = is_int($rawTaskFutureDays)
+            ? max(0, min(self::MAX_FUTURE_DAYS, $rawTaskFutureDays))
+            : self::UPCOMING_ACTIVITIES_TASK_FUTURE_DAYS;
 
         $taskBeforeString = (new DateTime())
             ->modify('+' . $upcomingTaskFutureDays . ' days')
