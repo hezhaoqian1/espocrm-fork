@@ -390,14 +390,8 @@ class Service
 
         $password = $this->generator->generate();
 
-        try {
-            $this->sender->sendPassword($user, $password);
-        } catch (SendingError) {
-            throw new Error("Email sending error.");
-        }
-
         $this->entityManager->getTransactionManager()->run(
-            function () use ($user, $id, $password): void {
+            function () use ($id, $password): void {
                 $lockedUser = $this->entityManager
                     ->getRDBRepositoryByClass(User::class)
                     ->select([Attribute::ID, Attribute::DELETED, User::ATTR_TYPE, User::FIELD_IS_ACTIVE])
@@ -418,11 +412,25 @@ class Service
                     throw new Forbidden("User is not active.");
                 }
 
-                $this->savePassword($user, $password);
+                $freshUser = $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->getById($id) ?? $lockedUser;
 
-                $this->recovery->removeRequestsForUser($user->getId());
+                if (!$freshUser->getEmailAddress()) {
+                    throw new Forbidden("Generate new password: Can't process because user doesn't have email address.");
+                }
 
-                $this->revokeAuthenticationTokensService->revokeAll($user->getId());
+                $this->savePassword($freshUser, $password);
+
+                $this->recovery->removeRequestsForUser($id);
+
+                $this->revokeAuthenticationTokensService->revokeAll($id);
+
+                try {
+                    $this->sender->sendPassword($freshUser, $password);
+                } catch (SendingError) {
+                    throw new Error("Email sending error.");
+                }
             }
         );
     }

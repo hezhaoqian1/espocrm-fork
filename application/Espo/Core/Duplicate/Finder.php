@@ -43,12 +43,16 @@ use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
+use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\WhereItem;
+use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
 use RuntimeException;
 
 class Finder implements Di\UserAware, Di\AclAware
 {
     private const LIMIT = 5;
+    private const int ACL_SCAN_BATCH_SIZE = 20;
+    private const int ACL_SCAN_MAX_BATCHES = 10;
 
     /** @var array<string, ?WhereBuilder<Entity>> */
     private array $whereBuilderMap = [];
@@ -111,6 +115,10 @@ class Finder implements Di\UserAware, Di\AclAware
     {
         $entityType = $entity->getEntityType();
 
+        if ($this->acl !== null && $this->hasForbiddenWhereAttribute($entityType, $where)) {
+            return false;
+        }
+
         if ($entity->hasId()) {
             $where = Cond::and(
                 $where,
@@ -121,62 +129,13 @@ class Finder implements Di\UserAware, Di\AclAware
             );
         }
 
-        try {
-            $selectBuilder = $this->selectBuilderFactory
-                ->create()
-                ->from($entityType);
+        $baseQueryBuilder = $this->buildAccessControlledBaseQuery($entityType);
 
-            if ($this->user !== null) {
-                $selectBuilder->forUser($this->user);
-            }
-
-            $baseQueryBuilder = $selectBuilder
-                ->withStrictAccessControl()
-                ->buildQueryBuilder()
-                ->select([Attribute::ID])
-                ->limit(0, self::LIMIT);
-        } catch (Forbidden) {
-            return false;
-        } catch (BadRequest $e) {
-            throw new RuntimeException($e->getMessage(), 0, $e);
-        }
-
-        $repository = $this->entityManager->getRDBRepository($entityType);
-
-        $query = (clone $baseQueryBuilder)
-            ->where($where)
-            ->build();
-
-        $candidateList = $repository->clone($query)->find();
-
-        /** @var list<string> $ids */
-        $ids = [];
-
-        foreach ($candidateList as $candidate) {
-            $ids[] = $candidate->getId();
-        }
-
-        if ($ids === []) {
+        if ($baseQueryBuilder === null) {
             return false;
         }
 
-        if ($this->acl === null) {
-            return true;
-        }
-
-        $hydrated = $repository
-            ->clone($baseQueryBuilder->build())
-            ->select(['*'])
-            ->where([Attribute::ID => $ids])
-            ->find();
-
-        foreach ($hydrated as $candidate) {
-            if ($this->acl->tryCheck($candidate, Table::ACTION_READ)) {
-                return true;
-            }
-        }
-
-        return false;
+        return $this->findReadableMatches($entityType, $baseQueryBuilder, $where, 1) !== [];
     }
 
     /**
@@ -188,6 +147,10 @@ class Finder implements Di\UserAware, Di\AclAware
     {
         $entityType = $entity->getEntityType();
 
+        if ($this->acl !== null && $this->hasForbiddenWhereAttribute($entityType, $where)) {
+            return null;
+        }
+
         if ($entity->hasId()) {
             $where = Cond::and(
                 $where,
@@ -198,6 +161,23 @@ class Finder implements Di\UserAware, Di\AclAware
             );
         }
 
+        $baseQueryBuilder = $this->buildAccessControlledBaseQuery($entityType);
+
+        if ($baseQueryBuilder === null) {
+            return null;
+        }
+
+        $matches = $this->findReadableMatches($entityType, $baseQueryBuilder, $where, self::LIMIT);
+
+        if ($matches === []) {
+            return null;
+        }
+
+        return new EntityCollection($matches, $entityType);
+    }
+
+    private function buildAccessControlledBaseQuery(string $entityType): ?OrmSelectBuilder
+    {
         try {
             $selectBuilder = $this->selectBuilderFactory
                 ->create()
@@ -207,58 +187,228 @@ class Finder implements Di\UserAware, Di\AclAware
                 $selectBuilder->forUser($this->user);
             }
 
-            $baseQueryBuilder = $selectBuilder
+            return $selectBuilder
                 ->withStrictAccessControl()
                 ->buildQueryBuilder()
-                ->select([Attribute::ID])
-                ->limit(0, self::LIMIT);
+                ->select([Attribute::ID]);
         } catch (Forbidden) {
             return null;
         } catch (BadRequest $e) {
             throw new RuntimeException($e->getMessage(), 0, $e);
         }
+    }
 
+    /**
+     * @return list<Entity>
+     */
+    private function findReadableMatches(
+        string $entityType,
+        OrmSelectBuilder $baseQueryBuilder,
+        WhereItem $where,
+        int $targetCount,
+    ): array {
         $repository = $this->entityManager->getRDBRepository($entityType);
 
-        $query = (clone $baseQueryBuilder)
-            ->where($where)
-            ->build();
-
-        $rdbBuilder = $repository->clone($query);
-
-        if (!$rdbBuilder->findOne()) {
-            return null;
-        }
-
-        $ids = array_map(
-            fn(Entity $e) => $e->getId(),
-            iterator_to_array($rdbBuilder->find())
-        );
-
-        $collection = $repository
-            ->clone($baseQueryBuilder->build())
-            ->select(['*'])
-            ->where([Attribute::ID => $ids])
-            ->find();
-
         if ($this->acl === null) {
-            return $collection;
+            $query = (clone $baseQueryBuilder)
+                ->where($where)
+                ->limit(0, $targetCount)
+                ->build();
+
+            /** @var list<string> $ids */
+            $ids = [];
+
+            foreach ($repository->clone($query)->find() as $candidate) {
+                $ids[] = $candidate->getId();
+            }
+
+            if ($ids === []) {
+                return [];
+            }
+
+            $hydrated = $repository
+                ->clone((clone $baseQueryBuilder)->limit(0, count($ids))->build())
+                ->select(['*'])
+                ->where([Attribute::ID => $ids])
+                ->find();
+
+            /** @var list<Entity> $list */
+            $list = [];
+
+            foreach ($hydrated as $item) {
+                $list[] = $item;
+            }
+
+            return $list;
         }
 
         /** @var list<Entity> $readable */
         $readable = [];
+        $lastId = null;
 
-        foreach ($collection as $item) {
-            if ($this->acl->tryCheck($item, Table::ACTION_READ)) {
-                $readable[] = $item;
+        for ($batch = 0; $batch < self::ACL_SCAN_MAX_BATCHES; $batch++) {
+            $batchBuilder = (clone $baseQueryBuilder)
+                ->where($where)
+                ->order(Attribute::ID)
+                ->limit(0, self::ACL_SCAN_BATCH_SIZE);
+
+            if ($lastId !== null) {
+                $batchBuilder->where([Attribute::ID . '>' => $lastId]);
+            }
+
+            $candidateList = $repository->clone($batchBuilder->build())->find();
+
+            /** @var list<string> $ids */
+            $ids = [];
+
+            foreach ($candidateList as $candidate) {
+                $ids[] = $candidate->getId();
+            }
+
+            if ($ids === []) {
+                break;
+            }
+
+            $lastId = $ids[count($ids) - 1];
+
+            $hydrated = $repository
+                ->clone((clone $baseQueryBuilder)->limit(0, count($ids))->build())
+                ->select(['*'])
+                ->where([Attribute::ID => $ids])
+                ->find();
+
+            foreach ($hydrated as $candidate) {
+                if ($this->acl->tryCheck($candidate, Table::ACTION_READ)) {
+                    $readable[] = $candidate;
+
+                    if (count($readable) >= $targetCount) {
+                        return $readable;
+                    }
+                }
+            }
+
+            if (count($ids) < self::ACL_SCAN_BATCH_SIZE) {
+                break;
             }
         }
 
-        if ($readable === []) {
+        return $readable;
+    }
+
+    private function hasForbiddenWhereAttribute(string $entityType, WhereItem $where): bool
+    {
+        if ($this->acl === null) {
+            return false;
+        }
+
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList($entityType);
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList($entityType);
+        $entityDefs = $this->entityManager->getDefs()->tryGetEntity($entityType);
+
+        return $this->rawWhereContainsForbidden($where, $entityType, $forbiddenAttrs, $forbiddenFields, $entityDefs);
+    }
+
+    /**
+     * @param string[] $forbiddenAttrs
+     * @param string[] $forbiddenFields
+     */
+    private function rawWhereContainsForbidden(
+        mixed $node,
+        string $entityType,
+        array $forbiddenAttrs,
+        array $forbiddenFields,
+        ?\Espo\ORM\Defs\EntityDefs $entityDefs,
+    ): bool {
+        if ($node instanceof Expression) {
+            return false;
+        }
+
+        if ($node instanceof WhereItem) {
+            $node = $node->getRaw();
+        }
+
+        if (!is_array($node)) {
+            return false;
+        }
+
+        foreach ($node as $key => $value) {
+            if (is_string($key)) {
+                $attr = $this->extractWhereKeyAttribute($key);
+
+                if ($attr !== null && $this->isWhereAttributeForbidden($attr, $entityType, $forbiddenAttrs, $forbiddenFields, $entityDefs)) {
+                    return true;
+                }
+            }
+
+            if (is_array($value) || $value instanceof WhereItem) {
+                if ($this->rawWhereContainsForbidden($value, $entityType, $forbiddenAttrs, $forbiddenFields, $entityDefs)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private function extractWhereKeyAttribute(string $key): ?string
+    {
+        $trimmed = trim($key);
+        $upper = strtoupper($trimmed);
+
+        if ($trimmed === '' || in_array($upper, ['OR', 'AND', 'NOT', 'EXISTS'], true)) {
             return null;
         }
 
-        return new EntityCollection($readable, $entityType);
+        $stripped = preg_replace('/(?:!=|>=|<=|!\*|[=><*:])$/', '', $trimmed);
+
+        if (!is_string($stripped) || $stripped === '' || $stripped === Attribute::ID) {
+            return null;
+        }
+
+        return $stripped;
+    }
+
+    /**
+     * @param string[] $forbiddenAttrs
+     * @param string[] $forbiddenFields
+     */
+    private function isWhereAttributeForbidden(
+        string $attr,
+        string $entityType,
+        array $forbiddenAttrs,
+        array $forbiddenFields,
+        ?\Espo\ORM\Defs\EntityDefs $entityDefs,
+    ): bool {
+        assert($this->acl !== null);
+
+        if (str_contains($attr, '.')) {
+            [$relation] = explode('.', $attr, 2);
+
+            if ($relation === 'emailAddresses') {
+                return in_array('emailAddress', $forbiddenFields, true) ||
+                    in_array('emailAddress', $forbiddenAttrs, true) ||
+                    !$this->acl->checkField($entityType, 'emailAddress', Table::ACTION_READ);
+            }
+
+            if ($relation === 'phoneNumbers') {
+                return in_array('phoneNumber', $forbiddenFields, true) ||
+                    in_array('phoneNumber', $forbiddenAttrs, true) ||
+                    !$this->acl->checkField($entityType, 'phoneNumber', Table::ACTION_READ);
+            }
+
+            return in_array($relation, $forbiddenFields, true) ||
+                in_array($relation . 'Id', $forbiddenAttrs, true);
+        }
+
+        if (in_array($attr, $forbiddenAttrs, true) || in_array($attr, $forbiddenFields, true)) {
+            return true;
+        }
+
+        if ($entityDefs !== null && $entityDefs->hasField($attr) && !$this->acl->checkField($entityType, $attr, Table::ACTION_READ)) {
+            return true;
+        }
+
+        return false;
     }
 
     private function getWhere(Entity $entity): ?WhereItem

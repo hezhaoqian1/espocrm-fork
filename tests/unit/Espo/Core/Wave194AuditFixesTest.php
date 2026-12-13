@@ -335,9 +335,9 @@ class Wave194AuditFixesTest extends TestCase
 
         $this->assertTrue($caught, 'Concurrently deactivated user must be rejected with Forbidden after User FOR UPDATE.');
         $this->assertSame(
-            [Attribute::ID, User::ATTR_TYPE, User::FIELD_IS_ACTIVE],
+            [Attribute::ID, Attribute::DELETED, User::ATTR_TYPE, User::FIELD_IS_ACTIVE],
             $capturedSelectCols,
-            'User FOR UPDATE in request() must select id, type, and isActive.'
+            'User FOR UPDATE in request() must select id, deleted, type, and isActive.'
         );
     }
 

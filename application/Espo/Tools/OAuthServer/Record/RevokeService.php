@@ -59,6 +59,13 @@ class RevokeService
 
         $this->entityManager->getTransactionManager()->run(
             function () use ($where, $params, $isSingleUser): void {
+                if ($params->adminOnly) {
+                    // Canonical User -> AC -> RT -> AT lock order prevents AB-BA deadlocks
+                    // with concurrent User saves / authorizeComplete() when INNER JOIN user
+                    // runs with FOR UPDATE on token tables.
+                    $this->lockAdminUsersForUpdate();
+                }
+
                 $this->revokeAuthorizationCodes($where, $params->adminOnly);
                 $this->revokeRefreshTokens($where, $params->adminOnly);
                 $this->revokeAccessTokens($where, $params->adminOnly);
@@ -72,6 +79,26 @@ class RevokeService
                 }
             }
         );
+    }
+
+    private function lockAdminUsersForUpdate(): void
+    {
+        $adminUsers = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->select([Attribute::ID])
+            ->where([
+                User::FIELD_TYPE => [
+                    User::TYPE_ADMIN,
+                    User::TYPE_SUPER_ADMIN,
+                ],
+            ])
+            ->order(Attribute::ID)
+            ->forUpdate()
+            ->find();
+
+        foreach ($adminUsers as $_) {
+            // Drain SthCollection cursor cleanly to release statement handle before token queries.
+        }
     }
 
     /**

@@ -1384,7 +1384,15 @@ class Import
             return null;
         }
 
-        $parts = explode($decimalMark, $trimmed);
+        $mantissaInput = $trimmed;
+        $exponent = '';
+
+        if (preg_match('/^(.+?)([eE][+-]?\d+)$/', $trimmed, $expMatch) === 1) {
+            $mantissaInput = $expMatch[1];
+            $exponent = $expMatch[2];
+        }
+
+        $parts = explode($decimalMark, $mantissaInput);
 
         if (count($parts) > 2) {
             return null;
@@ -1413,6 +1421,10 @@ class Import
         } elseif (preg_match('/^\d+$/', $left) === 1) {
             $leftDigits = $left;
         } else {
+            if ($exponent !== '') {
+                return null;
+            }
+
             $thousandSep = $decimalMark === '.' ? ',' : '.';
             $groupPattern = '/^\d{1,3}(' . preg_quote($thousandSep, '/') . '| |\x{00A0})\d{3}(?:\1\d{3})*$/u';
 
@@ -1423,11 +1435,15 @@ class Import
             $leftDigits = str_replace([$thousandSep, ' ', "\u{00A0}"], '', $left);
         }
 
-        if ($right !== null) {
-            return $sign . $leftDigits . '.' . $right;
+        $normalized = $right !== null
+            ? $sign . $leftDigits . '.' . $right . $exponent
+            : $sign . $leftDigits . $exponent;
+
+        if (!is_finite((float) $normalized)) {
+            return null;
         }
 
-        return $sign . $leftDigits;
+        return $normalized;
     }
 
     private function getFieldType(string $entityType, string $field): ?string

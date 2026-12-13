@@ -110,6 +110,10 @@ class RecoveryService
             throw new NotFound("Password recovery: Request expired.");
         }
 
+        if (!$this->isAdminIssuedRequest($request)) {
+            $this->assertNotDisabled();
+        }
+
         $userId = $request->getUserId();
 
         $user = $this->entityManager
@@ -130,6 +134,10 @@ class RecoveryService
      */
     public function assertRecoveryAllowedForUser(User $user, ?PasswordChangeRequest $request = null): void
     {
+        if ($request === null || !$this->isAdminIssuedRequest($request)) {
+            $this->assertNotDisabled();
+        }
+
         if (
             !$user->isActive() ||
             $user->isApi() ||
@@ -147,8 +155,6 @@ class RecoveryService
         if ($request !== null && $this->isAdminIssuedRequest($request)) {
             return;
         }
-
-        $this->assertNotDisabled();
 
         if (
             $this->config->get('passwordRecoveryForInternalUsersDisabled') &&
@@ -393,7 +399,7 @@ class RecoveryService
             function () use ($user, $userId, $url, $config): array {
                 $lockedUser = $this->entityManager
                     ->getRDBRepositoryByClass(User::class)
-                    ->select([Attribute::ID, User::ATTR_TYPE, User::FIELD_IS_ACTIVE])
+                    ->select([Attribute::ID, Attribute::DELETED, User::ATTR_TYPE, User::FIELD_IS_ACTIVE])
                     ->where([Attribute::ID => $user->getId()])
                     ->forUpdate()
                     ->findOne();
