@@ -985,6 +985,7 @@ $envKeysToSave = @(
     'TMPDIR',
     'ESPO_QA_OVERRIDE_APP_DIR',
     'ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR',
+    'ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS',
     'TEST_INSTALL_PATH',
     'TEST_CONFIG_PATH',
     'MYSQL_PWD',
@@ -1094,6 +1095,7 @@ function Invoke-ReproPhpUnit {
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     $prevOverrideApp = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', 'Process')
     $prevOverrideInteg = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', 'Process')
+    $prevDenyInteg = [Environment]::GetEnvironmentVariable('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS', 'Process')
     $prevTestInstall = [Environment]::GetEnvironmentVariable('TEST_INSTALL_PATH', 'Process')
     $prevTestConfig = [Environment]::GetEnvironmentVariable('TEST_CONFIG_PATH', 'Process')
     $prevTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
@@ -1115,12 +1117,14 @@ function Invoke-ReproPhpUnit {
             Remove-Item Env:ESPO_QA_OVERRIDE_APP_DIR -ErrorAction SilentlyContinue
         }
         Remove-Item Env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR -ErrorAction SilentlyContinue
+        Remove-Item Env:ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS -ErrorAction SilentlyContinue
         $rawOut = & $toolchain.PhpBin @phpunitArgs 2>&1
         $exitCode = $LASTEXITCODE
     }
     finally {
         [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', $prevOverrideApp, 'Process')
         [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', $prevOverrideInteg, 'Process')
+        [Environment]::SetEnvironmentVariable('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS', $prevDenyInteg, 'Process')
         [Environment]::SetEnvironmentVariable('TEST_INSTALL_PATH', $prevTestInstall, 'Process')
         [Environment]::SetEnvironmentVariable('TEST_CONFIG_PATH', $prevTestConfig, 'Process')
         [Environment]::SetEnvironmentVariable('TEMP', $prevTemp, 'Process')
@@ -1152,6 +1156,7 @@ try {
     Remove-Item Env:TEST_CONFIG_PATH -ErrorAction SilentlyContinue
     Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
     Remove-Item Env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS -ErrorAction SilentlyContinue
 
     # Recover any leftover HEAD backup from an interrupted verify-repro/verify-change run BEFORE checking/building package
     $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $espoVersion

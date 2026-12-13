@@ -25988,6 +25988,12 @@ function runBug59NotificationNonNoteStreamOraclesAndPrepareNoteRelatedLeak(
                 Table::ACTION_EDIT => Table::LEVEL_NO,
                 Table::ACTION_DELETE => Table::LEVEL_NO,
             ],
+            Contact::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
         ],
         [
             Role::FIELD_FIELD_DATA => $fieldData,
@@ -26115,6 +26121,20 @@ function runBug59NotificationNonNoteStreamOraclesAndPrepareNoteRelatedLeak(
         'relatedType' => CaseObj::ENTITY_TYPE,
         'relatedId' => $secretCase->getId(),
     ]);
+    $readableContact = $em->createEntity(Contact::ENTITY_TYPE, [
+        'firstName' => 'Bug59Readable',
+        'lastName' => 'Contact',
+        'assignedUserId' => $user->getId(),
+        'createdById' => $user->getId(),
+    ]);
+    $readableRelateNote = $em->createEntity(Note::ENTITY_TYPE, [
+        'type' => Note::TYPE_POST,
+        'post' => 'BUG59 Linked Readable Contact Note',
+        'parentType' => Account::ENTITY_TYPE,
+        'parentId' => $ownAcct->getId(),
+        'relatedType' => Contact::ENTITY_TYPE,
+        'relatedId' => $readableContact->getId(),
+    ]);
 
     $userApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug59_user', $password);
 
@@ -26145,19 +26165,23 @@ function runBug59NotificationNonNoteStreamOraclesAndPrepareNoteRelatedLeak(
     $caseSvc = $svcContainer->getByClass(CaseObj::class);
     $directCase = $caseSvc->read($secretCase->getId(), ReadParams::create())->getEntity();
     $directCaseName = $directCase->get('name');
-    $v3PosOk = $directCaseName === null;
-
     $streamList = $streamSvc->find(Account::ENTITY_TYPE, $ownAcct->getId(), SearchParams::create()->withMaxSize(50));
     $v3NoteFound = false;
     $v3RelatedName = null;
+    $v3ReadableNoteFound = false;
+    $v3ReadableRelatedName = null;
     foreach ($streamList->getCollection() as $noteItem) {
         if ($noteItem->getId() === $relateNote->getId()) {
             $v3NoteFound = true;
             $rawRelName = $noteItem->get('relatedName');
             $v3RelatedName = is_string($rawRelName) ? $rawRelName : null;
-            break;
+        } elseif ($noteItem->getId() === $readableRelateNote->getId()) {
+            $v3ReadableNoteFound = true;
+            $rawReadableRelName = $noteItem->get('relatedName');
+            $v3ReadableRelatedName = is_string($rawReadableRelName) ? $rawReadableRelName : null;
         }
     }
+    $v3PosOk = $directCaseName === null && $v3ReadableNoteFound && $v3ReadableRelatedName === 'Bug59Readable Contact';
     $v3Repro = $v3NoteFound && $v3RelatedName === $secretCaseName;
 
     $controlsOk = $v1PosOk && $v2PosOk && $v3PosOk && $v3NoteFound;
@@ -26194,6 +26218,8 @@ function runBug59NotificationNonNoteStreamOraclesAndPrepareNoteRelatedLeak(
             'v3' => [
                 'posOk' => $v3PosOk,
                 'directCaseName' => $directCaseName,
+                'readableNoteFound' => $v3ReadableNoteFound,
+                'readableRelatedName' => $v3ReadableRelatedName,
                 'noteFound' => $v3NoteFound,
                 'relatedName' => $v3RelatedName,
                 'leaked' => $v3Repro,
@@ -26323,11 +26349,21 @@ function runBug60PipelineOAuthForUpdateDrainAndEmailBodyPlainResurrection(Applic
         }
     }
 
-    // Positive control: once $connB releases lock, reOrder() succeeds cleanly with orders 1 & 2.
+    // Positive control: once $connB releases lock, introduce gapped orders (10 & 20) and prove
+    // reOrder() actually compacts them back to 1 & 2 (non-vacuous compaction check).
+    $pipe1->set('order', 10);
+    $em->saveEntity($pipe1, [SaveOption::SKIP_HOOKS => true]);
+    $pipe2->set('order', 20);
+    $em->saveEntity($pipe2, [SaveOption::SKIP_HOOKS => true]);
+    $preGapP1 = $em->getRDBRepositoryByClass(Pipeline::class)->getById($pipe1->getId());
+    $preGapP2 = $em->getRDBRepositoryByClass(Pipeline::class)->getById($pipe2->getId());
+    $v1PreGapOk = $preGapP1 !== null && $preGapP2 !== null
+        && $preGapP1->get('order') === 10 && $preGapP2->get('order') === 20;
+
     $moveService->reOrder(Pipeline::class);
     $reloadedP1 = $em->getRDBRepositoryByClass(Pipeline::class)->getById($pipe1->getId());
     $reloadedP2 = $em->getRDBRepositoryByClass(Pipeline::class)->getById($pipe2->getId());
-    $v1PosOk = $reloadedP1 !== null && $reloadedP2 !== null
+    $v1PosOk = $v1PreGapOk && $reloadedP1 !== null && $reloadedP2 !== null
         && $reloadedP1->get('order') === 1 && $reloadedP2->get('order') === 2;
     // Unfixed 10.1.4 executes 0 FOR UPDATE SQL so reOrder() returns without hitting 1205 lock timeout!
     $v1Repro = !$v1LockTimeoutHit;

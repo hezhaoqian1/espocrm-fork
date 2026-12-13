@@ -2062,6 +2062,7 @@ function Build-QaEspoPackage {
 function Get-QaOverlayPathspecs {
     return @(
         'application/',
+        'custom/Espo/Modules/',
         'install/',
         'public/',
         'html/',
@@ -2435,7 +2436,7 @@ function Test-QaBuildPackageStale {
         return $true
     }
 
-    foreach ($srcRel in @('application', 'install', 'public', 'client', 'html', 'bin')) {
+    foreach ($srcRel in @('application', 'custom\Espo\Modules', 'install', 'public', 'client', 'html', 'bin')) {
         $srcDir = Join-Path $RepoRootPath $srcRel
         if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) {
             continue
