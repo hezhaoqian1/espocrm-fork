@@ -93,7 +93,10 @@ $knownBugIds = @(
     'BUG-58-arrayvalue-numeric-string-coercion-and-truncation-loss',
     'BUG-59-notification-nonnote-stream-oracles-and-preparenote-related-leak',
     'BUG-60-pipeline-oauth-forupdate-drain-and-email-bodyplain-resurrection',
-    'BUG-61-optimistic-conflict-and-import-float-like-acl-bypass'
+    'BUG-61-optimistic-conflict-and-import-float-like-acl-bypass',
+    'BUG-62-reminder-saver-duplicate-and-custom-wipe',
+    'BUG-63-opportunity-reports-field-read-and-team-acl-bypass',
+    'BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass'
 )
 
 $knownBugSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)

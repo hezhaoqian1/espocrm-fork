@@ -119,7 +119,10 @@ $knownLiveBugIds = @(
     'BUG-58-arrayvalue-numeric-string-coercion-and-truncation-loss',
     'BUG-59-notification-nonnote-stream-oracles-and-preparenote-related-leak',
     'BUG-60-pipeline-oauth-forupdate-drain-and-email-bodyplain-resurrection',
-    'BUG-61-optimistic-conflict-and-import-float-like-acl-bypass'
+    'BUG-61-optimistic-conflict-and-import-float-like-acl-bypass',
+    'BUG-62-reminder-saver-duplicate-and-custom-wipe',
+    'BUG-63-opportunity-reports-field-read-and-team-acl-bypass',
+    'BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass'
 )
 $knownLiveBugSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 foreach ($kbId in $knownLiveBugIds) { [void]$knownLiveBugSet.Add($kbId) }
@@ -1318,6 +1321,15 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Core/Record/(Service|ConcurrencyControl/OptimisticProcessor)\.php$|Resources/metadata/entityDefs/User\.json$|Tools/Import/Import\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-61-optimistic-conflict-and-import-float-like-acl-bypass')
         }
+        if ($norm -match 'Core/FieldProcessing/Reminder/(Loader|Saver)\.php$|Modules/Crm/Entities/Reminder\.php$|Modules/Crm/Resources/metadata/recordDefs/(Meeting|Call|Task)\.json$|Core/Templates/Metadata/Event/recordDefs\.json$') {
+            [void]$autoDetectedBugIds.Add('BUG-62-reminder-saver-duplicate-and-custom-wipe')
+        }
+        if ($norm -match 'Modules/Crm/Tools/Opportunity/Report/(ByLeadSource|ByStage|SalesByMonth|SalesPipeline|Util|DateRange)\.php$|Modules/Crm/Controllers/Opportunity\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-63-opportunity-reports-field-read-and-team-acl-bypass')
+        }
+        if ($norm -match 'Modules/Crm/Tools/TargetList/RecordService\.php$|Modules/Crm/Controllers/TargetList\.php$|Modules/Crm/Resources/metadata/(scopes|recordDefs)/TargetList\.json$') {
+            [void]$autoDetectedBugIds.Add('BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass')
+        }
 
         # 1. Exact stem match: application/Espo/<Sub>/<Class>.php -> tests/integration/Espo/<Sub>/<Class>Test.php
         if ($norm -match '^application/Espo/(.+)\.php$') {
@@ -1507,6 +1519,9 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Email)')
         }
         elseif ($norm -match 'TargetList') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Modules\Crm') $norm 'CRM integration tests (TargetList, incl. TargetRef branch-only)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record integration tests (TargetList)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (TargetList)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests (TargetList)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA TargetList opt-out regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (TargetList)')
@@ -2125,6 +2140,21 @@ function Resolve-VcImpactMapping {
             }
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (FieldProcessing EmailAddress/PhoneNumber/Relation)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression (FieldProcessing EmailAddress/PhoneNumber/Relation)')
+        }
+        if ($norm -match '^application/Espo/Core/FieldProcessing/Reminder/') {
+            $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\FieldProcessing\ReminderTest.php') $norm 'Core/FieldProcessing Reminder integration test')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Event') $norm 'Event integration tests (FieldProcessing Reminder)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Activities') $norm 'Tools/Activities integration tests (FieldProcessing Reminder)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record integration tests (FieldProcessing Reminder)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA Background Jobs/Reminder regression (FieldProcessing Reminder)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'TimezoneDateFilterRegressionTest.php') $norm 'QA Event/Date regression (FieldProcessing Reminder)')
+        }
+        if ($norm -match '^application/Espo/Modules/Crm/(Tools/Opportunity/Report/|Controllers/Opportunity\.php$)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Modules\Crm') $norm 'CRM integration tests (Opportunity Reports, incl. TargetRef branch-only)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Opportunity Reports)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Select') $norm 'Core/Select integration tests (Opportunity Reports)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Opportunity Reports)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'OrmSelectAndAliasRegressionTest.php') $norm 'QA ORM Select/Report regression (Opportunity Reports)')
         }
         if ($norm -match '^application/Espo/Core/Authentication/') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA OAuth2/Auth security regression (Core/Authentication)')

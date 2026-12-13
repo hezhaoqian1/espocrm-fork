@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -28732,6 +28732,232 @@ echo json_encode(['missingNoTx' => $missingNoTx, 'tz1Fin' => $tz1Fin, 'tz2Fin' =
 }
 catch {
     Add-HarnessTestResult -Id 'T112-AUDIT-7601' -Name 'AUDIT-7601+7701 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T113-COMMIT-E:
+#   QCE-01: Live bug radar expanded 61 -> 64 (BUG-62 Reminder Loader/Saver, BUG-63 Opportunity 4 reports ACL, BUG-64 TargetList::unlinkAll ACL) with 100% parity across verify-live-bugs.php (ALL_BUG_IDS/BUG_SOURCE_FILES/$allRunners), run-live-repros.ps1 ($knownBugIds), and verify-change.ps1 ($knownLiveBugIds).
+#   QCE-02: BUG-62 pure evaluator reproEvaluateBug62Outcome() truth table + Reminder/Meeting/defaultReminders token-stripped checks + reproSweepNewEntities physical Reminder & TargetList join-table (AccountTargetList/ContactTargetList/LeadTargetList/TargetListUser) cleanup.
+#   QCE-03: BUG-63 pure evaluator reproEvaluateBug63Outcome() truth table + all 4 Opportunity reports (ByLeadSource, ByStage, SalesByMonth, SalesPipeline) & all 9 ACL vectors (V1a/b/c, V2, V3a/b, V4a/b/c).
+#   QCE-04: BUG-64 pure evaluator reproEvaluateBug64Outcome() truth table (supporting both Forbidden and scoped-unlink leaving forbidden record active on V2/V3) + TargetListRecordService::unlinkAll() on contacts (V1 read=no, V2 read=own) and accounts (V3 read=team).
+#   QCE-05: verify-change.ps1 Resolve-VcImpactMapping auto-detects BUG-62/63/64 & maps Reminder/Opportunity-Report/TargetList regression suites; docs/QA.md updated to 64 live bugs & 113 T1..T113.
+try {
+    $t113Dir = Join-Path $defaults.TmpRoot ("qa-harness-t113-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t113Dir -Force | Out-Null
+    try {
+        $vlbPath113 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $rlrPath113 = Join-Path $PSScriptRoot 'run-live-repros.ps1'
+        $vcPath113  = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $expectedNewBugs113 = @(
+            'BUG-62-reminder-saver-duplicate-and-custom-wipe',
+            'BUG-63-opportunity-reports-field-read-and-team-acl-bypass',
+            'BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass'
+        )
+
+        # QCE-01: 64-bug registration parity across verify-live-bugs.php, run-live-repros.ps1, verify-change.ps1
+        $qce01Fail = [System.Collections.Generic.List[string]]::new()
+        $rlrSrc113 = Get-Content -LiteralPath $rlrPath113 -Raw -Encoding UTF8
+        $vcSrc113  = Get-Content -LiteralPath $vcPath113 -Raw -Encoding UTF8
+        $rlrIds113 = @([regex]::Matches($rlrSrc113, "'(BUG-\d{2}-[a-z0-9-]+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+        $vcIds113  = @([regex]::Matches(([regex]::Match($vcSrc113, '(?s)\$knownLiveBugIds\s*=\s*@\((.*?)\)')).Groups[1].Value, "'(BUG-\d{2}-[a-z0-9-]+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+        foreach ($nb in $expectedNewBugs113) {
+            if ($rlrIds113 -notcontains $nb) { $qce01Fail.Add("rlr-missing-$nb") }
+            if ($vcIds113 -notcontains $nb)  { $qce01Fail.Add("vc-missing-$nb") }
+        }
+        if ($rlrIds113.Count -lt 64) { $qce01Fail.Add("rlr-count-lt-64($($rlrIds113.Count))") }
+        if ($vcIds113.Count -lt 64)  { $qce01Fail.Add("vc-count-lt-64($($vcIds113.Count))") }
+
+        # QCE-02..04: PHP token_get_all + pure evaluator truth tables for BUG-62, BUG-63, BUG-64 & sweep hygiene
+        $qce02Fail = [System.Collections.Generic.List[string]]::new()
+        $qce03Fail = [System.Collections.Generic.List[string]]::new()
+        $qce04Fail = [System.Collections.Generic.List[string]]::new()
+        $probe113 = Join-Path $t113Dir 'probe-commit-e-113.php'
+        [System.IO.File]::WriteAllText($probe113, @'
+<?php
+declare(strict_types=1);
+$src = file_get_contents($argv[1]);
+if (!is_string($src)) { exit(2); }
+$clean = '';
+foreach (token_get_all($src) as $tok) {
+    if (is_array($tok)) { if ($tok[0] === T_COMMENT || $tok[0] === T_DOC_COMMENT) { continue; } $clean .= $tok[1]; }
+    else { $clean .= $tok; }
+}
+$extractFn = static function (string $code, string $fnName): string {
+    $toks = token_get_all($code); $n = count($toks);
+    for ($i = 0; $i < $n; $i++) {
+        if (is_array($toks[$i]) && $toks[$i][0] === T_FUNCTION) {
+            $j = $i + 1;
+            while ($j < $n && is_array($toks[$j]) && $toks[$j][0] === T_WHITESPACE) { $j++; }
+            if ($j < $n && is_array($toks[$j]) && $toks[$j][0] === T_STRING && $toks[$j][1] === $fnName) {
+                $out = ''; $depth = 0; $started = false;
+                for ($k = $i; $k < $n; $k++) {
+                    $t = $toks[$k]; $txt = is_array($t) ? $t[1] : $t; $out .= $txt;
+                    if ($txt === '{' || (is_array($t) && ($t[0] === T_CURLY_OPEN || $t[0] === T_DOLLAR_OPEN_CURLY_BRACES))) { $depth++; $started = true; }
+                    elseif ($txt === '}') { $depth--; if ($started && $depth === 0) { return $out; } }
+                }
+            }
+        }
+    }
+    return '';
+};
+$hasConsts = str_contains($clean, "const BUG_62_ID = 'BUG-62-reminder-saver-duplicate-and-custom-wipe'")
+    && str_contains($clean, "const BUG_63_ID = 'BUG-63-opportunity-reports-field-read-and-team-acl-bypass'")
+    && str_contains($clean, "const BUG_64_ID = 'BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass'");
+$sweepFn = $extractFn($clean, 'reproSweepNewEntities');
+$sweepHasTlJoins = str_contains($sweepFn, 'AccountTargetList')
+    && str_contains($sweepFn, 'ContactTargetList')
+    && str_contains($sweepFn, 'LeadTargetList')
+    && str_contains($sweepFn, 'TargetListUser')
+    && str_contains($sweepFn, 'Reminder::ENTITY_TYPE');
+
+$b62 = $extractFn($clean, 'runBug62ReminderSaverDuplicateAndCustomWipe');
+$b62Eval = $extractFn($clean, 'reproEvaluateBug62Outcome');
+$b62EvalOk = false;
+if ($b62Eval !== '') {
+    eval("namespace QaT113B62;\n" . $b62Eval . "\n");
+    $b62EvalOk = (\QaT113B62\reproEvaluateBug62Outcome(false, true, false, false, false, true, true) === 'ERROR')
+        && (\QaT113B62\reproEvaluateBug62Outcome(true, true, true, false, false, true, true) === 'REPRODUCED')
+        && (\QaT113B62\reproEvaluateBug62Outcome(true, true, false, true, false, true, true) === 'REPRODUCED')
+        && (\QaT113B62\reproEvaluateBug62Outcome(true, true, false, false, true, true, true) === 'REPRODUCED')
+        && (\QaT113B62\reproEvaluateBug62Outcome(true, false, false, false, false, true, true) === 'REPRODUCED')
+        && (\QaT113B62\reproEvaluateBug62Outcome(true, true, false, false, false, false, true) === 'ERROR')
+        && (\QaT113B62\reproEvaluateBug62Outcome(true, true, false, false, false, true, false) === 'ERROR')
+        && (\QaT113B62\reproEvaluateBug62Outcome(true, true, false, false, false, true, true) === 'FIXED');
+}
+
+$b63 = $extractFn($clean, 'runBug63OpportunityReportsFieldReadAndTeamAclBypass');
+$b63Eval = $extractFn($clean, 'reproEvaluateBug63Outcome');
+$b63EvalOk = false;
+if ($b63Eval !== '') {
+    eval("namespace QaT113B63;\n" . $b63Eval . "\n");
+    $allBlocked = ['v1a' => ['valid' => true, 'repro' => false], 'v4b' => ['valid' => true, 'repro' => false]];
+    $oneRepro   = ['v1a' => ['valid' => true, 'repro' => false], 'v4b' => ['valid' => true, 'repro' => true]];
+    $oneInvalid = ['v1a' => ['valid' => false, 'repro' => false], 'v4b' => ['valid' => true, 'repro' => false]];
+    $b63EvalOk = (\QaT113B63\reproEvaluateBug63Outcome(false, $allBlocked) === 'ERROR')
+        && (\QaT113B63\reproEvaluateBug63Outcome(true, []) === 'ERROR')
+        && (\QaT113B63\reproEvaluateBug63Outcome(true, $oneInvalid) === 'ERROR')
+        && (\QaT113B63\reproEvaluateBug63Outcome(true, $oneRepro) === 'REPRODUCED')
+        && (\QaT113B63\reproEvaluateBug63Outcome(true, $allBlocked) === 'FIXED');
+}
+$b63HasAll4Reports = str_contains($b63, 'OpportunityReportByLeadSource')
+    && str_contains($b63, 'OpportunityReportByStage')
+    && str_contains($b63, 'OpportunityReportSalesByMonth')
+    && str_contains($b63, 'OpportunityReportSalesPipeline')
+    && str_contains($b63, 'leadSource')
+    && str_contains($b63, 'probability')
+    && str_contains($b63, 'closeDate')
+    && str_contains($b63, 'lastStage');
+
+$b64 = $extractFn($clean, 'runBug64TargetListUnlinkAllForeignScopeAndRecordAclBypass');
+$b64Eval = $extractFn($clean, 'reproEvaluateBug64Outcome');
+$b64EvalOk = false;
+if ($b64Eval !== '') {
+    eval("namespace QaT113B64;\n" . $b64Eval . "\n");
+    // Unfixed: V1/V2/V3 silently unlink forbidden records
+    $sUnfixed = \QaT113B64\reproEvaluateBug64Outcome(true, true, false, 0, false, false, false, false, false, false);
+    // Fixed Strategy A (strict Forbidden on all 3, forbidden intact)
+    $sFixedForb = \QaT113B64\reproEvaluateBug64Outcome(true, true, true, 2, true, true, true, true, true, true);
+    // Fixed Strategy B (V1 Forbidden + V2/V3 scoped unlink preserving forbidden record active while own/team unlinked)
+    $sFixedScoped = \QaT113B64\reproEvaluateBug64Outcome(true, true, true, 2, false, false, true, false, false, true);
+    // Broken V1 (threw Forbidden but still deleted rows) -> REPRODUCED/ERROR (not FIXED)
+    $sBrokenV1 = \QaT113B64\reproEvaluateBug64Outcome(true, true, true, 0, true, true, true, true, true, true);
+    // Pos ctrl failed -> ERROR
+    $sBadPos = \QaT113B64\reproEvaluateBug64Outcome(false, true, true, 2, true, true, true, true, true, true);
+    // V2 did not throw Forbidden AND left BOTH own and victim untouched (no-op broken) -> ERROR
+    $sNoOpV2 = \QaT113B64\reproEvaluateBug64Outcome(true, true, true, 2, false, true, true, true, true, true);
+    $b64EvalOk = ($sUnfixed === 'REPRODUCED' && $sFixedForb === 'FIXED' && $sFixedScoped === 'FIXED'
+        && $sBrokenV1 !== 'FIXED' && $sBadPos === 'ERROR' && $sNoOpV2 === 'ERROR');
+}
+
+echo json_encode([
+    'hasConsts' => $hasConsts,
+    'sweepHasTlJoins' => $sweepHasTlJoins,
+    'b62Found' => $b62 !== '' && str_contains($b62, 'defaultReminders') && str_contains($b62, 'reproEvaluateBug62Outcome('),
+    'b62EvalOk' => $b62EvalOk,
+    'b63Found' => $b63 !== '' && $b63HasAll4Reports && str_contains($b63, 'reproEvaluateBug63Outcome('),
+    'b63EvalOk' => $b63EvalOk,
+    'b64Found' => $b64 !== '' && str_contains($b64, 'TargetListRecordService') && str_contains($b64, 'unlinkAll(') && str_contains($b64, 'reproEvaluateBug64Outcome('),
+    'b64EvalOk' => $b64EvalOk,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevN113 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw113 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe113 $vlbPath113 2>&1)
+            $ec113 = $LASTEXITCODE
+            $out113 = (@($raw113 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN113 }
+        $obj113 = try { if ($ec113 -eq 0 -and $out113.IndexOf('{') -ge 0) { $out113.Substring($out113.IndexOf('{')) | ConvertFrom-Json } else { $null } } catch { $null }
+        if ($null -eq $obj113) {
+            $qce01Fail.Add("probe-failed(ec=$ec113)")
+            $qce02Fail.Add("probe-failed(ec=$ec113)")
+            $qce03Fail.Add("probe-failed(ec=$ec113)")
+            $qce04Fail.Add("probe-failed(ec=$ec113)")
+        }
+        else {
+            if (-not [bool]$obj113.hasConsts)       { $qce01Fail.Add('vlb-missing-BUG_62_63_64-constants') }
+            if (-not [bool]$obj113.sweepHasTlJoins) { $qce02Fail.Add('sweep-missing-Reminder-or-TargetList-joins') }
+            if (-not [bool]$obj113.b62Found)        { $qce02Fail.Add('bug62-fn-or-defaultReminders-missing') }
+            if (-not [bool]$obj113.b62EvalOk)       { $qce02Fail.Add('bug62-eval-truth-table-failed') }
+            if (-not [bool]$obj113.b63Found)        { $qce03Fail.Add('bug63-fn-or-4-reports-missing') }
+            if (-not [bool]$obj113.b63EvalOk)       { $qce03Fail.Add('bug63-eval-truth-table-failed') }
+            if (-not [bool]$obj113.b64Found)        { $qce04Fail.Add('bug64-fn-or-unlinkAll-missing') }
+            if (-not [bool]$obj113.b64EvalOk)       { $qce04Fail.Add('bug64-eval-truth-table-failed') }
+        }
+        $qce01Ok = ($qce01Fail.Count -eq 0)
+        $qce02Ok = ($qce02Fail.Count -eq 0)
+        $qce03Ok = ($qce03Fail.Count -eq 0)
+        $qce04Ok = ($qce04Fail.Count -eq 0)
+
+        # QCE-05: verify-change.ps1 Resolve-VcImpactMapping auto-detect + impact suites for BUG-62/63/64 & docs/QA.md 64/113 parity
+        $qce05Fail = [System.Collections.Generic.List[string]]::new()
+        $fnMap113 = Get-AstFunctionDefinition -ScriptPath $vcPath113 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnMap113) {
+            $qce05Fail.Add('missing-Resolve-VcImpactMapping')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnMap113.Extent.Text))
+                foreach ($mCase in @(
+                    @{ File = 'application/Espo/Core/FieldProcessing/Reminder/Saver.php'; Bug = 'BUG-62-reminder-saver-duplicate-and-custom-wipe'; NeedFiles = @('ReminderTest.php', 'BackgroundJobsAndRestoreRegressionTest.php') },
+                    @{ File = 'application/Espo/Core/FieldProcessing/Reminder/Loader.php'; Bug = 'BUG-62-reminder-saver-duplicate-and-custom-wipe'; NeedFiles = @('ReminderTest.php') },
+                    @{ File = 'application/Espo/Modules/Crm/Tools/Opportunity/Report/ByLeadSource.php'; Bug = 'BUG-63-opportunity-reports-field-read-and-team-acl-bypass'; NeedFiles = @('AclPermissionRegressionTest.php', 'OrmSelectAndAliasRegressionTest.php') },
+                    @{ File = 'application/Espo/Modules/Crm/Tools/Opportunity/Report/SalesPipeline.php'; Bug = 'BUG-63-opportunity-reports-field-read-and-team-acl-bypass'; NeedFiles = @('AclPermissionRegressionTest.php') },
+                    @{ File = 'application/Espo/Modules/Crm/Tools/TargetList/RecordService.php'; Bug = 'BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass'; NeedFiles = @('AclPermissionRegressionTest.php', 'StreamPortalAndEmailFolderRegressionTest.php') }
+                )) {
+                    $mRes = Resolve-VcImpactMapping -ChangedAppFiles @($mCase.File) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                    $mBugs = @($mRes.AutoDetectedBugIds)
+                    $mFiles = @($mRes.Files | ForEach-Object { $_.Replace('\', '/') })
+                    if ($mBugs -notcontains $mCase.Bug) { $qce05Fail.Add("vc-missing-autodetect-$($mCase.Bug)-for-$($mCase.File)") }
+                    foreach ($nf in $mCase.NeedFiles) {
+                        if (-not ($mFiles | Where-Object { $_ -like "*$nf" })) { $qce05Fail.Add("vc-missing-file-$nf-for-$($mCase.File)") }
+                    }
+                }
+            }
+        }
+        $qaDoc113 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        if ($qaDoc113 -notmatch '(?:6[4-9]|[7-9][0-9])\s*项实测' -or $qaDoc113 -notmatch 'BUG-62\.\.64') {
+            $qce05Fail.Add('qa-doc-missing-64-live-bugs-BUG-62..64')
+        }
+        if ($qaDoc113 -notmatch '(?:11[3-9]|1[2-9][0-9])\s*项\s*`?T1\.\.T(?:11[3-9]|1[2-9][0-9])`?') {
+            $qce05Fail.Add('qa-doc-missing-113-count')
+        }
+        $qce05Ok = ($qce05Fail.Count -eq 0)
+
+        $ok113 = $qce01Ok -and $qce02Ok -and $qce03Ok -and $qce04Ok -and $qce05Ok
+        Add-HarnessTestResult `
+            -Id 'T113-COMMIT-E' `
+            -Name 'Commit E live bug radar expansion 61->64 (BUG-62 Reminder Loader/Saver duplicate & custom wipe; BUG-63 Opportunity 4 reports field/team ACL bypass; BUG-64 TargetList::unlinkAll foreign scope/record ACL bypass; TargetList join/Reminder sweep; verify-change auto-detect & impact mappings; docs64/113)' `
+            -Passed $ok113 `
+            -Detail "qce01=$qce01Ok([$($qce01Fail -join ';')]), qce02=$qce02Ok([$($qce02Fail -join ';')]), qce03=$qce03Ok([$($qce03Fail -join ';')]), qce04=$qce04Ok([$($qce04Fail -join ';')]), qce05=$qce05Ok([$($qce05Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t113Dir) { Remove-Item -LiteralPath $t113Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T113-COMMIT-E' -Name 'Commit E BUG-62..64 live radar expansion' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -214,7 +214,13 @@ use Espo\Modules\Crm\Tools\Lead\Convert\Values as LeadConvertValues;
 use Espo\Modules\Crm\Tools\Lead\ConvertService as LeadConvertService;
 use Espo\Modules\Crm\Tools\MassEmail\QueueCreator as MassEmailQueueCreator;
 use Espo\Modules\Crm\Tools\Meeting\Service as MeetingService;
+use Espo\Modules\Crm\Tools\Opportunity\Report\ByLeadSource as OpportunityReportByLeadSource;
+use Espo\Modules\Crm\Tools\Opportunity\Report\ByStage as OpportunityReportByStage;
+use Espo\Modules\Crm\Tools\Opportunity\Report\DateRange as OpportunityReportDateRange;
+use Espo\Modules\Crm\Tools\Opportunity\Report\SalesByMonth as OpportunityReportSalesByMonth;
+use Espo\Modules\Crm\Tools\Opportunity\Report\SalesPipeline as OpportunityReportSalesPipeline;
 use Espo\Modules\Crm\Tools\TargetList\OptOutService;
+use Espo\Modules\Crm\Tools\TargetList\RecordService as TargetListRecordService;
 use Espo\ORM\Collection as OrmCollection;
 use Espo\ORM\Entity;
 use Espo\ORM\Query\Part\Condition;
@@ -376,6 +382,9 @@ const BUG_58_ID = 'BUG-58-arrayvalue-numeric-string-coercion-and-truncation-loss
 const BUG_59_ID = 'BUG-59-notification-nonnote-stream-oracles-and-preparenote-related-leak';
 const BUG_60_ID = 'BUG-60-pipeline-oauth-forupdate-drain-and-email-bodyplain-resurrection';
 const BUG_61_ID = 'BUG-61-optimistic-conflict-and-import-float-like-acl-bypass';
+const BUG_62_ID = 'BUG-62-reminder-saver-duplicate-and-custom-wipe';
+const BUG_63_ID = 'BUG-63-opportunity-reports-field-read-and-team-acl-bypass';
+const BUG_64_ID = 'BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass';
 
 const ALL_BUG_IDS = [
     BUG_01_ID,
@@ -439,6 +448,9 @@ const ALL_BUG_IDS = [
     BUG_59_ID,
     BUG_60_ID,
     BUG_61_ID,
+    BUG_62_ID,
+    BUG_63_ID,
+    BUG_64_ID,
 ];
 
 const BUG_SOURCE_FILES = [
@@ -614,6 +626,13 @@ const BUG_SOURCE_FILES = [
         . 'application/Espo/Core/Record/ConcurrencyControl/OptimisticProcessor.php:50-115; '
         . 'application/Espo/Resources/metadata/entityDefs/User.json; '
         . 'application/Espo/Tools/Import/Import.php:413-467,1171-1194',
+    BUG_62_ID => 'application/Espo/Core/FieldProcessing/Reminder/Loader.php:50-66; '
+        . 'application/Espo/Core/FieldProcessing/Reminder/Saver.php:65-125,188-200,286-300',
+    BUG_63_ID => 'application/Espo/Modules/Crm/Tools/Opportunity/Report/ByLeadSource.php:59-125; '
+        . 'application/Espo/Modules/Crm/Tools/Opportunity/Report/ByStage.php:73-133; '
+        . 'application/Espo/Modules/Crm/Tools/Opportunity/Report/SalesByMonth.php:59-102; '
+        . 'application/Espo/Modules/Crm/Tools/Opportunity/Report/SalesPipeline.php:60-139',
+    BUG_64_ID => 'application/Espo/Modules/Crm/Tools/TargetList/RecordService.php:60-119',
 ];
 
 /**
@@ -1731,6 +1750,12 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
                 }
             }
 
+            if ($entityType === TargetList::ENTITY_TYPE) {
+                foreach (['AccountTargetList', 'ContactTargetList', 'LeadTargetList', 'TargetListUser'] as $tlJoinEntity) {
+                    $deleteByAttr($tlJoinEntity, 'targetListId', $newIds);
+                }
+            }
+
             foreach ($newIds as $id) {
                 $loaded = $em->getEntityById($entityType, $id);
                 if ($loaded !== null && !$loaded->isNew()) {
@@ -1742,6 +1767,10 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
                 $entityType === DocumentFolder::ENTITY_TYPE
                 || $entityType === KnowledgeBaseCategory::ENTITY_TYPE
             ) {
+                $deleteByAttr($entityType, 'id', $newIds);
+            }
+
+            if ($entityType === Reminder::ENTITY_TYPE) {
                 $deleteByAttr($entityType, 'id', $newIds);
             }
 
@@ -6698,7 +6727,6 @@ function reproEvaluateBug14Outcome(
 
     return 'ERROR';
 }
-
 /**
  * BUG-15: Webhook\Queue::processSendingGroup() skips $user->isActive() check, allowing
  * a deactivated API User's webhook to continue exfiltrating CRM records.
@@ -27925,6 +27953,832 @@ function reproEvaluateBug18Outcome(
     return 'ERROR';
 }
 
+/**
+ * Pure outcome evaluator for BUG-62 (Reminder Loader/Saver duplicate & custom reminder wipe).
+ */
+function reproEvaluateBug62Outcome(
+    bool $pos1Ok,
+    bool $pos2Ok,
+    bool $v1Repro,
+    bool $v2Repro,
+    bool $v3Repro,
+    bool $v2FixedTimesOk,
+    bool $v3FixedTimesOk,
+): string {
+    if (!$pos1Ok) {
+        return 'ERROR';
+    }
+    if ($v1Repro || $v2Repro || $v3Repro || !$pos2Ok) {
+        return 'REPRODUCED';
+    }
+    if (!$v2FixedTimesOk || !$v3FixedTimesOk) {
+        return 'ERROR';
+    }
+
+    return 'FIXED';
+}
+
+/**
+ * BUG-62: Core\FieldProcessing\Reminder\{Loader,Saver} duplicates attendee reminders on
+ * non-attendee edits (V1), overwrites other attendees' custom reminders with preferences on
+ * reschedule via Record\Service::update() (V2), and wipes the saving attendee's own reminders
+ * on EntityManager::saveEntity() reschedule when `reminders` is not loaded (V3).
+ *
+ * @return array<string, mixed>
+ */
+function runBug62ReminderSaverDuplicateAndCustomWipe(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_62_ID];
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    $roleData = [
+        Meeting::ENTITY_TYPE => [
+            Table::ACTION_CREATE => Table::LEVEL_YES,
+            Table::ACTION_READ => Table::LEVEL_ALL,
+            Table::ACTION_EDIT => Table::LEVEL_ALL,
+            Table::ACTION_DELETE => Table::LEVEL_NO,
+        ],
+        User::ENTITY_TYPE => [
+            Table::ACTION_READ => Table::LEVEL_ALL,
+        ],
+    ];
+    $extraRole = [
+        'userPermission' => Table::LEVEL_ALL,
+        'assignmentPermission' => Table::LEVEL_ALL,
+    ];
+
+    $pw = 'QaBug62Pass123!';
+    $attA = reproCreateRegularUserWithRole($setupApp, 'repro_bug62_att_a', $pw, $roleData, $extraRole);
+    $attB = reproCreateRegularUserWithRole($setupApp, 'repro_bug62_att_b', $pw, $roleData, $extraRole);
+    $nonAttC = reproCreateRegularUserWithRole($setupApp, 'repro_bug62_non_att', $pw, $roleData, $extraRole);
+
+    /**
+     * @param list<stdClass> $remList
+     */
+    $setDefaultReminders = static function (User $u, array $remList) use ($em): void {
+        $pref = $em->getRepositoryByClass(Preferences::class)->getById($u->getId());
+        if ($pref === null) {
+            $pref = $em->getNewEntity(Preferences::ENTITY_TYPE);
+            $pref->set('id', $u->getId());
+        }
+        $pref->set('defaultReminders', $remList);
+        $em->saveEntity($pref);
+    };
+
+    $setDefaultReminders($attA, [(object) ['type' => Reminder::TYPE_POPUP, 'seconds' => 300]]);
+    $setDefaultReminders($attB, [(object) ['type' => Reminder::TYPE_POPUP, 'seconds' => 600]]);
+    $setDefaultReminders($nonAttC, [(object) ['type' => Reminder::TYPE_POPUP, 'seconds' => 900]]);
+
+    /**
+     * @return list<array{userId: string, type: string, seconds: int, startAt: string, remindAt: string}>
+     */
+    $fetchReminders = static function (string $meetingId) use ($em): array {
+        $rows = [];
+        $coll = $em->getRDBRepositoryByClass(Reminder::class)
+            ->where([
+                'entityType' => Meeting::ENTITY_TYPE,
+                'entityId' => $meetingId,
+            ])
+            ->order('userId')
+            ->order('type')
+            ->order('seconds')
+            ->find();
+        foreach ($coll as $rem) {
+            $rows[] = [
+                'userId' => (string) $rem->get('userId'),
+                'type' => (string) $rem->get('type'),
+                'seconds' => (int) $rem->get('seconds'),
+                'startAt' => (string) $rem->get('startAt'),
+                'remindAt' => (string) $rem->get('remindAt'),
+            ];
+        }
+
+        return $rows;
+    };
+
+    /**
+     * @param list<array{userId: string, type: string, seconds: int, startAt: string, remindAt: string}> $rows
+     * @return list<string>
+     */
+    $summarizeForUser = static function (array $rows, string $userId): array {
+        $out = [];
+        foreach ($rows as $r) {
+            if ($r['userId'] === $userId) {
+                $out[] = $r['type'] . ':' . $r['seconds'];
+            }
+        }
+        sort($out);
+
+        return $out;
+    };
+
+    /**
+     * @param list<array{userId: string, type: string, seconds: int, startAt: string, remindAt: string}> $rows
+     */
+    $hasExactTime = static function (
+        array $rows,
+        string $userId,
+        string $type,
+        int $seconds,
+        string $expectedStartAt,
+        string $expectedRemindAt,
+    ): bool {
+        foreach ($rows as $r) {
+            if (
+                $r['userId'] === $userId
+                && $r['type'] === $type
+                && $r['seconds'] === $seconds
+                && $r['startAt'] === $expectedStartAt
+                && $r['remindAt'] === $expectedRemindAt
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    };
+
+    $appA = reproBootAuthenticatedApp($applicationParams, 'repro_bug62_att_a', $pw);
+    $appB = reproBootAuthenticatedApp($applicationParams, 'repro_bug62_att_b', $pw);
+    $appC = reproBootAuthenticatedApp($applicationParams, 'repro_bug62_non_att', $pw);
+
+    $svcA = $appA->getContainer()->getByClass(ServiceContainer::class)->getByClass(Meeting::class);
+    $svcB = $appB->getContainer()->getByClass(ServiceContainer::class)->getByClass(Meeting::class);
+    $svcC = $appC->getContainer()->getByClass(ServiceContainer::class)->getByClass(Meeting::class);
+    /** @var EntityManager $emA */
+    $emA = $appA->getContainer()->getByClass(EntityManager::class);
+
+    $baseStart = (new \DateTimeImmutable('+3 days', new \DateTimeZone('UTC')))->setTime(12, 0, 0);
+    $t0Start = $baseStart->format('Y-m-d H:i:s');
+    $t0End = $baseStart->modify('+1 hour')->format('Y-m-d H:i:s');
+    $t1StartObj = $baseStart->modify('+2 hours');
+    $t1Start = $t1StartObj->format('Y-m-d H:i:s');
+    $t1End = $t1StartObj->modify('+1 hour')->format('Y-m-d H:i:s');
+    $t1RemindA = $t1StartObj->modify('-900 seconds')->format('Y-m-d H:i:s');
+    $t1RemindB = $t1StartObj->modify('-1800 seconds')->format('Y-m-d H:i:s');
+
+    $attAId = $attA->getId();
+    $attBId = $attB->getId();
+
+    // Pos1: Create M1 with A & B, then B customizes own reminder to Email:1800
+    $m1 = $svcA->create((object) [
+        'name' => 'BUG62 Meeting 1',
+        'status' => Meeting::STATUS_PLANNED,
+        'dateStart' => $t0Start,
+        'dateEnd' => $t0End,
+        'assignedUserId' => $attAId,
+        'usersIds' => [$attAId, $attBId],
+        'reminders' => [(object) ['type' => Reminder::TYPE_POPUP, 'seconds' => 300]],
+    ], CreateParams::create())->getEntity();
+    $m1Id = $m1->getId();
+
+    $svcB->update($m1Id, (object) [
+        'reminders' => [(object) ['type' => Reminder::TYPE_EMAIL, 'seconds' => 1800]],
+    ], UpdateParams::create());
+
+    $afterPos1 = $fetchReminders($m1Id);
+    $pos1Ok = count($afterPos1) === 2
+        && $summarizeForUser($afterPos1, $attAId) === ['Popup:300']
+        && $summarizeForUser($afterPos1, $attBId) === ['Email:1800'];
+
+    // Pos2: Attendee A edits unrelated description (guards against Loader-only partial fix wiping B's custom reminder)
+    $svcA->update($m1Id, (object) [
+        'description' => 'Agenda updated by attendee A',
+    ], UpdateParams::create());
+    $afterPos2 = $fetchReminders($m1Id);
+    $pos2Ok = count($afterPos2) === 2
+        && $summarizeForUser($afterPos2, $attAId) === ['Popup:300']
+        && $summarizeForUser($afterPos2, $attBId) === ['Email:1800'];
+
+    // V1: Non-attendee C edits description -> must NOT duplicate attendee reminders (2 -> 4 on unfixed)
+    $svcC->update($m1Id, (object) [
+        'description' => 'Updated by non-attendee C',
+    ], UpdateParams::create());
+    $afterV1 = $fetchReminders($m1Id);
+    $v1Repro = count($afterV1) !== 2
+        || $summarizeForUser($afterV1, $attAId) !== ['Popup:300']
+        || $summarizeForUser($afterV1, $attBId) !== ['Email:1800'];
+
+    // V2: Attendee A reschedules dateStart via Record\Service::update() -> must preserve B's custom Email:1800
+    $m2 = $svcA->create((object) [
+        'name' => 'BUG62 Meeting 2',
+        'status' => Meeting::STATUS_PLANNED,
+        'dateStart' => $t0Start,
+        'dateEnd' => $t0End,
+        'assignedUserId' => $attAId,
+        'usersIds' => [$attAId, $attBId],
+        'reminders' => [(object) ['type' => Reminder::TYPE_EMAIL, 'seconds' => 900]],
+    ], CreateParams::create())->getEntity();
+    $m2Id = $m2->getId();
+    $svcB->update($m2Id, (object) [
+        'reminders' => [(object) ['type' => Reminder::TYPE_EMAIL, 'seconds' => 1800]],
+    ], UpdateParams::create());
+
+    $svcA->update($m2Id, (object) [
+        'dateStart' => $t1Start,
+        'dateEnd' => $t1End,
+    ], UpdateParams::create());
+    $afterV2 = $fetchReminders($m2Id);
+    $v2Repro = count($afterV2) !== 2
+        || $summarizeForUser($afterV2, $attAId) !== ['Email:900']
+        || $summarizeForUser($afterV2, $attBId) !== ['Email:1800'];
+    $v2FixedTimesOk = $hasExactTime($afterV2, $attAId, Reminder::TYPE_EMAIL, 900, $t1Start, $t1RemindA)
+        && $hasExactTime($afterV2, $attBId, Reminder::TYPE_EMAIL, 1800, $t1Start, $t1RemindB);
+
+    // V3: Attendee A reschedules dateStart via EntityManager::saveEntity() (without reminders attribute loaded)
+    $m3 = $svcA->create((object) [
+        'name' => 'BUG62 Meeting 3',
+        'status' => Meeting::STATUS_PLANNED,
+        'dateStart' => $t0Start,
+        'dateEnd' => $t0End,
+        'assignedUserId' => $attAId,
+        'usersIds' => [$attAId, $attBId],
+        'reminders' => [(object) ['type' => Reminder::TYPE_EMAIL, 'seconds' => 900]],
+    ], CreateParams::create())->getEntity();
+    $m3Id = $m3->getId();
+    $svcB->update($m3Id, (object) [
+        'reminders' => [(object) ['type' => Reminder::TYPE_EMAIL, 'seconds' => 1800]],
+    ], UpdateParams::create());
+
+    $m3Loaded = $emA->getEntityById(Meeting::ENTITY_TYPE, $m3Id);
+    if ($m3Loaded === null) {
+        throw new RuntimeException('BUG-62 M3 entity unexpectedly missing.');
+    }
+    $m3Loaded->setMultiple(['dateStart' => $t1Start, 'dateEnd' => $t1End]);
+    $emA->saveEntity($m3Loaded);
+    $afterV3 = $fetchReminders($m3Id);
+    $v3Repro = count($afterV3) !== 2
+        || $summarizeForUser($afterV3, $attAId) !== ['Email:900']
+        || $summarizeForUser($afterV3, $attBId) !== ['Email:1800'];
+    $v3FixedTimesOk = $hasExactTime($afterV3, $attAId, Reminder::TYPE_EMAIL, 900, $t1Start, $t1RemindA)
+        && $hasExactTime($afterV3, $attBId, Reminder::TYPE_EMAIL, 1800, $t1Start, $t1RemindB);
+
+    $status = reproEvaluateBug62Outcome($pos1Ok, $pos2Ok, $v1Repro, $v2Repro, $v3Repro, $v2FixedTimesOk, $v3FixedTimesOk);
+
+    return [
+        'bugId' => BUG_62_ID,
+        'status' => $status,
+        'expected' => 'Attendee custom reminders persist cleanly (Pos1/Pos2); non-attendee edit leaves attendee reminders unchanged (V1); '
+            . 'rescheduling dateStart via Record\\Service::update() (V2) and EntityManager::saveEntity() (V3) preserves every attendee\'s '
+            . 'custom reminders and shifts startAt/remindAt accurately without duplicating or wiping rows.',
+        'actual' => sprintf(
+            'ctrls(pos1=%s,pos2=%s,v2Times=%s,v3Times=%s); V1_nonAttDup=%s(cnt=%d,A=[%s],B=[%s]); '
+            . 'V2_svcReschedWipe=%s(cnt=%d,A=[%s],B=[%s]); V3_ormReschedWipe=%s(cnt=%d,A=[%s],B=[%s]).',
+            $pos1Ok ? 'Y' : 'N',
+            $pos2Ok ? 'Y' : 'N',
+            $v2FixedTimesOk ? 'Y' : 'N',
+            $v3FixedTimesOk ? 'Y' : 'N',
+            $v1Repro ? 'REPRO' : 'FIXED',
+            count($afterV1),
+            implode(',', $summarizeForUser($afterV1, $attAId)),
+            implode(',', $summarizeForUser($afterV1, $attBId)),
+            $v2Repro ? 'REPRO' : 'FIXED',
+            count($afterV2),
+            implode(',', $summarizeForUser($afterV2, $attAId)),
+            implode(',', $summarizeForUser($afterV2, $attBId)),
+            $v3Repro ? 'REPRO' : 'FIXED',
+            count($afterV3),
+            implode(',', $summarizeForUser($afterV3, $attAId)),
+            implode(',', $summarizeForUser($afterV3, $attBId)),
+        ),
+        'evidence' => [
+            'pos1Ok' => $pos1Ok,
+            'pos2Ok' => $pos2Ok,
+            'v1' => ['repro' => $v1Repro, 'count' => count($afterV1), 'rows' => $afterV1],
+            'v2' => ['repro' => $v2Repro, 'timesOk' => $v2FixedTimesOk, 'count' => count($afterV2), 'rows' => $afterV2],
+            'v3' => ['repro' => $v3Repro, 'timesOk' => $v3FixedTimesOk, 'count' => count($afterV3), 'rows' => $afterV3],
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * Pure outcome evaluator for BUG-63 (Opportunity reports field-read & team ACL bypass).
+ *
+ * @param array<string, array{valid: bool, repro: bool}> $vectorResults
+ */
+function reproEvaluateBug63Outcome(bool $posOk, array $vectorResults): string
+{
+    if (!$posOk || $vectorResults === []) {
+        return 'ERROR';
+    }
+    $anyRepro = false;
+    foreach ($vectorResults as $vr) {
+        if (!$vr['valid']) {
+            return 'ERROR';
+        }
+        if ($vr['repro']) {
+            $anyRepro = true;
+        }
+    }
+
+    return $anyRepro ? 'REPRODUCED' : 'FIXED';
+}
+
+/**
+ * BUG-63: Modules\Crm\Tools\Opportunity\Report\{ByLeadSource,ByStage,SalesByMonth,SalesPipeline}
+ * check only Opportunity.amount field read ACL, bypassing leadSource, probability, stage,
+ * closeDate, lastStage, Opportunity.teams, and Team scope ACL on caller-supplied $teamId.
+ *
+ * @return array<string, mixed>
+ */
+function runBug63OpportunityReportsFieldReadAndTeamAclBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_63_ID];
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $rootConfig */
+    $rootConfig = $setupApp->getContainer()->getByClass(Config::class);
+
+    $rawCur = $rootConfig->get('defaultCurrency');
+    $defaultCurrency = is_string($rawCur) && $rawCur !== '' ? $rawCur : 'USD';
+    $firstOfMonth = (new \DateTimeImmutable('first day of this month', new \DateTimeZone('UTC')))->format('Y-m-d');
+    $monthKey = substr($firstOfMonth, 0, 7);
+    $range = new OpportunityReportDateRange(
+        OpportunityReportDateRange::TYPE_BETWEEN,
+        Date::fromString($firstOfMonth),
+        Date::fromString($firstOfMonth)->addMonths(1),
+    );
+
+    $secretTeam = $em->createEntity(Team::ENTITY_TYPE, [
+        'name' => 'BUG63 Secret Team',
+    ]);
+    $secretTeamId = $secretTeam->getId();
+
+    $em->createEntity(Opportunity::ENTITY_TYPE, [
+        'name' => 'BUG63 Open Deal',
+        'stage' => 'Proposal',
+        'lastStage' => 'Qualification',
+        'probability' => 50,
+        'leadSource' => 'Web Site',
+        'amount' => 4000,
+        'amountCurrency' => $defaultCurrency,
+        'closeDate' => $firstOfMonth,
+        'teamsIds' => [$secretTeamId],
+    ]);
+
+    $em->createEntity(Opportunity::ENTITY_TYPE, [
+        'name' => 'BUG63 Won Deal',
+        'stage' => 'Closed Won',
+        'lastStage' => 'Negotiation',
+        'probability' => 100,
+        'leadSource' => 'Partner',
+        'amount' => 6000,
+        'amountCurrency' => $defaultCurrency,
+        'closeDate' => $firstOfMonth,
+        'teamsIds' => [$secretTeamId],
+    ]);
+
+    $readFloatProp = static function (stdClass $obj, string $key): float {
+        $vars = get_object_vars($obj);
+        $val = $vars[$key] ?? 0.0;
+
+        return is_numeric($val) ? (float) $val : 0.0;
+    };
+
+    $readDataMapFloat = static function (stdClass $obj, string $key): float {
+        $dm = $obj->dataMap ?? null;
+        if ($dm instanceof stdClass) {
+            $vars = get_object_vars($dm);
+            $val = $vars[$key] ?? 0.0;
+
+            return is_numeric($val) ? (float) $val : 0.0;
+        }
+        if (is_array($dm)) {
+            $val = $dm[$key] ?? 0.0;
+
+            return is_numeric($val) ? (float) $val : 0.0;
+        }
+
+        return 0.0;
+    };
+
+    $readPipelineStage = static function (stdClass $obj, string $stage): float {
+        $list = $obj->dataList ?? null;
+        if (!is_array($list)) {
+            return 0.0;
+        }
+        foreach ($list as $item) {
+            if ($item instanceof stdClass && ($item->stage ?? null) === $stage) {
+                return is_numeric($item->value ?? null) ? (float) $item->value : 0.0;
+            }
+            if (is_array($item) && ($item['stage'] ?? null) === $stage) {
+                return is_numeric($item['value'] ?? null) ? (float) $item['value'] : 0.0;
+            }
+        }
+
+        return 0.0;
+    };
+
+    $pw = 'QaBug63Pass123!';
+    $fullRoleData = [
+        Opportunity::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        Team::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+    ];
+    reproCreateRegularUserWithRole($setupApp, 'repro_bug63_pos', $pw, $fullRoleData);
+    $posApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug63_pos', $pw);
+
+    $posLead = $posApp->getInjectableFactory()->create(OpportunityReportByLeadSource::class)->run($range);
+    $posStage = $posApp->getInjectableFactory()->create(OpportunityReportByStage::class)->run($range);
+    $posMonth = $posApp->getInjectableFactory()->create(OpportunityReportSalesByMonth::class)->run($range);
+    $posPipeTeam = $posApp->getInjectableFactory()->create(OpportunityReportSalesPipeline::class)->run($range, false, $secretTeamId);
+    $posPipeLast = $posApp->getInjectableFactory()->create(OpportunityReportSalesPipeline::class)->run($range, true, null);
+
+    $posOk = abs($readFloatProp($posLead, 'Web Site') - 2000.0) < 0.01
+        && abs($readFloatProp($posLead, 'Partner') - 6000.0) < 0.01
+        && abs($readFloatProp($posStage, 'Proposal') - 4000.0) < 0.01
+        && abs($readDataMapFloat($posMonth, $monthKey) - 6000.0) < 0.01
+        && abs($readPipelineStage($posPipeTeam, 'Proposal') - 4000.0) < 0.01
+        && abs($readPipelineStage($posPipeTeam, 'Closed Won') - 6000.0) < 0.01
+        && abs($readPipelineStage($posPipeLast, 'Qualification') - 4000.0) < 0.01
+        && abs($readPipelineStage($posPipeLast, 'Negotiation') - 6000.0) < 0.01;
+
+    $atkUser = reproCreateRegularUserWithRole($setupApp, 'repro_bug63_atk', $pw, $fullRoleData);
+
+    /**
+     * @param array<string, mixed> $roleData
+     * @param array<string, mixed> $fieldData
+     * @param callable(Application): float $probeFn
+     * @return array{valid: bool, repro: bool, forbidden: bool, leaked: float}
+     */
+    $runAttackVector = static function (
+        array $roleData,
+        array $fieldData,
+        callable $probeFn,
+        float $expectedLeak,
+    ) use ($setupApp, $applicationParams, $atkUser, $pw): array {
+        $fieldDataObj = json_decode(json_encode($fieldData, JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
+        reproUpdateUserRoleData($setupApp, $atkUser, 'repro_bug63_atk', $roleData, [Role::FIELD_FIELD_DATA => $fieldDataObj]);
+        $atkApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug63_atk', $pw);
+
+        $forbidden = false;
+        $leaked = 0.0;
+        try {
+            $leaked = $probeFn($atkApp);
+        } catch (Forbidden) {
+            $forbidden = true;
+        }
+        $didLeak = !$forbidden && abs($leaked - $expectedLeak) < 0.01;
+        $valid = $forbidden || $didLeak;
+
+        return [
+            'valid' => $valid,
+            'repro' => !$forbidden,
+            'forbidden' => $forbidden,
+            'leaked' => $leaked,
+        ];
+    };
+
+    $denyOppField = static fn (string $field): array => [
+        Opportunity::ENTITY_TYPE => [
+            $field => [Table::ACTION_READ => Table::LEVEL_NO, Table::ACTION_EDIT => Table::LEVEL_NO],
+        ],
+    ];
+
+    $vectors = [
+        'v1a_leadSource' => $runAttackVector(
+            $fullRoleData,
+            $denyOppField('leadSource'),
+            static fn (Application $a): float => $readFloatProp(
+                $a->getInjectableFactory()->create(OpportunityReportByLeadSource::class)->run($range),
+                'Web Site',
+            ),
+            2000.0,
+        ),
+        'v1b_probability' => $runAttackVector(
+            $fullRoleData,
+            $denyOppField('probability'),
+            static fn (Application $a): float => $readFloatProp(
+                $a->getInjectableFactory()->create(OpportunityReportByLeadSource::class)->run($range),
+                'Web Site',
+            ),
+            2000.0,
+        ),
+        'v1c_leadCloseDate' => $runAttackVector(
+            $fullRoleData,
+            $denyOppField('closeDate'),
+            static fn (Application $a): float => $readFloatProp(
+                $a->getInjectableFactory()->create(OpportunityReportByLeadSource::class)->run($range),
+                'Web Site',
+            ),
+            2000.0,
+        ),
+        'v2_stage' => $runAttackVector(
+            $fullRoleData,
+            $denyOppField('stage'),
+            static fn (Application $a): float => $readFloatProp(
+                $a->getInjectableFactory()->create(OpportunityReportByStage::class)->run($range),
+                'Proposal',
+            ),
+            4000.0,
+        ),
+        'v3a_monthCloseDate' => $runAttackVector(
+            $fullRoleData,
+            $denyOppField('closeDate'),
+            static fn (Application $a): float => $readDataMapFloat(
+                $a->getInjectableFactory()->create(OpportunityReportSalesByMonth::class)->run($range),
+                $monthKey,
+            ),
+            6000.0,
+        ),
+        'v3b_monthStage' => $runAttackVector(
+            $fullRoleData,
+            $denyOppField('stage'),
+            static fn (Application $a): float => $readDataMapFloat(
+                $a->getInjectableFactory()->create(OpportunityReportSalesByMonth::class)->run($range),
+                $monthKey,
+            ),
+            6000.0,
+        ),
+        'v4a_pipeLastStage' => $runAttackVector(
+            $fullRoleData,
+            $denyOppField('lastStage'),
+            static fn (Application $a): float => $readPipelineStage(
+                $a->getInjectableFactory()->create(OpportunityReportSalesPipeline::class)->run($range, true, null),
+                'Qualification',
+            ),
+            4000.0,
+        ),
+        'v4b_pipeTeamScope' => $runAttackVector(
+            [
+                Opportunity::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                Team::ENTITY_TYPE => false,
+            ],
+            [],
+            static fn (Application $a): float => $readPipelineStage(
+                $a->getInjectableFactory()->create(OpportunityReportSalesPipeline::class)->run($range, false, $secretTeamId),
+                'Proposal',
+            ),
+            4000.0,
+        ),
+        'v4c_pipeTeamsField' => $runAttackVector(
+            $fullRoleData,
+            $denyOppField('teams'),
+            static fn (Application $a): float => $readPipelineStage(
+                $a->getInjectableFactory()->create(OpportunityReportSalesPipeline::class)->run($range, false, $secretTeamId),
+                'Proposal',
+            ),
+            4000.0,
+        ),
+    ];
+
+    /** @var array<string, array{valid: bool, repro: bool}> $evalInput */
+    $evalInput = [];
+    $parts = [];
+    foreach ($vectors as $name => $v) {
+        $evalInput[$name] = ['valid' => $v['valid'], 'repro' => $v['repro']];
+        $parts[] = sprintf('%s=%s(forb=%s,val=%.0f)', $name, $v['repro'] ? 'REPRO' : 'BLOCKED', $v['forbidden'] ? 'Y' : 'N', $v['leaked']);
+    }
+
+    $status = reproEvaluateBug63Outcome($posOk, $evalInput);
+
+    return [
+        'bugId' => BUG_63_ID,
+        'status' => $status,
+        'expected' => 'Authorized user receives accurate Opportunity report buckets (Pos), while ByLeadSource/ByStage/SalesByMonth/SalesPipeline '
+            . 'throw Forbidden when leadSource, probability, closeDate, stage, lastStage, Opportunity.teams, or Team scope read ACL is denied.',
+        'actual' => sprintf('pos=%s; %s.', $posOk ? 'Y' : 'N', implode('; ', $parts)),
+        'evidence' => [
+            'posOk' => $posOk,
+            'vectors' => $vectors,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * Pure outcome evaluator for BUG-64 (TargetList::unlinkAll foreign scope & record ACL bypass).
+ */
+function reproEvaluateBug64Outcome(
+    bool $posOk,
+    bool $aclSanityOk,
+    bool $v1Forbidden,
+    int $v1RemainingCount,
+    bool $v2Forbidden,
+    bool $v2OwnRemaining,
+    bool $v2VictimRemaining,
+    bool $v3Forbidden,
+    bool $v3TeamARemaining,
+    bool $v3TeamBRemaining,
+): string {
+    if (!$posOk || !$aclSanityOk) {
+        return 'ERROR';
+    }
+
+    $v1Repro = !$v1Forbidden || $v1RemainingCount !== 2;
+    $v2Repro = !$v2VictimRemaining;
+    $v2ValidFixed = ($v2Forbidden && $v2OwnRemaining && $v2VictimRemaining)
+        || (!$v2Forbidden && !$v2OwnRemaining && $v2VictimRemaining);
+    $v3Repro = !$v3TeamBRemaining;
+    $v3ValidFixed = ($v3Forbidden && $v3TeamARemaining && $v3TeamBRemaining)
+        || (!$v3Forbidden && !$v3TeamARemaining && $v3TeamBRemaining);
+
+    if ($v1Repro || $v2Repro || $v3Repro) {
+        return 'REPRODUCED';
+    }
+    if (!$v2ValidFixed || !$v3ValidFixed) {
+        return 'ERROR';
+    }
+
+    return 'FIXED';
+}
+
+/**
+ * BUG-64: Modules\Crm\Tools\TargetList\RecordService::unlinkAll() executes a raw
+ * `UPDATE <join> SET deleted = 1 WHERE target_list_id = :id` with zero foreign scope read ACL
+ * check (V1: Contact read=no) and zero per-record read ACL check (V2: Contact read=own,
+ * V3: Account read=team).
+ *
+ * @return array<string, mixed>
+ */
+function runBug64TargetListUnlinkAllForeignScopeAndRecordAclBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_64_ID];
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    $getTlSvc = static function (Application $app): TargetListRecordService {
+        return $app->getInjectableFactory()->create(TargetListRecordService::class);
+    };
+
+    $isActivelyLinked = static function (string $joinEntity, string $tlId, string $foreignAttr, string $foreignId) use ($em): bool {
+        return $em->getRDBRepository($joinEntity)
+            ->where([
+                'targetListId' => $tlId,
+                $foreignAttr => $foreignId,
+                'deleted' => false,
+            ])
+            ->findOne() !== null;
+    };
+
+    $countActiveLinks = static function (string $joinEntity, string $tlId) use ($em): int {
+        return $em->getRDBRepository($joinEntity)
+            ->where([
+                'targetListId' => $tlId,
+                'deleted' => false,
+            ])
+            ->count();
+    };
+
+    $pw = 'QaBug64Pass123!';
+
+    // Pos: Authorized user (TargetList edit=all, Contact read=all) unlinks contacts cleanly (2 -> 0)
+    reproCreateRegularUserWithRole($setupApp, 'repro_bug64_pos', $pw, [
+        TargetList::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL, Table::ACTION_EDIT => Table::LEVEL_ALL],
+        Contact::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL, Table::ACTION_EDIT => Table::LEVEL_ALL],
+    ]);
+    $tlPos = $em->createEntity(TargetList::ENTITY_TYPE, ['name' => 'BUG64 Pos List']);
+    $cPos1 = $em->createEntity(Contact::ENTITY_TYPE, ['firstName' => 'Pos', 'lastName' => 'One']);
+    $cPos2 = $em->createEntity(Contact::ENTITY_TYPE, ['firstName' => 'Pos', 'lastName' => 'Two']);
+    $em->getRelation($tlPos, 'contacts')->relate($cPos1);
+    $em->getRelation($tlPos, 'contacts')->relate($cPos2);
+    $posApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug64_pos', $pw);
+    $posThrew = false;
+    try {
+        $getTlSvc($posApp)->unlinkAll($tlPos->getId(), 'contacts');
+    } catch (Forbidden) {
+        $posThrew = true;
+    }
+    $posOk = !$posThrew && $countActiveLinks('ContactTargetList', $tlPos->getId()) === 0;
+
+    // V1: Foreign scope Contact read=no -> unlinkAll('contacts') must throw Forbidden & preserve 2 links
+    reproCreateRegularUserWithRole($setupApp, 'repro_bug64_v1', $pw, [
+        TargetList::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL, Table::ACTION_EDIT => Table::LEVEL_ALL],
+        Contact::ENTITY_TYPE => false,
+    ]);
+    $tlV1 = $em->createEntity(TargetList::ENTITY_TYPE, ['name' => 'BUG64 V1 List']);
+    $cV1_1 = $em->createEntity(Contact::ENTITY_TYPE, ['firstName' => 'V1', 'lastName' => 'One']);
+    $cV1_2 = $em->createEntity(Contact::ENTITY_TYPE, ['firstName' => 'V1', 'lastName' => 'Two']);
+    $em->getRelation($tlV1, 'contacts')->relate($cV1_1);
+    $em->getRelation($tlV1, 'contacts')->relate($cV1_2);
+    $v1App = reproBootAuthenticatedApp($applicationParams, 'repro_bug64_v1', $pw);
+    $v1Forbidden = false;
+    try {
+        $getTlSvc($v1App)->unlinkAll($tlV1->getId(), 'contacts');
+    } catch (Forbidden) {
+        $v1Forbidden = true;
+    }
+    $v1Remaining = $countActiveLinks('ContactTargetList', $tlV1->getId());
+
+    // V2: Contact read=own -> must NOT unlink victim's Contact
+    $v2Victim = reproCreateRegularUserWithRole($setupApp, 'repro_bug64_v2_victim', $pw, [
+        Contact::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+    ]);
+    $v2Atk = reproCreateRegularUserWithRole($setupApp, 'repro_bug64_v2_atk', $pw, [
+        TargetList::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL, Table::ACTION_EDIT => Table::LEVEL_ALL],
+        Contact::ENTITY_TYPE => [
+            Table::ACTION_CREATE => Table::LEVEL_NO,
+            Table::ACTION_READ => Table::LEVEL_OWN,
+            Table::ACTION_EDIT => Table::LEVEL_NO,
+            Table::ACTION_DELETE => Table::LEVEL_NO,
+        ],
+    ]);
+    $tlV2 = $em->createEntity(TargetList::ENTITY_TYPE, ['name' => 'BUG64 V2 List']);
+    $cOwn = $em->createEntity(Contact::ENTITY_TYPE, ['firstName' => 'V2', 'lastName' => 'Own', 'assignedUserId' => $v2Atk->getId()]);
+    $cVictim = $em->createEntity(Contact::ENTITY_TYPE, ['firstName' => 'V2', 'lastName' => 'Victim', 'assignedUserId' => $v2Victim->getId()]);
+    $em->getRelation($tlV2, 'contacts')->relate($cOwn);
+    $em->getRelation($tlV2, 'contacts')->relate($cVictim);
+    $v2App = reproBootAuthenticatedApp($applicationParams, 'repro_bug64_v2_atk', $pw);
+    /** @var Acl $v2Acl */
+    $v2Acl = $v2App->getContainer()->getByClass(Acl::class);
+    $v2Sanity = $v2Acl->checkEntityRead($cOwn) && !$v2Acl->checkEntityRead($cVictim);
+    $v2Forbidden = false;
+    try {
+        $getTlSvc($v2App)->unlinkAll($tlV2->getId(), 'contacts');
+    } catch (Forbidden) {
+        $v2Forbidden = true;
+    }
+    $v2OwnRem = $isActivelyLinked('ContactTargetList', $tlV2->getId(), 'contactId', $cOwn->getId());
+    $v2VictimRem = $isActivelyLinked('ContactTargetList', $tlV2->getId(), 'contactId', $cVictim->getId());
+
+    // V3: Account read=team on 'accounts' link -> must NOT unlink cross-team Team B Account
+    $teamA = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'BUG64 Team A']);
+    $teamB = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'BUG64 Team B']);
+    $v3Atk = reproCreateRegularUserWithRole($setupApp, 'repro_bug64_v3_atk', $pw, [
+        TargetList::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL, Table::ACTION_EDIT => Table::LEVEL_ALL],
+        Account::ENTITY_TYPE => [
+            Table::ACTION_CREATE => Table::LEVEL_NO,
+            Table::ACTION_READ => Table::LEVEL_TEAM,
+            Table::ACTION_EDIT => Table::LEVEL_NO,
+            Table::ACTION_DELETE => Table::LEVEL_NO,
+        ],
+    ]);
+    $em->getRelation($v3Atk, 'teams')->relate($teamA);
+    $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($v3Atk);
+
+    $tlV3 = $em->createEntity(TargetList::ENTITY_TYPE, ['name' => 'BUG64 V3 List']);
+    $aTeamA = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG64 TeamA Acct', 'teamsIds' => [$teamA->getId()]]);
+    $aTeamB = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG64 TeamB Acct', 'teamsIds' => [$teamB->getId()]]);
+    $em->getRelation($tlV3, 'accounts')->relate($aTeamA);
+    $em->getRelation($tlV3, 'accounts')->relate($aTeamB);
+
+    $v3App = reproBootAuthenticatedApp($applicationParams, 'repro_bug64_v3_atk', $pw);
+    /** @var Acl $v3Acl */
+    $v3Acl = $v3App->getContainer()->getByClass(Acl::class);
+    $v3Sanity = $v3Acl->checkEntityRead($aTeamA) && !$v3Acl->checkEntityRead($aTeamB);
+    $v3Forbidden = false;
+    try {
+        $getTlSvc($v3App)->unlinkAll($tlV3->getId(), 'accounts');
+    } catch (Forbidden) {
+        $v3Forbidden = true;
+    }
+    $v3TeamARem = $isActivelyLinked('AccountTargetList', $tlV3->getId(), 'accountId', $aTeamA->getId());
+    $v3TeamBRem = $isActivelyLinked('AccountTargetList', $tlV3->getId(), 'accountId', $aTeamB->getId());
+
+    $aclSanityOk = $v2Sanity && $v3Sanity;
+    $status = reproEvaluateBug64Outcome(
+        $posOk,
+        $aclSanityOk,
+        $v1Forbidden,
+        $v1Remaining,
+        $v2Forbidden,
+        $v2OwnRem,
+        $v2VictimRem,
+        $v3Forbidden,
+        $v3TeamARem,
+        $v3TeamBRem,
+    );
+
+    return [
+        'bugId' => BUG_64_ID,
+        'status' => $status,
+        'expected' => 'Authorized user unlinks TargetList contacts cleanly (Pos); TargetList::unlinkAll() blocks or skips '
+            . 'unreadable foreign records when Contact scope read=no (V1), Contact read=own (V2), or Account read=team (V3).',
+        'actual' => sprintf(
+            'ctrls(pos=%s,acl=%s); V1_scopeNo=%s(forb=%s,rem=%d); V2_own=%s(forb=%s,ownRem=%s,victimRem=%s); '
+            . 'V3_team=%s(forb=%s,teamARem=%s,teamBRem=%s).',
+            $posOk ? 'Y' : 'N',
+            $aclSanityOk ? 'Y' : 'N',
+            (!$v1Forbidden || $v1Remaining !== 2) ? 'REPRO' : 'BLOCKED',
+            $v1Forbidden ? 'Y' : 'N',
+            $v1Remaining,
+            !$v2VictimRem ? 'REPRO' : 'BLOCKED',
+            $v2Forbidden ? 'Y' : 'N',
+            $v2OwnRem ? 'Y' : 'N',
+            $v2VictimRem ? 'Y' : 'N',
+            !$v3TeamBRem ? 'REPRO' : 'BLOCKED',
+            $v3Forbidden ? 'Y' : 'N',
+            $v3TeamARem ? 'Y' : 'N',
+            $v3TeamBRem ? 'Y' : 'N',
+        ),
+        'evidence' => [
+            'posOk' => $posOk,
+            'aclSanityOk' => $aclSanityOk,
+            'v1' => ['forbidden' => $v1Forbidden, 'remaining' => $v1Remaining],
+            'v2' => ['forbidden' => $v2Forbidden, 'ownRem' => $v2OwnRem, 'victimRem' => $v2VictimRem],
+            'v3' => ['forbidden' => $v3Forbidden, 'teamARem' => $v3TeamARem, 'teamBRem' => $v3TeamBRem],
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
 $startedAt = hrtime(true);
 ob_start();
 
@@ -28525,6 +29379,18 @@ try {
             $setupApp,
         ),
         BUG_61_ID => static fn (): array => runBug61OptimisticConflictAndImportFloatLikeAclBypass(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_62_ID => static fn (): array => runBug62ReminderSaverDuplicateAndCustomWipe(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_63_ID => static fn (): array => runBug63OpportunityReportsFieldReadAndTeamAclBypass(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_64_ID => static fn (): array => runBug64TargetListUnlinkAllForeignScopeAndRecordAclBypass(
             $setupApp,
             $applicationParams,
         ),
