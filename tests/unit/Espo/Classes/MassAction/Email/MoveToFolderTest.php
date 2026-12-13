@@ -390,6 +390,10 @@ class MoveToFolderTest extends TestCase
             $personalService,
             $personalDeps['user'],
         );
+        $personalAcl = $this->createMock(Acl::class);
+        $personalAcl->method('checkScope')->with(EmailFolder::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
+        $personalAcl->method('checkEntityRead')->with($personalFolder)->willReturn(true);
+        $personalAction->setAcl($personalAcl);
 
         $personalResult = $personalAction->process(
             Params::createWithIds(Email::ENTITY_TYPE, ['e-1', 'e-2']),
@@ -482,6 +486,9 @@ class MoveToFolderTest extends TestCase
             $service,
             $deps['user'],
         );
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->with(EmailFolder::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
+        $action->setAcl($acl);
 
         $this->expectException(Forbidden::class);
         $this->expectExceptionMessage('Folder not found.');
@@ -509,6 +516,9 @@ class MoveToFolderTest extends TestCase
             $service,
             $deps['user'],
         );
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->with(GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
+        $action->setAcl($acl);
 
         $this->expectException(Forbidden::class);
         $this->expectExceptionMessage('Group folder not found.');

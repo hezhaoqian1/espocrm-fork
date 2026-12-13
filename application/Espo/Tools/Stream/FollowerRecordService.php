@@ -444,7 +444,19 @@ class FollowerRecordService
         $entity = $this->loadEntityOrNull($entityType, $id);
 
         if (!$entity) {
-            if (!$this->isBooleanAclScope($entityType)) {
+            if ($this->hasCustomAccessRestrictionForNonAdmin($entityType)) {
+                throw new Forbidden("No 'read' access.");
+            }
+
+            if ($this->metadata->get(['scopes', $entityType, 'acl']) === 'boolean') {
+                if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_READ)) {
+                    throw new Forbidden("No 'read' access.");
+                }
+
+                if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_STREAM)) {
+                    throw new Forbidden("No 'stream' access.");
+                }
+            } else {
                 if ($this->acl->getLevel($entityType, Acl\Table::ACTION_READ) !== Acl\Table::LEVEL_ALL) {
                     throw new Forbidden("No 'read' access.");
                 }
@@ -477,7 +489,19 @@ class FollowerRecordService
         $entity = $this->loadEntityOrNull($entityType, $id);
 
         if (!$entity) {
-            if (!$this->isBooleanAclScope($entityType)) {
+            if ($this->hasCustomAccessRestrictionForNonAdmin($entityType)) {
+                throw new Forbidden("No 'edit' access.");
+            }
+
+            if ($this->metadata->get(['scopes', $entityType, 'acl']) === 'boolean') {
+                if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_EDIT)) {
+                    throw new Forbidden("No 'edit' access.");
+                }
+
+                if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_STREAM)) {
+                    throw new Forbidden("No 'stream' access.");
+                }
+            } else {
                 if ($this->acl->getLevel($entityType, Acl\Table::ACTION_EDIT) !== Acl\Table::LEVEL_ALL) {
                     throw new Forbidden("No 'edit' access.");
                 }
@@ -501,9 +525,21 @@ class FollowerRecordService
         return $entity;
     }
 
-    private function isBooleanAclScope(string $entityType): bool
+    private function hasCustomAccessRestrictionForNonAdmin(string $entityType): bool
     {
-        return $this->metadata->get(['scopes', $entityType, 'acl']) === 'boolean';
+        if ($this->user->isEffectiveAdmin()) {
+            return false;
+        }
+
+        if ($this->metadata->get(['aclDefs', $entityType, 'accessCheckerClassName'])) {
+            return true;
+        }
+
+        if ($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory'])) {
+            return true;
+        }
+
+        return false;
     }
 
     /**

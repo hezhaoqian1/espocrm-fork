@@ -39,6 +39,7 @@ use Espo\Core\Di\ConfigAware;
 use Espo\Core\Di\ConfigSetter;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Name\Field;
 use Espo\Core\Record\EntityProvider;
 use Espo\Core\Record\SearchParamsFetcher;
@@ -84,7 +85,10 @@ class GetNoteReactors implements Action, ConfigAware
             throw new BadRequest();
         }
 
-        if (!$this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ)) {
+        if (
+            !$this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ) ||
+            !$this->acl->checkScope(Note::ENTITY_TYPE, Table::ACTION_READ)
+        ) {
             throw new Forbidden("No read access.");
         }
 
@@ -117,7 +121,15 @@ class GetNoteReactors implements Action, ConfigAware
             throw new Forbidden("No access to note reactions.");
         }
 
-        $note = $this->entityProvider->getByClass(Note::class, $id);
+        try {
+            $note = $this->entityProvider->getByClass(Note::class, $id);
+        } catch (NotFound $e) {
+            if (!$this->acl->checkAdmin()) {
+                throw new Forbidden("No access to note reactions.");
+            }
+
+            throw $e;
+        }
 
         if ($note->getType() !== Note::TYPE_POST) {
             throw new Forbidden("No access to note reactions.");
@@ -130,8 +142,12 @@ class GetNoteReactors implements Action, ConfigAware
         $canReadName =
             $this->acl->checkField(User::ENTITY_TYPE, Field::NAME) &&
             !in_array(Field::NAME, $forbiddenAttributeList, true) &&
+            $this->acl->checkField(User::ENTITY_TYPE, 'firstName') &&
             !in_array('firstName', $forbiddenAttributeList, true) &&
-            !in_array('lastName', $forbiddenAttributeList, true);
+            $this->acl->checkField(User::ENTITY_TYPE, 'lastName') &&
+            !in_array('lastName', $forbiddenAttributeList, true) &&
+            $this->acl->checkField(User::ENTITY_TYPE, 'middleName') &&
+            !in_array('middleName', $forbiddenAttributeList, true);
 
         $canReadUserName =
             $this->acl->checkField(User::ENTITY_TYPE, User::FIELD_USER_NAME) &&

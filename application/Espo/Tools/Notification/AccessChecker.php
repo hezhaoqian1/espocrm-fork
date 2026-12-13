@@ -484,13 +484,7 @@ class AccessChecker
         User $user,
         AclManager $aclManager,
     ): bool {
-        return $this->checkScopeReadInternal($user, User::ENTITY_TYPE, $aclManager) &&
-            $this->checkFieldReadInternal($user, User::ENTITY_TYPE, Field::NAME, $aclManager) &&
-            !in_array(
-                Field::NAME,
-                $this->getScopeForbiddenAttributeListInternal($user, User::ENTITY_TYPE, $aclManager),
-                true,
-            );
+        return $this->checkEntityNameReadInternal($user, User::ENTITY_TYPE, $aclManager);
     }
 
     /**
@@ -599,12 +593,7 @@ class AccessChecker
             $user->isEffectiveAdmin() ||
             (
                 $aclManager->getLevel($user, User::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL &&
-                $this->checkFieldReadInternal($user, User::ENTITY_TYPE, Field::NAME, $aclManager) &&
-                !in_array(
-                    Field::NAME,
-                    $this->getScopeForbiddenAttributeListInternal($user, User::ENTITY_TYPE, $aclManager),
-                    true,
-                )
+                $this->checkEntityNameReadInternal($user, User::ENTITY_TYPE, $aclManager)
             )
         ) {
             $canReadCreatedByName = true;
@@ -831,7 +820,7 @@ class AccessChecker
         }
 
         if ($entityId === null || $entityId === '') {
-            return true;
+            return $this->canReadHardDeletedRemovedTarget($user, $entityType, $aclManager);
         }
 
         if (!$this->entityManager->hasRepository($entityType)) {
@@ -841,8 +830,7 @@ class AccessChecker
         $repository = $this->entityManager->getRepository($entityType);
 
         if (!$repository instanceof RDBRepository) {
-            return $aclManager->checkReadAll($user, $entityType) ||
-                ($user->isSuperAdmin() && $user->isEffectiveAdmin());
+            return $this->canReadHardDeletedRemovedTarget($user, $entityType, $aclManager);
         }
 
         $softDeleted = $repository
@@ -859,8 +847,33 @@ class AccessChecker
             return $aclManager->tryCheck($user, $softDeleted, Table::ACTION_READ);
         }
 
-        return $aclManager->checkReadAll($user, $entityType) ||
-            ($user->isSuperAdmin() && $user->isEffectiveAdmin());
+        return $this->canReadHardDeletedRemovedTarget($user, $entityType, $aclManager);
+    }
+
+    private function canReadHardDeletedRemovedTarget(
+        User $user,
+        string $entityType,
+        AclManager $aclManager,
+    ): bool {
+        if ($user->isSuperAdmin() && $user->isEffectiveAdmin()) {
+            return true;
+        }
+
+        if ($this->hasMandatoryAccessControlFilter($entityType)) {
+            return false;
+        }
+
+        return $aclManager->checkReadAll($user, $entityType);
+    }
+
+    private function hasMandatoryAccessControlFilter(string $entityType): bool
+    {
+        return (bool) $this->metadata->get([
+            'selectDefs',
+            $entityType,
+            'accessControlFilterClassNameMap',
+            'mandatory',
+        ]);
     }
 
     private function checkNoteNotification(User $user, Notification $notification, AclManager $aclManager): bool
@@ -1223,13 +1236,10 @@ class AccessChecker
         $nameFieldType = $this->metadata->get(['entityDefs', $scope, 'fields', Field::NAME, 'type']);
 
         if ($nameFieldType === 'personName' || in_array($scope, [User::ENTITY_TYPE, 'Contact', 'Lead'], true)) {
-            $forbiddenAttributes = $this->getForbiddenAttributeListInternal($user, $scope, $aclManager);
-
-            if (
-                in_array('firstName', $forbiddenAttributes, true) ||
-                in_array('lastName', $forbiddenAttributes, true)
-            ) {
-                return false;
+            foreach (['firstName', 'lastName', 'middleName'] as $personAttr) {
+                if (!$this->checkFieldReadInternal($user, $scope, $personAttr, $aclManager)) {
+                    return false;
+                }
             }
         }
 

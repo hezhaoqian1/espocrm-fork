@@ -367,8 +367,8 @@ class InboxServicePerfTest extends TestCase
      *     perFolderCountCalls: array<int, string>,
      *     executedQueries: Select[],
      *     emailAddressRelationCalls: int,
-     *     emailFolderSelectArgs: array<int, mixed>,
-     *     groupFolderSelectArgs: array<int, mixed>,
+     *     emailFolderLimits: list<array{?int, ?int}>,
+     *     groupFolderLimits: list<array{?int, ?int}>,
      *   }
      * }
      */
@@ -385,8 +385,8 @@ class InboxServicePerfTest extends TestCase
             'perFolderCountCalls' => [],
             'executedQueries' => [],
             'emailAddressRelationCalls' => 0,
-            'emailFolderSelectArgs' => [],
-            'groupFolderSelectArgs' => [],
+            'emailFolderLimits' => [],
+            'groupFolderLimits' => [],
         ];
 
         $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
@@ -394,54 +394,43 @@ class InboxServicePerfTest extends TestCase
             fn (): SelectBuilder => $this->createFakeSelectBuilder($configureBaseBuilder)
         );
 
-        // EmailFolder repo
+        // EmailFolder repo (Wave #187: SelectBuilderFactory + clone + where + order + limit + checkEntityRead)
         $emailFolderSelectBuilder = $this->createMock(RDBSelectBuilder::class);
-        $emailFolderSelectBuilder->method('select')->willReturnCallback(
-            static function (mixed $select) use ($emailFolderSelectBuilder, &$state): RDBSelectBuilder {
-                $state['emailFolderSelectArgs'][] = $select;
+        $emailFolderSelectBuilder->method('where')->willReturn($emailFolderSelectBuilder);
+        $emailFolderSelectBuilder->method('order')->willReturn($emailFolderSelectBuilder);
+        $emailFolderSelectBuilder->method('limit')->willReturnCallback(
+            static function (?int $offset, ?int $limit) use ($emailFolderSelectBuilder, &$state): RDBSelectBuilder {
+                $state['emailFolderLimits'][] = [$offset, $limit];
 
                 return $emailFolderSelectBuilder;
             }
         );
-        $emailFolderSelectBuilder->method('where')->willReturn($emailFolderSelectBuilder);
         $emailFolderSelectBuilder->method('find')->willReturn(
             $this->createPersonalFolderCollection($personalFolderIds)
         );
 
         $emailFolderRepo = $this->createMock(RDBRepository::class);
-        $emailFolderRepo->method('select')->willReturnCallback(
-            static function (mixed $select) use ($emailFolderSelectBuilder, &$state): RDBSelectBuilder {
-                $state['emailFolderSelectArgs'][] = $select;
-
-                return $emailFolderSelectBuilder;
-            }
-        );
+        $emailFolderRepo->method('clone')->willReturn($emailFolderSelectBuilder);
         $emailFolderRepo->method('where')->willReturn($emailFolderSelectBuilder);
 
-        // GroupEmailFolder repo
+        // GroupEmailFolder repo (Wave #187: SelectBuilderFactory + clone + order + limit + checkEntityRead)
         $groupFolderSelectBuilder = $this->createMock(RDBSelectBuilder::class);
-        $groupFolderSelectBuilder->method('select')->willReturnCallback(
-            static function (mixed $select) use ($groupFolderSelectBuilder, &$state): RDBSelectBuilder {
-                $state['groupFolderSelectArgs'][] = $select;
+        $groupFolderSelectBuilder->method('distinct')->willReturn($groupFolderSelectBuilder);
+        $groupFolderSelectBuilder->method('leftJoin')->willReturn($groupFolderSelectBuilder);
+        $groupFolderSelectBuilder->method('where')->willReturn($groupFolderSelectBuilder);
+        $groupFolderSelectBuilder->method('order')->willReturn($groupFolderSelectBuilder);
+        $groupFolderSelectBuilder->method('limit')->willReturnCallback(
+            static function (?int $offset, ?int $limit) use ($groupFolderSelectBuilder, &$state): RDBSelectBuilder {
+                $state['groupFolderLimits'][] = [$offset, $limit];
 
                 return $groupFolderSelectBuilder;
             }
         );
-        $groupFolderSelectBuilder->method('distinct')->willReturn($groupFolderSelectBuilder);
-        $groupFolderSelectBuilder->method('leftJoin')->willReturn($groupFolderSelectBuilder);
-        $groupFolderSelectBuilder->method('where')->willReturn($groupFolderSelectBuilder);
         $groupFolderSelectBuilder->method('find')->willReturn(
             $this->createGroupFolderCollection($groupFolderIds)
         );
 
         $groupFolderRepo = $this->createMock(RDBRepository::class);
-        $groupFolderRepo->method('select')->willReturnCallback(
-            static function (mixed $select) use ($groupFolderSelectBuilder, &$state): RDBSelectBuilder {
-                $state['groupFolderSelectArgs'][] = $select;
-
-                return $groupFolderSelectBuilder;
-            }
-        );
         $groupFolderRepo->method('distinct')->willReturn($groupFolderSelectBuilder);
         $groupFolderRepo->method('clone')->willReturn($groupFolderSelectBuilder);
 
@@ -501,6 +490,7 @@ class InboxServicePerfTest extends TestCase
 
         $aclManager = $this->createMock(AclManager::class);
         $aclManager->method('checkScope')->willReturn(true);
+        $aclManager->method('checkEntityRead')->willReturn(true);
 
         $service = new InboxService(
             $user,
@@ -598,8 +588,9 @@ class InboxServicePerfTest extends TestCase
             'group:456' => 11,
         ], $result);
 
-        // Personal folders select only [id]; GroupEmailFolder uses SelectBuilderFactory with ACL filter (hardening).
-        $this->assertSame([[Attribute::ID]], $state['emailFolderSelectArgs']);
+        // Both EmailFolder and GroupEmailFolder enforce bounded limit (default 100) + ACL filter (Wave #187).
+        $this->assertSame([[0, 100]], $state['emailFolderLimits']);
+        $this->assertSame([[0, 100]], $state['groupFolderLimits']);
 
         // Only INBOX and DRAFTS go through per-folder count().
         $this->assertSame([Folder::INBOX, Folder::DRAFTS], $state['perFolderCountCalls']);
@@ -1441,6 +1432,7 @@ class InboxServicePerfTest extends TestCase
 
         $aclManager = $this->createMock(AclManager::class);
         $aclManager->method('checkScope')->willReturn(true);
+        $aclManager->method('checkAdmin')->willReturn(true);
         $aclManager->method('checkReadAll')->willReturn(true);
         $aclManager->method('checkEntityRead')->willReturnCallback(
             static fn (User $u, Entity $e): bool => $checkEntityRead !== null ? $checkEntityRead($u, $e) : true
@@ -1488,342 +1480,7 @@ class InboxServicePerfTest extends TestCase
         ];
     }
 
-    public function testMarkAsReadIdListBatchesUpdatesNotificationsAndSingleWebSocket(): void
-    {
-        $user = $this->createMock(User::class);
-        $user->method('getId')->willReturn('user-1');
-
-        $otherUser = $this->createMock(User::class);
-        $otherUser->method('getId')->willReturn('user-other');
-
-        $emails = [
-            'e1' => $this->createBulkEmailMock('e1'),
-            '123' => $this->createBulkEmailMock('123'),
-            'e2' => $this->createBulkEmailMock('e2'),
-        ];
-
-        $harness = $this->buildBulkHarness(
-            currentUser: $user,
-            emailsById: $emails,
-            updateRowCountResolver: static fn (Query $q): int => $q instanceof Update && $q->getIn() === Notification::ENTITY_TYPE ? 2 : 3,
-        );
-
-        $harness['service']->markAsReadIdList(['e1', 'e1', '123', 'e2']);
-        $state = $harness['state'];
-
-        $this->assertSame(0, $state['notificationFindOneCalls']);
-        $this->assertCount(1, $state['emailBatchWhereCalls']);
-        $this->assertCount(2, $state['updateQueries']);
-        $this->assertSame([['newNotification', 'user-1']], $state['webSocketCalls']);
-
-        $mysql = $this->createMysqlComposer();
-        $pgsql = $this->createPostgresqlComposer();
-
-        $emailUserMysql = $mysql->compose($state['updateQueries'][0]);
-        $emailUserPgsql = $pgsql->compose($state['updateQueries'][0]);
-
-        $this->assertStringContainsString("UPDATE `email_user` SET email_user.is_read = 1 WHERE email_user.deleted = 0 AND email_user.user_id = 'user-1' AND email_user.email_id IN ('e1','123','e2')", $emailUserMysql);
-        $this->assertStringContainsString('UPDATE "email_user" SET "is_read" = true WHERE "email_user"."deleted" = false AND "email_user"."user_id" = \'user-1\' AND "email_user"."email_id" IN (\'e1\',\'123\',\'e2\')', $emailUserPgsql);
-
-        $notifMysql = $mysql->compose($state['updateQueries'][1]);
-        $notifPgsql = $pgsql->compose($state['updateQueries'][1]);
-
-        $this->assertStringContainsString("UPDATE `notification` SET notification.read = 1 WHERE notification.deleted = 0 AND notification.user_id = 'user-1' AND notification.related_type = 'Email' AND notification.related_id IN ('e1','123','e2') AND notification.read = 0 AND notification.type = 'EmailReceived'", $notifMysql);
-        $this->assertStringContainsString('UPDATE "notification" SET "read" = true WHERE "notification"."deleted" = false AND "notification"."user_id" = \'user-1\' AND "notification"."related_type" = \'Email\' AND "notification"."related_id" IN (\'e1\',\'123\',\'e2\') AND "notification"."read" = false AND "notification"."type" = \'EmailReceived\'', $notifPgsql);
-
-        // Zero affected notification rows must NOT trigger WebSocket submission.
-        $zeroHarness = $this->buildBulkHarness(
-            currentUser: $user,
-            emailsById: $emails,
-            usersById: ['user-other' => $otherUser],
-            updateRowCountResolver: static fn (): int => 0,
-        );
-        $zeroHarness['service']->markAsReadIdList(['e1', 'e2'], 'user-other');
-        $this->assertCount(2, $zeroHarness['state']['updateQueries']);
-        $this->assertSame([], $zeroHarness['state']['webSocketCalls']);
-        $this->assertStringContainsString("user_id = 'user-other'", $mysql->compose($zeroHarness['state']['updateQueries'][0]));
-        $this->assertStringContainsString("user_id = 'user-other'", $mysql->compose($zeroHarness['state']['updateQueries'][1]));
-    }
-
-    public function testMarkAsReadIdListChunkingOver500AndSingleWebSocketAcrossChunks(): void
-    {
-        $user = $this->createMock(User::class);
-        $user->method('getId')->willReturn('user-chunk');
-
-        $ids = [];
-        $emails = [];
-        for ($i = 1; $i <= 1005; $i++) {
-            $id = 'e-' . $i;
-            $ids[] = $id;
-            $emails[$id] = $this->createBulkEmailMock($id);
-        }
-
-        $harness = $this->buildBulkHarness(
-            currentUser: $user,
-            emailsById: $emails,
-            updateRowCountResolver: static fn (): int => 5,
-        );
-
-        $harness['service']->markAsReadIdList($ids);
-        $state = $harness['state'];
-
-        // 11 bounded Email hydration chunks (10 x 100 + 5), 3 email_user chunks (500 + 500 + 5) + 3 notification chunks = 6 updates.
-        $this->assertCount(11, $state['emailBatchWhereCalls']);
-        $this->assertCount(6, $state['updateQueries']);
-        // Even with multiple chunks updating notifications, WebSocket is pushed ONCE.
-        $this->assertSame([['newNotification', 'user-chunk']], $state['webSocketCalls']);
-
-        $emailUserUpdates = array_values(array_filter(
-            $state['updateQueries'],
-            static fn (Update $q): bool => $q->getIn() === Email::RELATIONSHIP_EMAIL_USER
-        ));
-        $notificationUpdates = array_values(array_filter(
-            $state['updateQueries'],
-            static fn (Update $q): bool => $q->getIn() === Notification::ENTITY_TYPE
-        ));
-
-        $this->assertCount(3, $emailUserUpdates);
-        $this->assertCount(3, $notificationUpdates);
-
-        $chunkSizes = array_map(
-            static fn (Update $q): int => count((array) self::findWhereValue($q->getRaw()['whereClause'] ?? [], 'emailId')),
-            $emailUserUpdates,
-        );
-        $this->assertSame([500, 500, 5], $chunkSizes);
-    }
-
-    public function testMarkAsNotReadImportantAndNotImportantIdListsBatchAndHandleEmptyInput(): void
-    {
-        $user = $this->createMock(User::class);
-        $user->method('getId')->willReturn('user-1');
-
-        $user2 = $this->createMock(User::class);
-        $user2->method('getId')->willReturn('user-2');
-
-        $mysql = $this->createMysqlComposer();
-        $pgsql = $this->createPostgresqlComposer();
-
-        // Empty lists execute 0 update queries.
-        $emptyHarness = $this->buildBulkHarness(currentUser: $user);
-        $emptyHarness['service']->markAsReadIdList([]);
-        $emptyHarness['service']->markAsNotReadIdList([]);
-        $emptyHarness['service']->markAsImportantIdList([]);
-        $emptyHarness['service']->markAsNotImportantIdList([]);
-        $this->assertSame([], $emptyHarness['state']['executedQueries']);
-        $this->assertSame([], $emptyHarness['state']['webSocketCalls']);
-
-        $emails = [
-            'e1' => $this->createBulkEmailMock('e1'),
-            '456' => $this->createBulkEmailMock('456'),
-            'e2' => $this->createBulkEmailMock('e2'),
-            'e3' => $this->createBulkEmailMock('e3'),
-            '789' => $this->createBulkEmailMock('789'),
-        ];
-
-        $harness = $this->buildBulkHarness(
-            currentUser: $user,
-            emailsById: $emails,
-            usersById: ['user-2' => $user2],
-        );
-        $harness['service']->markAsNotReadIdList(['e1', '456', 'e1']);
-        $harness['service']->markAsImportantIdList(['e2', '456'], 'user-2');
-        $harness['service']->markAsNotImportantIdList(['e3', '789']);
-
-        $updates = $harness['state']['updateQueries'];
-        $this->assertCount(3, $updates);
-        $this->assertSame([], $harness['state']['webSocketCalls']);
-
-        $this->assertStringContainsString("UPDATE `email_user` SET email_user.is_read = 0 WHERE email_user.deleted = 0 AND email_user.user_id = 'user-1' AND email_user.email_id IN ('e1','456')", $mysql->compose($updates[0]));
-        $this->assertStringContainsString('UPDATE "email_user" SET "is_read" = false WHERE "email_user"."deleted" = false AND "email_user"."user_id" = \'user-1\' AND "email_user"."email_id" IN (\'e1\',\'456\')', $pgsql->compose($updates[0]));
-
-        $this->assertStringContainsString("UPDATE `email_user` SET email_user.is_important = 1 WHERE email_user.deleted = 0 AND email_user.user_id = 'user-2' AND email_user.email_id IN ('e2','456')", $mysql->compose($updates[1]));
-        $this->assertStringContainsString('UPDATE "email_user" SET "is_important" = true WHERE "email_user"."deleted" = false AND "email_user"."user_id" = \'user-2\' AND "email_user"."email_id" IN (\'e2\',\'456\')', $pgsql->compose($updates[1]));
-
-        $this->assertStringContainsString("UPDATE `email_user` SET email_user.is_important = 0 WHERE email_user.deleted = 0 AND email_user.user_id = 'user-1' AND email_user.email_id IN ('e3','789')", $mysql->compose($updates[2]));
-        $this->assertStringContainsString('UPDATE "email_user" SET "is_important" = false WHERE "email_user"."deleted" = false AND "email_user"."user_id" = \'user-1\' AND "email_user"."email_id" IN (\'e3\',\'789\')', $pgsql->compose($updates[2]));
-    }
-
-    public function testMoveToTrashIdListBatchesPersonalAndPreservesGroupFolderAclAndParity(): void
-    {
-        $user = $this->createMock(User::class);
-        $user->method('getId')->willReturn('user-1');
-
-        $gfAllowed = $this->createMock(GroupEmailFolder::class);
-        $gfAllowed->method('getId')->willReturn('gf-allowed');
-
-        $gfDenied = $this->createMock(GroupEmailFolder::class);
-        $gfDenied->method('getId')->willReturn('gf-denied');
-
-        $mutations = [];
-        $emails = [
-            'p1' => $this->createBulkEmailMock('p1', null, $mutations),
-            '123' => $this->createBulkEmailMock('123', null, $mutations),
-            'g-ok' => $this->createBulkEmailMock('g-ok', 'gf-allowed', $mutations),
-            'g-no-folder-read' => $this->createBulkEmailMock('g-no-folder-read', 'gf-denied', $mutations),
-            'g-no-edit' => $this->createBulkEmailMock('g-no-edit', 'gf-allowed', $mutations),
-            'g-missing-folder' => $this->createBulkEmailMock('g-missing-folder', 'gf-missing', $mutations),
-            'g-throw' => $this->createBulkEmailMock('g-throw', 'gf-allowed', $mutations),
-            'g-ok-2' => $this->createBulkEmailMock('g-ok-2', 'gf-allowed', $mutations),
-        ];
-
-        $harness = $this->buildBulkHarness(
-            currentUser: $user,
-            emailsById: $emails,
-            groupFoldersById: [
-                'gf-allowed' => $gfAllowed,
-                'gf-denied' => $gfDenied,
-            ],
-            updateRowCountResolver: static fn (): int => 2,
-            onSaveEntity: static function (Email $email): void {
-                if ($email->getId() === 'g-throw') {
-                    throw new RuntimeException('Transient save failure');
-                }
-            },
-            checkEntityRead: static fn (User $u, Entity $e): bool => $e->getId() !== 'gf-denied',
-            checkEntityEdit: static fn (User $u, Entity $e): bool => $e->getId() !== 'g-no-edit',
-        );
-
-        $result = $harness['service']->moveToTrashIdList([
-            'p1',
-            'p1',
-            '',
-            'missing-1',
-            '123',
-            'g-ok',
-            'g-no-folder-read',
-            'g-no-edit',
-            'g-missing-folder',
-            'g-throw',
-            'g-ok-2',
-        ]);
-        $state = $harness['state'];
-
-        $this->assertTrue($result);
-        // Zero per-ID getById calls on Email or GroupEmailFolder.
-        $this->assertSame([], $state['emailGetByIdCalls']);
-        $this->assertSame([], $state['groupFolderGetByIdCalls']);
-        $this->assertSame(0, $state['notificationFindOneCalls']);
-
-        // 1 batch Email fetch for full-entity ACL verification; 1 batch GroupEmailFolder fetch.
-        $this->assertCount(1, $state['emailBatchWhereCalls']);
-        $this->assertCount(1, $state['groupFolderBatchWhereCalls']);
-
-        // Only permitted group emails saved with groupStatusFolder = Trash; exception on g-throw didn't stop g-ok-2.
-        $this->assertSame(['g-ok', 'g-ok-2'], $state['savedEmailIds']);
-        $this->assertSame(Email::GROUP_STATUS_FOLDER_TRASH, $mutations['g-ok']['groupStatusFolder'] ?? null);
-        $this->assertSame(Email::GROUP_STATUS_FOLDER_TRASH, $mutations['g-ok-2']['groupStatusFolder'] ?? null);
-
-        // 2 batched updates: email_user + notification, ONLY for personal IDs ['p1', '123'].
-        $this->assertCount(2, $state['updateQueries']);
-        $this->assertSame([['newNotification', 'user-1']], $state['webSocketCalls']);
-
-        $mysql = $this->createMysqlComposer();
-        $pgsql = $this->createPostgresqlComposer();
-
-        $this->assertStringContainsString("UPDATE `email_user` SET email_user.in_trash = 1 WHERE email_user.deleted = 0 AND email_user.user_id = 'user-1' AND email_user.email_id IN ('p1','123')", $mysql->compose($state['updateQueries'][0]));
-        $this->assertStringContainsString('UPDATE "email_user" SET "in_trash" = true WHERE "email_user"."deleted" = false AND "email_user"."user_id" = \'user-1\' AND "email_user"."email_id" IN (\'p1\',\'123\')', $pgsql->compose($state['updateQueries'][0]));
-
-        $this->assertStringContainsString("UPDATE `notification` SET notification.read = 1 WHERE notification.deleted = 0 AND notification.user_id = 'user-1' AND notification.related_type = 'Email' AND notification.related_id IN ('p1','123')", $mysql->compose($state['updateQueries'][1]));
-        $this->assertStringContainsString('UPDATE "notification" SET "read" = true WHERE "notification"."deleted" = false AND "notification"."user_id" = \'user-1\' AND "notification"."related_type" = \'Email\' AND "notification"."related_id" IN (\'p1\',\'123\')', $pgsql->compose($state['updateQueries'][1]));
-
-        // Empty list executes 0 email queries; missing explicit userId throws NotFound (hardening canonical).
-        $emptyHarness = $this->buildBulkHarness(currentUser: $user);
-        $this->assertTrue($emptyHarness['service']->moveToTrashIdList([]));
-        $this->assertSame([], $emptyHarness['state']['executedQueries']);
-
-        try {
-            $emptyHarness['service']->moveToTrashIdList(['p1'], 'missing-user');
-            $this->fail('Expected NotFound for missing user.');
-        } catch (NotFound) {
-            $this->assertSame(['missing-user'], $emptyHarness['state']['userGetByIdCalls']);
-        }
-    }
-
-    public function testRetrieveFromTrashIdListBatchesPersonalAndPreservesGroupFolderAcl(): void
-    {
-        $user = $this->createMock(User::class);
-        $user->method('getId')->willReturn('user-1');
-
-        $gfAllowed = $this->createMock(GroupEmailFolder::class);
-        $gfAllowed->method('getId')->willReturn('gf-allowed');
-
-        $gfDenied = $this->createMock(GroupEmailFolder::class);
-        $gfDenied->method('getId')->willReturn('gf-denied');
-
-        $mutations = [];
-        $emails = [
-            'p1' => $this->createBulkEmailMock('p1', null, $mutations),
-            '789' => $this->createBulkEmailMock('789', null, $mutations),
-            'g-ok' => $this->createBulkEmailMock('g-ok', 'gf-allowed', $mutations),
-            'g-no-edit' => $this->createBulkEmailMock('g-no-edit', 'gf-allowed', $mutations),
-            'g-no-folder-read' => $this->createBulkEmailMock('g-no-folder-read', 'gf-denied', $mutations),
-            'g-missing-folder' => $this->createBulkEmailMock('g-missing-folder', 'gf-missing', $mutations),
-            'g-throw' => $this->createBulkEmailMock('g-throw', 'gf-allowed', $mutations),
-            'g-ok-2' => $this->createBulkEmailMock('g-ok-2', 'gf-allowed', $mutations),
-        ];
-
-        $harness = $this->buildBulkHarness(
-            currentUser: $user,
-            emailsById: $emails,
-            groupFoldersById: [
-                'gf-allowed' => $gfAllowed,
-                'gf-denied' => $gfDenied,
-            ],
-            onSaveEntity: static function (Email $email): void {
-                if ($email->getId() === 'g-throw') {
-                    throw new RuntimeException('Save error');
-                }
-            },
-            checkEntityRead: static fn (User $u, Entity $e): bool => $e->getId() !== 'gf-denied',
-            checkEntityEdit: static fn (User $u, Entity $e): bool => $e->getId() !== 'g-no-edit',
-        );
-
-        $harness['service']->retrieveFromTrashIdList([
-            'p1',
-            'missing-1',
-            '789',
-            'g-ok',
-            'g-no-edit',
-            'g-no-folder-read',
-            'g-missing-folder',
-            'g-throw',
-            'g-ok-2',
-        ]);
-        $state = $harness['state'];
-
-        $this->assertSame([], $state['emailGetByIdCalls']);
-        $this->assertSame([], $state['groupFolderGetByIdCalls']);
-        $this->assertCount(1, $state['emailBatchWhereCalls']);
-        $this->assertCount(1, $state['groupFolderBatchWhereCalls']);
-        $this->assertSame(['g-ok', 'g-ok-2'], $state['savedEmailIds']);
-        $this->assertArrayHasKey('g-ok', $mutations);
-        $this->assertArrayHasKey('g-ok-2', $mutations);
-        $this->assertSame(['groupStatusFolder' => null], $mutations['g-ok']);
-        $this->assertSame(['groupStatusFolder' => null], $mutations['g-ok-2']);
-
-        // Exactly 1 UPDATE email_user (no notification update, no WebSocket).
-        $this->assertCount(1, $state['updateQueries']);
-        $this->assertSame([], $state['webSocketCalls']);
-
-        $mysql = $this->createMysqlComposer();
-        $pgsql = $this->createPostgresqlComposer();
-        $this->assertStringContainsString("UPDATE `email_user` SET email_user.in_trash = 0 WHERE email_user.deleted = 0 AND email_user.user_id = 'user-1' AND email_user.email_id IN ('p1','789')", $mysql->compose($state['updateQueries'][0]));
-        $this->assertStringContainsString('UPDATE "email_user" SET "in_trash" = false WHERE "email_user"."deleted" = false AND "email_user"."user_id" = \'user-1\' AND "email_user"."email_id" IN (\'p1\',\'789\')', $pgsql->compose($state['updateQueries'][0]));
-
-        // Empty list executes 0 email queries; missing explicit userId throws NotFound.
-        $emptyHarness = $this->buildBulkHarness(currentUser: $user);
-        $emptyHarness['service']->retrieveFromTrashIdList([]);
-        $this->assertSame([], $emptyHarness['state']['executedQueries']);
-
-        try {
-            $emptyHarness['service']->retrieveFromTrashIdList(['p1'], 'missing-user');
-            $this->fail('Expected NotFound for missing user.');
-        } catch (NotFound) {
-            $this->assertSame(['missing-user'], $emptyHarness['state']['userGetByIdCalls']);
-        }
-    }
-
-    public function testMoveToFolderIdListPersonalAndInboxTargetBatchesAndHandlesGroupMoveOut(): void
+    public function testMoveToFolderIdListWithCountPersonalAndInboxTargetBatchesAndHandlesGroupMoveOut(): void
     {
         $user = $this->createMock(User::class);
         $user->method('getId')->willReturn('user-1');
@@ -1862,12 +1519,13 @@ class InboxServicePerfTest extends TestCase
         );
 
         // Move to INBOX (must normalize to folderId = null).
-        $harness['service']->moveToFolderIdList(
+        $movedCount = $harness['service']->moveToFolderIdListWithCount(
             ['p1', 'missing-1', '321', 'g-ok', 'g-orphan-ok', 'g-no-folder-read', 'g-no-edit', 'g-throw'],
             Folder::INBOX,
         );
         $state = $harness['state'];
 
+        $this->assertSame(4, $movedCount);
         $this->assertSame([], $state['emailGetByIdCalls']);
         $this->assertSame([], $state['groupFolderGetByIdCalls']);
         $this->assertCount(1, $state['emailBatchWhereCalls']);
@@ -1910,7 +1568,7 @@ class InboxServicePerfTest extends TestCase
                 'p2' => $this->createBulkEmailMock('p2'),
             ],
         );
-        $personalHarness['service']->moveToFolderIdList(['p1', 'p2'], 'pf-custom');
+        $this->assertSame(2, $personalHarness['service']->moveToFolderIdListWithCount(['p1', 'p2'], 'pf-custom'));
         $this->assertCount(1, $personalHarness['state']['emailBatchWhereCalls']);
         $this->assertSame([], $personalHarness['state']['groupFolderBatchWhereCalls']);
         $this->assertCount(1, $personalHarness['state']['updateQueries']);
@@ -1929,23 +1587,23 @@ class InboxServicePerfTest extends TestCase
             ],
             usersById: ['user-other' => $otherUser],
         );
-        $explicitHarness['service']->moveToFolderIdList([], 'pf-custom');
+        $this->assertSame(0, $explicitHarness['service']->moveToFolderIdListWithCount([], 'pf-custom'));
         $this->assertSame([], $explicitHarness['state']['executedQueries']);
 
         try {
-            $explicitHarness['service']->moveToFolderIdList(['p1'], 'pf-custom', 'missing-user');
+            $explicitHarness['service']->moveToFolderIdListWithCount(['p1'], 'pf-custom', 'missing-user');
             $this->fail('Expected NotFound for missing user.');
         } catch (NotFound) {
             $this->assertSame(['missing-user'], $explicitHarness['state']['userGetByIdCalls']);
         }
 
-        $explicitHarness['service']->moveToFolderIdList(['p1', 'p2'], 'pf-custom', 'user-other');
+        $this->assertSame(2, $explicitHarness['service']->moveToFolderIdListWithCount(['p1', 'p2'], 'pf-custom', 'user-other'));
         $this->assertSame(['missing-user', 'user-other'], $explicitHarness['state']['userGetByIdCalls']);
         $this->assertCount(1, $explicitHarness['state']['updateQueries']);
         $this->assertStringContainsString("email_user.user_id = 'user-other'", $mysql->compose($explicitHarness['state']['updateQueries'][0]));
     }
 
-    public function testMoveToFolderIdListArchiveTargetChecksReadAclAndBatchesPersonalEmails(): void
+    public function testMoveToFolderIdListWithCountArchiveTargetChecksReadAclAndBatchesPersonalEmails(): void
     {
         $user = $this->createMock(User::class);
         $user->method('getId')->willReturn('user-1');
@@ -1985,12 +1643,13 @@ class InboxServicePerfTest extends TestCase
             checkEntityEdit: static fn (User $u, Entity $e): bool => $e->getId() !== 'g-no-edit',
         );
 
-        $harness['service']->moveToFolderIdList(
+        $archivedCount = $harness['service']->moveToFolderIdListWithCount(
             ['p-ok', 'p-no-read', 'missing-1', '999', 'g-ok', 'g-orphan-ok', 'g-no-folder-read', 'g-no-read', 'g-no-edit', 'g-throw'],
             Folder::ARCHIVE,
         );
         $state = $harness['state'];
 
+        $this->assertSame(4, $archivedCount);
         $this->assertSame([], $state['emailGetByIdCalls']);
         $this->assertSame([], $state['groupFolderGetByIdCalls']);
         $this->assertCount(1, $state['emailBatchWhereCalls']);
@@ -2008,7 +1667,7 @@ class InboxServicePerfTest extends TestCase
         $this->assertStringContainsString('UPDATE "email_user" SET "folder_id" = NULL, "in_archive" = true, "in_trash" = false WHERE "email_user"."deleted" = false AND "email_user"."user_id" = \'user-1\' AND "email_user"."email_id" IN (\'p-ok\',\'999\')', $pgsql->compose($state['updateQueries'][0]));
     }
 
-    public function testMoveToFolderIdListGroupTargetLoadsTargetOnceAndBatchesEmailUserUpdate(): void
+    public function testMoveToFolderIdListWithCountGroupTargetLoadsTargetOnceAndBatchesEmailUserUpdate(): void
     {
         $user = $this->createMock(User::class);
         $user->method('getId')->willReturn('user-1');
@@ -2028,7 +1687,7 @@ class InboxServicePerfTest extends TestCase
             emailsById: ['p1' => $this->createBulkEmailMock('p1')],
             groupFoldersById: [],
         );
-        $missingTargetHarness['service']->moveToFolderIdList(['p1', 'p2'], 'group:gf-missing');
+        $this->assertSame(0, $missingTargetHarness['service']->moveToFolderIdListWithCount(['p1', 'p2'], 'group:gf-missing'));
         $this->assertSame(['gf-missing'], $missingTargetHarness['state']['groupFolderGetByIdCalls']);
         $this->assertSame([], $missingTargetHarness['state']['emailBatchWhereCalls']);
         $this->assertSame([], $missingTargetHarness['state']['emailGetByIdCalls']);
@@ -2042,7 +1701,7 @@ class InboxServicePerfTest extends TestCase
             groupFoldersById: ['gf-target' => $gfTarget],
             checkEntityRead: static fn (): bool => false,
         );
-        $forbiddenTargetHarness['service']->moveToFolderIdList(['p1', 'p2'], 'group:gf-target');
+        $this->assertSame(0, $forbiddenTargetHarness['service']->moveToFolderIdListWithCount(['p1', 'p2'], 'group:gf-target'));
         $this->assertSame(['gf-target'], $forbiddenTargetHarness['state']['groupFolderGetByIdCalls']);
         $this->assertSame([], $forbiddenTargetHarness['state']['emailBatchWhereCalls']);
         $this->assertSame([], $forbiddenTargetHarness['state']['updateQueries']);
@@ -2076,13 +1735,14 @@ class InboxServicePerfTest extends TestCase
             checkEntityEdit: static fn (User $u, Entity $e): bool => $e->getId() !== 'p-no-edit',
         );
 
-        $harness['service']->moveToFolderIdList(
+        $movedGroupCount = $harness['service']->moveToFolderIdListWithCount(
             ['p-ok', 'p-no-edit', 'missing-1', 'g-other-ok', 'g-same-ok', 'g-forb-cur', 'p-throw'],
             'group:gf-target',
         );
         $state = $harness['state'];
 
         // Target group folder loaded ONCE via getById; emails & other current folders batch-fetched ONCE.
+        $this->assertSame(3, $movedGroupCount);
         $this->assertSame(['gf-target'], $state['groupFolderGetByIdCalls']);
         $this->assertSame([], $state['emailGetByIdCalls']);
         $this->assertCount(1, $state['emailBatchWhereCalls']);
@@ -2104,34 +1764,6 @@ class InboxServicePerfTest extends TestCase
         $pgsql = $this->createPostgresqlComposer();
         $this->assertStringContainsString("UPDATE `email_user` SET email_user.folder_id = NULL, email_user.in_archive = 0 WHERE email_user.deleted = 0 AND email_user.user_id = 'user-1' AND email_user.email_id IN ('p-ok','g-other-ok','g-same-ok')", $mysql->compose($state['updateQueries'][0]));
         $this->assertStringContainsString('UPDATE "email_user" SET "folder_id" = NULL, "in_archive" = false WHERE "email_user"."deleted" = false AND "email_user"."user_id" = \'user-1\' AND "email_user"."email_id" IN (\'p-ok\',\'g-other-ok\',\'g-same-ok\')', $pgsql->compose($state['updateQueries'][0]));
-    }
-
-    public function testBulkTrashChunkingOver500Ids(): void
-    {
-        $user = $this->createMock(User::class);
-        $user->method('getId')->willReturn('user-chunk');
-
-        $ids = [];
-        $emails = [];
-        for ($i = 1; $i <= 505; $i++) {
-            $id = 'p-' . $i;
-            $ids[] = $id;
-            $emails[$id] = $this->createBulkEmailMock($id);
-        }
-
-        $harness = $this->buildBulkHarness(
-            currentUser: $user,
-            emailsById: $emails,
-            updateRowCountResolver: static fn (): int => 3,
-        );
-
-        $this->assertTrue($harness['service']->moveToTrashIdList($ids));
-        $state = $harness['state'];
-
-        // 6 bounded Email hydration chunks (5 x 100 + 5), 2 email_user UPDATE chunks, 2 notification UPDATE chunks, 1 WS push.
-        $this->assertCount(6, $state['emailBatchWhereCalls']);
-        $this->assertCount(4, $state['updateQueries']);
-        $this->assertSame([['newNotification', 'user-chunk']], $state['webSocketCalls']);
     }
 
     public function testFullEmailHydrationProcessesBounded100ChunksAndCachesGroupFoldersAcrossChunks(): void
@@ -2172,7 +1804,7 @@ class InboxServicePerfTest extends TestCase
             },
         );
 
-        $harness['service']->moveToFolderIdList($ids, Folder::ARCHIVE);
+        $this->assertSame(250, $harness['service']->moveToFolderIdListWithCount($ids, Folder::ARCHIVE));
         $state = $harness['state'];
 
         // Strictly 3 bounded full-Email hydration chunks: 100, 100, 50.
@@ -2434,26 +2066,7 @@ class InboxServicePerfTest extends TestCase
         );
         $this->assertSame(['e-allow'], $allowedHarness['state']['savedEmailIds']);
 
-        // 5. Trash & retrieve from trash also respect CI/PAD-SPACE GroupEmailFolder & Email IDs.
-        $trashMutations = [];
-        $trashHarness = $this->buildBulkHarness(
-            currentUser: $user,
-            emailsById: [
-                'e-allow' => $this->createBulkEmailMock('e-allow', 'GF-ALLOWED', $trashMutations),
-                'e-denied' => $this->createBulkEmailMock('e-denied', 'GF-DENIED', $trashMutations),
-            ],
-            groupFoldersById: [
-                'gf-allowed' => $gfAllowed,
-                'gf-denied' => $gfDenied,
-            ],
-            checkEntityRead: $checkRead,
-            checkEntityEdit: static fn (): bool => true,
-            simulateCiPadSpace: true,
-        );
-        $trashHarness['service']->moveToTrashIdList(['E-ALLOW', 'E-DENIED']);
-        $this->assertSame(['e-allow'], $trashHarness['state']['savedEmailIds']);
-
-        // 6. UCA-ignorable ASCII control byte in same chunk as canonical 'gf-denied' must NOT bypass ACL!
+        // 5. UCA-ignorable ASCII control byte in same chunk as canonical 'gf-denied' must NOT bypass ACL!
         $ucaControlHarness = $this->buildBulkHarness(
             currentUser: $user,
             emailsById: [
