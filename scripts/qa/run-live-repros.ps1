@@ -187,25 +187,39 @@ function Test-LiveReproStdoutNoise {
     param(
         [AllowEmptyString()][string]$StdoutText = '',
         [int]$JsonStart = -1,
-        [int]$JsonEnd = -1
+        [int]$JsonEnd = -1,
+        [AllowEmptyString()][string]$StderrText = ''
     )
 
-    $prefix = if ($JsonStart -gt 0 -and $JsonStart -le $StdoutText.Length) {
-        $StdoutText.Substring(0, $JsonStart).Trim()
+    $combinedParts = [System.Collections.Generic.List[string]]::new()
+    if ($JsonStart -lt 0 -or $JsonEnd -lt $JsonStart) {
+        $wholeOut = $StdoutText.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($wholeOut)) {
+            $combinedParts.Add($wholeOut)
+        }
     }
     else {
-        ''
+        if ($JsonStart -gt 0 -and $JsonStart -le $StdoutText.Length) {
+            $prefix = $StdoutText.Substring(0, $JsonStart).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($prefix)) {
+                $combinedParts.Add($prefix)
+            }
+        }
+        if ($JsonEnd -ge 0 -and ($JsonEnd + 1) -lt $StdoutText.Length) {
+            $suffix = $StdoutText.Substring($JsonEnd + 1).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($suffix)) {
+                $combinedParts.Add($suffix)
+            }
+        }
     }
-    $suffix = if ($JsonEnd -ge 0 -and ($JsonEnd + 1) -lt $StdoutText.Length) {
-        $StdoutText.Substring($JsonEnd + 1).Trim()
+    $errTrimmed = $StderrText.Trim()
+    if (-not [string]::IsNullOrWhiteSpace($errTrimmed)) {
+        $combinedParts.Add($errTrimmed)
     }
-    else {
-        ''
-    }
-    $combinedParts = @($prefix, $suffix) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+
     $combinedNoise = ($combinedParts -join "`n").Trim()
     $hasNoise = -not [string]::IsNullOrWhiteSpace($combinedNoise)
-    $hasFatalNoise = $hasNoise -and ($combinedNoise -match '(?i)\b(?:Fatal error|Parse error|Uncaught\s+[A-Za-z_\\]+(?:Error|Exception)|Core Warning|Compile error)\b')
+    $hasFatalNoise = $hasNoise -and ($combinedNoise -match '(?i)\b(?:Fatal error|Parse error|Uncaught\s+[A-Za-z0-9_\\]*(?:Error|Exception)|Core Warning|Compile error|Unable to initialize module)\b')
 
     return [PSCustomObject]@{
         HasNoise      = $hasNoise
@@ -688,11 +702,11 @@ try {
 
     $jsonStart = $stdoutText.IndexOf('{')
     $jsonEnd = $stdoutText.LastIndexOf('}')
-    $stdoutNoise = Test-LiveReproStdoutNoise -StdoutText $stdoutText -JsonStart $jsonStart -JsonEnd $jsonEnd
+    $stdoutNoise = Test-LiveReproStdoutNoise -StdoutText $stdoutText -JsonStart $jsonStart -JsonEnd $jsonEnd -StderrText $stderrText
     if ($stdoutNoise.HasNoise) {
-        Write-Host "[WARN] verify-live-bugs.php emitted non-JSON stdout outside JSON payload: $($stdoutNoise.NoiseExcerpt)" -ForegroundColor Yellow
+        Write-Host "[WARN] verify-live-bugs.php emitted non-JSON stdout/stderr noise: $($stdoutNoise.NoiseExcerpt)" -ForegroundColor Yellow
         if ($stdoutNoise.HasFatalNoise) {
-            throw "verify-live-bugs.php emitted fatal/uncaught PHP noise on stdout (exit=$phpExitCode): $($stdoutNoise.NoiseExcerpt)"
+            throw "verify-live-bugs.php emitted fatal/uncaught PHP noise on stdout/stderr (exit=$phpExitCode): $($stdoutNoise.NoiseExcerpt)"
         }
     }
     $jsonSlice = if ($jsonStart -ge 0 -and $jsonEnd -ge $jsonStart) {

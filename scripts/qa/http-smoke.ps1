@@ -819,8 +819,8 @@ if ([string]::IsNullOrWhiteSpace($AdminUser)) {
 if ($AdminUser -match '[:\r\n]') {
     throw 'Parameter -AdminUser must not contain colon (:) or newline characters.'
 }
-if ([string]::IsNullOrEmpty($AdminPassword)) {
-    throw 'Parameter -AdminPassword must not be empty.'
+if ([string]::IsNullOrWhiteSpace($AdminPassword)) {
+    throw 'Parameter -AdminPassword must not be empty or whitespace-only.'
 }
 
 $resolvedOutputJson = ''
@@ -929,13 +929,24 @@ function Invoke-QaExternalCleanupItems {
             }
             else {
                 $rawBody = if ($null -ne $resp -and $null -ne $resp.Body) { [string]$resp.Body } else { '' }
-                $detail = if ([string]::IsNullOrWhiteSpace($rawBody)) { '(empty)' } else { ([regex]::Replace($rawBody, '\s+', ' ')).Trim() }
-                if ($detail.Length -gt 160) { $detail = $detail.Substring(0, 160) + '...' }
+                $detail = if ($null -ne (Get-Command -Name 'Get-QaSafeBodySnippet' -ErrorAction SilentlyContinue)) {
+                    Get-QaSafeBodySnippet -Body $rawBody -MaxLength 160
+                }
+                else {
+                    $fallbackDetail = if ([string]::IsNullOrWhiteSpace($rawBody)) { '(empty)' } else { ([regex]::Replace($rawBody, '\s+', ' ')).Trim() }
+                    if ($fallbackDetail.Length -gt 160) { $fallbackDetail.Substring(0, 160) + '...' } else { $fallbackDetail }
+                }
                 $failures.Add("DELETE /api/v1/$type/$id -> HTTP $code ($detail)")
             }
         }
         catch {
-            $errMsg = $_.Exception.Message
+            $rawErrMsg = $_.Exception.Message
+            $errMsg = if ($null -ne (Get-Command -Name 'Protect-QaSecretText' -ErrorAction SilentlyContinue)) {
+                Protect-QaSecretText -Text $rawErrMsg
+            }
+            else {
+                $rawErrMsg
+            }
             $failures.Add("DELETE /api/v1/$type/$id -> HTTP 0 ($errMsg)")
         }
     }

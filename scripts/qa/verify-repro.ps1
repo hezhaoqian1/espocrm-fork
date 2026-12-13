@@ -895,9 +895,12 @@ function Test-QaReproIntegrationTestPath {
     if ([string]::IsNullOrWhiteSpace($TestPath)) {
         return $false
     }
+    if ([System.IO.Path]::IsPathRooted($TestPath) -and -not [System.IO.Path]::IsPathFullyQualified($TestPath)) {
+        return $false
+    }
     $sep = [System.IO.Path]::DirectorySeparatorChar
     $integRoot = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot 'tests\integration')).TrimEnd('\', '/')
-    $candidateRaw = if ([System.IO.Path]::IsPathRooted($TestPath)) { $TestPath } else { Join-Path $RepoRoot $TestPath }
+    $candidateRaw = if ([System.IO.Path]::IsPathFullyQualified($TestPath)) { $TestPath } else { Join-Path $RepoRoot $TestPath }
     $resolvedFull = [System.IO.Path]::GetFullPath($candidateRaw).TrimEnd('\', '/')
     if ([string]::Equals($resolvedFull, $integRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
         return $true
@@ -909,9 +912,23 @@ function Test-QaReproIntegrationTestPath {
 if (-not (Test-QaReproIntegrationTestPath -RepoRoot $repoRoot -TestPath $TestPath)) {
     throw "verify-repro.ps1 swaps build/EspoCRM-<version> without modifying repo application/ and therefore applies strictly to integration tests under tests/integration/. Got: '$TestPath'."
 }
-$resolvedTestFull = [System.IO.Path]::GetFullPath($(if ([System.IO.Path]::IsPathRooted($TestPath)) { $TestPath } else { Join-Path $repoRoot $TestPath }))
+$resolvedTestFull = [System.IO.Path]::GetFullPath($(if ([System.IO.Path]::IsPathFullyQualified($TestPath)) { $TestPath } else { Join-Path $repoRoot $TestPath }))
 if (-not (Test-Path -LiteralPath $resolvedTestFull)) {
     throw "TestPath not found: '$TestPath' (resolved: '$resolvedTestFull')."
+}
+$canonicalTestPath = [System.IO.Path]::GetRelativePath($repoRoot, $resolvedTestFull).Replace('\', '/')
+
+if (-not [string]::IsNullOrWhiteSpace($OutputJson)) {
+    $resolvedOutCheck = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputJson)
+    if (Test-Path -LiteralPath $resolvedOutCheck -PathType Container) {
+        throw "Parameter -OutputJson '$OutputJson' refers to an existing directory."
+    }
+}
+if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
+    $ReportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
+    if (Test-Path -LiteralPath $ReportPath -PathType Container) {
+        throw "Parameter -ReportPath '$ReportPath' refers to an existing directory."
+    }
 }
 
 # Resolve fix commit metadata & touched overlay files (application/, install/, bootstrap.php)
@@ -1088,9 +1105,10 @@ function Invoke-ReproPhpUnit {
         $phpunitArgs.Add('--filter')
         $phpunitArgs.Add($Filter)
     }
-    $phpunitArgs.Add($TestPath)
+    $effectiveTestPath = if ((Get-Variable -Name 'canonicalTestPath' -ErrorAction SilentlyContinue) -and -not [string]::IsNullOrWhiteSpace([string]$canonicalTestPath)) { [string]$canonicalTestPath } else { $TestPath }
+    $phpunitArgs.Add($effectiveTestPath)
 
-    Write-Host "[$Label] phpunit $TestPath$(if ($Filter) { " --filter $Filter" })" -ForegroundColor Cyan
+    Write-Host "[$Label] phpunit $effectiveTestPath$(if ($Filter) { " --filter $Filter" })" -ForegroundColor Cyan
 
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     $prevOverrideApp = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', 'Process')

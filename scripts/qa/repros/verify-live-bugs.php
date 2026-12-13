@@ -26689,7 +26689,7 @@ PHP;
             $v3bBodyPlainAfterClear ?? 'null',
         ),
         'evidence' => [
-            'v1' => ['posOk' => $v1PosOk, 'lockTimeoutHit' => $v1LockTimeoutHit, 'err' => $v1ErrMsg],
+            'v1' => ['posOk' => $v1PosOk, 'preGapOk' => $v1PreGapOk, 'lockTimeoutHit' => $v1LockTimeoutHit, 'err' => $v1ErrMsg],
             'v2' => [
                 'posOk' => $v2PosOk,
                 'returnedRefresh' => $v2ReturnedRefresh,
@@ -27032,12 +27032,12 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
     /** @var ImportTool $v4Import */
     $v4Import = $impApp->getInjectableFactory()->create(ImportTool::class);
     $v4BlockedBy = null;
-    $v4ErrorTypes = [];
     $v4UpdatedCount = 0;
     $v4CreatedCount = 0;
-    $v4TotalErrRows = 0;
-    $v4UnmappedErrRows = 0;
+    /** @var list<array{rowIndex: mixed, type: mixed}> $v4ErrTuples */
+    $v4ErrTuples = [];
     $v4ImportId = null;
+    $v4ImportStatus = null;
     try {
         $v4Result = $v4Import
             ->setUser($impLoggedUser)
@@ -27056,19 +27056,20 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
         $v4CreatedCount = $v4Result->getCountCreated();
         $v4ImportId = $v4Result->getId();
         if (is_string($v4ImportId) && $v4ImportId !== '') {
+            $v4ImportEntity = $em->getRDBRepositoryByClass(ImportEntity::class)->getById($v4ImportId);
+            if ($v4ImportEntity instanceof ImportEntity) {
+                $rawStatus = $v4ImportEntity->getStatus();
+                $v4ImportStatus = is_string($rawStatus) ? $rawStatus : null;
+            }
             $errRows = $em->getRDBRepositoryByClass(ImportError::class)
                 ->where(['importId' => $v4ImportId])
                 ->order('rowIndex')
                 ->find();
             foreach ($errRows as $errRow) {
-                $v4TotalErrRows++;
-                $rIdx = $errRow->get('rowIndex');
-                $rType = $errRow->get('type');
-                if (is_int($rIdx) && is_string($rType) && in_array($rIdx, [1, 2], true)) {
-                    $v4ErrorTypes[$rIdx] = $rType;
-                } else {
-                    $v4UnmappedErrRows++;
-                }
+                $v4ErrTuples[] = [
+                    'rowIndex' => $errRow->get('rowIndex'),
+                    'type' => $errRow->get('type'),
+                ];
             }
         }
     } catch (BadRequest|Forbidden $v4BlockedEx) {
@@ -27078,28 +27079,22 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
     $v4VictimUntouched = $reloadedVictim instanceof Account
         && $reloadedVictim->get('description') === 'BUG61_SECRET_ORACLE_TOKEN_XYZ';
     // With withHeaderRow(true), Import indexes data rows strictly 1-based (rowIndex=1 matching token, rowIndex=2 non-matching).
-    if ($v4BlockedBy !== null) {
-        $v4Row0Type = 'BLOCKED';
-        $v4Row1Type = 'BLOCKED';
-        $v4Repro = !$v4VictimUntouched;
-        $v4OutcomeOk = true;
-    } else {
-        $v4Row0Type = $v4ErrorTypes[1] ?? 'NONE';
-        $v4Row1Type = $v4ErrorTypes[2] ?? 'NONE';
-        $v4Repro = ($v4Row0Type !== $v4Row1Type) || ($v4UpdatedCount > 0) || ($v4CreatedCount > 0) || !$v4VictimUntouched;
-        $v4AllowedUniformTypes = [
-            ImportError::TYPE_NOT_FOUND,
-            ImportError::TYPE_NO_ACCESS,
-            ImportError::TYPE_VALIDATION,
-            'NONE',
-        ];
-        $v4ValidImportAndRows = is_string($v4ImportId)
-            && $v4ImportId !== ''
-            && $v4UnmappedErrRows === 0
-            && ($v4Row0Type !== 'NONE' || $v4TotalErrRows === 0);
-        $v4OutcomeOk = $v4Repro
-            || ($v4ValidImportAndRows && $v4Row0Type === $v4Row1Type && in_array($v4Row0Type, $v4AllowedUniformTypes, true));
-    }
+    $v4Eval = reproEvaluateBug61V4Outcome(
+        $v4BlockedBy !== null,
+        is_string($v4ImportId) ? $v4ImportId : null,
+        $v4ImportStatus,
+        $v4ErrTuples,
+        $v4UpdatedCount,
+        $v4CreatedCount,
+        $v4VictimUntouched,
+    );
+    $v4Row0Type = $v4Eval['row0Type'];
+    $v4Row1Type = $v4Eval['row1Type'];
+    $v4Repro = $v4Eval['repro'];
+    $v4OutcomeOk = $v4Eval['outcomeOk'];
+    $v4TotalErrRows = $v4Eval['totalErrRows'];
+    $v4UnmappedErrRows = $v4Eval['unmappedErrRows'];
+    $v4DuplicateRowIndex = $v4Eval['duplicateRowIndex'];
 
     $controlsOk = $v1PosOk && $v2PosOk && $v3PosOk && $v4PosOk && $v3OutcomeOk && $v4OutcomeOk;
     $anyBug = $v1Repro || $v2LeakedHash || $v3Repro || $v4Repro;
@@ -27165,13 +27160,112 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
             ],
             'v4' => [
                 'posOk' => $v4PosOk,
+                'outcomeOk' => $v4OutcomeOk,
                 'blockedBy' => $v4BlockedBy,
+                'importId' => $v4ImportId,
+                'importStatus' => $v4ImportStatus,
                 'row0ErrorType' => $v4Row0Type,
                 'row1ErrorType' => $v4Row1Type,
+                'updatedCount' => $v4UpdatedCount,
+                'createdCount' => $v4CreatedCount,
+                'totalErrRows' => $v4TotalErrRows,
+                'unmappedErrRows' => $v4UnmappedErrRows,
+                'duplicateRowIndex' => $v4DuplicateRowIndex,
+                'victimUntouched' => $v4VictimUntouched,
                 'reproduced' => $v4Repro,
             ],
         ],
         'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * Pure evaluator for BUG-61 V4 (Import updateBy description* LIKE oracle).
+ * Prevents false-FIXED when Import::run() catches an internal crash (Import.status = 'Failed')
+ * or emits duplicate/unmapped ImportError rowIndex entries.
+ *
+ * @param list<array{rowIndex: mixed, type: mixed}> $errRowTuples
+ * @return array{
+ *     row0Type: string,
+ *     row1Type: string,
+ *     repro: bool,
+ *     outcomeOk: bool,
+ *     totalErrRows: int,
+ *     unmappedErrRows: int,
+ *     duplicateRowIndex: bool
+ * }
+ */
+function reproEvaluateBug61V4Outcome(
+    bool $blocked,
+    ?string $importId,
+    ?string $importStatus,
+    array $errRowTuples,
+    int $updatedCount,
+    int $createdCount,
+    bool $victimUntouched,
+): array {
+    $totalErrRows = 0;
+    $unmappedErrRows = 0;
+    $duplicateRowIndex = false;
+    /** @var array<int, string> $errorTypes */
+    $errorTypes = [];
+
+    foreach ($errRowTuples as $tuple) {
+        $totalErrRows++;
+        $rIdx = $tuple['rowIndex'] ?? null;
+        $rType = $tuple['type'] ?? null;
+        if (is_int($rIdx) && is_string($rType) && in_array($rIdx, [1, 2], true)) {
+            if (array_key_exists($rIdx, $errorTypes)) {
+                $unmappedErrRows++;
+                $duplicateRowIndex = true;
+            } else {
+                $errorTypes[$rIdx] = $rType;
+            }
+        } else {
+            $unmappedErrRows++;
+        }
+    }
+
+    if ($blocked) {
+        return [
+            'row0Type' => 'BLOCKED',
+            'row1Type' => 'BLOCKED',
+            'repro' => !$victimUntouched,
+            'outcomeOk' => true,
+            'totalErrRows' => $totalErrRows,
+            'unmappedErrRows' => $unmappedErrRows,
+            'duplicateRowIndex' => $duplicateRowIndex,
+        ];
+    }
+
+    $row0Type = $errorTypes[1] ?? 'NONE';
+    $row1Type = $errorTypes[2] ?? 'NONE';
+    $repro = ($row0Type !== $row1Type) || ($updatedCount > 0) || ($createdCount > 0) || !$victimUntouched;
+    $allowedUniformTypes = [
+        ImportError::TYPE_NOT_FOUND,
+        ImportError::TYPE_NO_ACCESS,
+        ImportError::TYPE_VALIDATION,
+        'NONE',
+    ];
+    $rowsMatchStatus = ($row0Type === 'NONE' && $totalErrRows === 0)
+        || ($row0Type !== 'NONE' && $totalErrRows === 2 && count($errorTypes) === 2);
+    $validImportAndRows = is_string($importId)
+        && $importId !== ''
+        && $importStatus === ImportEntity::STATUS_COMPLETE
+        && $unmappedErrRows === 0
+        && !$duplicateRowIndex
+        && $rowsMatchStatus;
+    $outcomeOk = $repro
+        || ($validImportAndRows && $row0Type === $row1Type && in_array($row0Type, $allowedUniformTypes, true));
+
+    return [
+        'row0Type' => $row0Type,
+        'row1Type' => $row1Type,
+        'repro' => $repro,
+        'outcomeOk' => $outcomeOk,
+        'totalErrRows' => $totalErrRows,
+        'unmappedErrRows' => $unmappedErrRows,
+        'duplicateRowIndex' => $duplicateRowIndex,
     ];
 }
 

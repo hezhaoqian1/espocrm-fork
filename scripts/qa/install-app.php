@@ -394,14 +394,35 @@ try {
         throw new RuntimeException("Target directory is already installed: {$realTargetDir}");
     }
 
-    $phpRequirements = $installer->getSystemRequirementList('php', true, ['databaseParams' => $databaseParams]);
-    $unmetPhpRequirements = [];
-    foreach ($phpRequirements as $reqName => $reqInfo) {
-        if (is_array($reqInfo) && !($reqInfo['acceptable'] ?? false)) {
-            $actual = isset($reqInfo['actual']) && is_scalar($reqInfo['actual']) ? (string) $reqInfo['actual'] : 'unacceptable';
-            $unmetPhpRequirements[] = "{$reqName} ({$actual})";
+    /**
+     * Validate Installer::getSystemRequirementList() output strictly (fail closed on
+     * non-array, empty list, malformed entries, or non-true `acceptable`).
+     *
+     * @param mixed $requirements
+     * @return list<string>
+     */
+    $evaluateSystemRequirements = static function (mixed $requirements, string $category): array {
+        if (!is_array($requirements) || $requirements === []) {
+            throw new RuntimeException(
+                "Installer::getSystemRequirementList('{$category}') returned empty or invalid {$category} system requirements."
+            );
         }
-    }
+
+        $unmet = [];
+        foreach ($requirements as $reqName => $reqInfo) {
+            if (!is_array($reqInfo) || ($reqInfo['acceptable'] ?? false) !== true) {
+                $actual = is_array($reqInfo) && isset($reqInfo['actual']) && is_scalar($reqInfo['actual'])
+                    ? (string) $reqInfo['actual']
+                    : 'unacceptable';
+                $unmet[] = "{$reqName} ({$actual})";
+            }
+        }
+
+        return $unmet;
+    };
+
+    $phpRequirements = $installer->getSystemRequirementList('php', true, ['databaseParams' => $databaseParams]);
+    $unmetPhpRequirements = $evaluateSystemRequirements($phpRequirements, 'php');
     if ($unmetPhpRequirements !== []) {
         throw new RuntimeException('Unmet required PHP system requirements: ' . implode(', ', $unmetPhpRequirements));
     }
@@ -410,13 +431,7 @@ try {
     $installer->checkDatabaseConnection($databaseParams, true);
 
     $dbRequirements = $installer->getSystemRequirementList('database', true, ['databaseParams' => $databaseParams]);
-    $unmetDbRequirements = [];
-    foreach ($dbRequirements as $reqName => $reqInfo) {
-        if (is_array($reqInfo) && !($reqInfo['acceptable'] ?? false)) {
-            $actual = isset($reqInfo['actual']) && is_scalar($reqInfo['actual']) ? (string) $reqInfo['actual'] : 'unacceptable';
-            $unmetDbRequirements[] = "{$reqName} ({$actual})";
-        }
-    }
+    $unmetDbRequirements = $evaluateSystemRequirements($dbRequirements, 'database');
     if ($unmetDbRequirements !== []) {
         throw new RuntimeException('Unmet required database system requirements: ' . implode(', ', $unmetDbRequirements));
     }
