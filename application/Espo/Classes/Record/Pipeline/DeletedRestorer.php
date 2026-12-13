@@ -34,13 +34,16 @@ use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Record\Deleted\DefaultRestorer;
 use Espo\Core\Record\Deleted\Restorer;
 use Espo\Entities\Pipeline;
+use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\TransactionManager;
 use Espo\Tools\Pipeline\CacheClearer;
 use Espo\Tools\Pipeline\MoveService;
 use RuntimeException;
+use WeakReference;
 
 /**
  * @implements Restorer<Pipeline>
@@ -135,6 +138,14 @@ class DeletedRestorer implements Restorer, EntityManagerAware
             }
 
             if ($alreadyActive) {
+                $syncAttrs = [Attribute::DELETED => false];
+
+                if ($liveOrder !== null) {
+                    $syncAttrs[Pipeline::FIELD_ORDER] = $liveOrder;
+                }
+
+                $this->syncEntityAttributes($entity, $syncAttrs, $txManager);
+
                 return;
             }
 
@@ -165,31 +176,104 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                     ->findOne();
 
                 if ($refreshed !== null) {
-                    $hadOrder = $entity->has(Pipeline::FIELD_ORDER);
-                    $prevOrder = $hadOrder ? $entity->get(Pipeline::FIELD_ORDER) : null;
-                    $prevFetchedOrder = $entity->getFetched(Pipeline::FIELD_ORDER);
-
-                    $txManager->addAfterRollbackCallback(
-                        static function () use ($entity, $hadOrder, $prevOrder, $prevFetchedOrder): void {
-                            if ($hadOrder) {
-                                $entity->set(Pipeline::FIELD_ORDER, $prevOrder);
-                            } else {
-                                $entity->clear(Pipeline::FIELD_ORDER);
-                            }
-
-                            $entity->setFetched(Pipeline::FIELD_ORDER, $prevFetchedOrder);
-                        }
+                    $this->syncEntityAttributes(
+                        $entity,
+                        [Pipeline::FIELD_ORDER => $refreshed->get(Pipeline::FIELD_ORDER)],
+                        $txManager
                     );
-
-                    $refreshedOrder = $refreshed->get(Pipeline::FIELD_ORDER);
-                    $entity->set(Pipeline::FIELD_ORDER, $refreshedOrder);
-                    $entity->setFetched(Pipeline::FIELD_ORDER, $refreshedOrder);
                 }
+            } elseif ($liveOrder !== null) {
+                $this->syncEntityAttributes(
+                    $entity,
+                    [Pipeline::FIELD_ORDER => $liveOrder],
+                    $txManager
+                );
             }
 
             $txManager->addAfterCommitCallback(function (): void {
                 $this->cacheClearer->clear();
             });
         });
+    }
+
+    /**
+     * @param array<string, mixed> $attributes
+     */
+    private function syncEntityAttributes(Entity $entity, array $attributes, TransactionManager $txManager): void
+    {
+        $needsSync = false;
+
+        foreach ($attributes as $attr => $value) {
+            if (
+                !$entity->has($attr) ||
+                $entity->get($attr) !== $value ||
+                !$entity->hasFetched($attr) ||
+                $entity->getFetched($attr) !== $value
+            ) {
+                $needsSync = true;
+
+                break;
+            }
+        }
+
+        if (!$needsSync) {
+            return;
+        }
+
+        $entityRef = WeakReference::create($entity);
+
+        if ($entity instanceof BaseEntity) {
+            $saveState = $entity->captureSaveState();
+
+            $txManager->addAfterRollbackCallback(
+                static function () use ($entityRef, $saveState): void {
+                    $target = $entityRef->get();
+
+                    if ($target instanceof BaseEntity) {
+                        $target->restoreSaveState($saveState);
+                    }
+                }
+            );
+        } else {
+            $prev = [];
+
+            foreach (array_keys($attributes) as $attr) {
+                $had = $entity->has($attr);
+                $hadFetched = $entity->hasFetched($attr);
+                $prev[$attr] = [
+                    'has' => $had,
+                    'value' => $had ? $entity->get($attr) : null,
+                    'hasFetched' => $hadFetched,
+                    'fetched' => $hadFetched ? $entity->getFetched($attr) : null,
+                ];
+            }
+
+            $txManager->addAfterRollbackCallback(
+                static function () use ($entityRef, $prev): void {
+                    $target = $entityRef->get();
+
+                    if ($target === null) {
+                        return;
+                    }
+
+                    foreach ($prev as $attr => $state) {
+                        if ($state['has']) {
+                            $target->set($attr, $state['value']);
+                        } elseif ($target->has($attr)) {
+                            $target->clear($attr);
+                        }
+
+                        if ($state['hasFetched']) {
+                            $target->setFetched($attr, $state['fetched']);
+                        }
+                    }
+                }
+            );
+        }
+
+        foreach ($attributes as $attr => $value) {
+            $entity->set($attr, $value);
+            $entity->setFetched($attr, $value);
+        }
     }
 }

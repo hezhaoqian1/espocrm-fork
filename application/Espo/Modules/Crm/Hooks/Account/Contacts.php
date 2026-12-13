@@ -36,12 +36,14 @@ use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
+use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\Option\RelateOptions;
 use Espo\ORM\Repository\Option\RemoveOptions;
 use Espo\ORM\Repository\Option\UnrelateOptions;
+use stdClass;
 use Throwable;
 use WeakReference;
 
@@ -97,11 +99,12 @@ class Contacts implements AfterRelate, AfterUnrelate, AfterRemove
             return;
         }
 
-        $snapshot = $this->snapshotContactAccountState($contact);
+        $saveState = $contact instanceof BaseEntity ? $contact->captureSaveState() : null;
+        $snapshot = $saveState === null ? $this->snapshotContactAccountState($contact) : null;
         $txManager = $this->entityManager->getTransactionManager();
         $contactRef = WeakReference::create($contact);
         $restored = false;
-        $restore = function () use ($contactRef, $snapshot, &$restored): void {
+        $restore = function () use ($contactRef, $saveState, $snapshot, &$restored): void {
             if ($restored) {
                 return;
             }
@@ -109,7 +112,13 @@ class Contacts implements AfterRelate, AfterUnrelate, AfterRemove
             $restored = true;
             $c = $contactRef->get();
 
-            if ($c !== null) {
+            if ($c === null) {
+                return;
+            }
+
+            if ($c instanceof BaseEntity && $saveState !== null) {
+                $c->restoreSaveState($saveState);
+            } elseif ($snapshot !== null) {
                 $this->restoreContactAccountState($c, $snapshot);
             }
         };
@@ -157,11 +166,12 @@ class Contacts implements AfterRelate, AfterUnrelate, AfterRemove
             return;
         }
 
-        $snapshot = $this->snapshotContactAccountState($contact);
+        $saveState = $contact instanceof BaseEntity ? $contact->captureSaveState() : null;
+        $snapshot = $saveState === null ? $this->snapshotContactAccountState($contact) : null;
         $txManager = $this->entityManager->getTransactionManager();
         $contactRef = WeakReference::create($contact);
         $restored = false;
-        $restore = function () use ($contactRef, $snapshot, &$restored): void {
+        $restore = function () use ($contactRef, $saveState, $snapshot, &$restored): void {
             if ($restored) {
                 return;
             }
@@ -169,7 +179,13 @@ class Contacts implements AfterRelate, AfterUnrelate, AfterRemove
             $restored = true;
             $c = $contactRef->get();
 
-            if ($c !== null) {
+            if ($c === null) {
+                return;
+            }
+
+            if ($c instanceof BaseEntity && $saveState !== null) {
+                $c->restoreSaveState($saveState);
+            } elseif ($snapshot !== null) {
                 $this->restoreContactAccountState($c, $snapshot);
             }
         };
@@ -208,7 +224,7 @@ class Contacts implements AfterRelate, AfterUnrelate, AfterRemove
     }
 
     /**
-     * @return array<string, array{has: bool, value: mixed, fetched: mixed}>
+     * @return array<string, array{has: bool, value: mixed, hasFetched: bool, fetched: mixed}>
      */
     private function snapshotContactAccountState(Entity $contact): array
     {
@@ -224,12 +240,14 @@ class Contacts implements AfterRelate, AfterUnrelate, AfterRemove
         foreach ($attrs as $attr) {
             $has = $contact->has($attr);
             $val = $has ? $contact->get($attr) : null;
-            $fetched = $contact->getFetched($attr);
+            $hasFetched = $contact->hasFetched($attr);
+            $fetched = $hasFetched ? $contact->getFetched($attr) : null;
 
             $snapshot[$attr] = [
                 'has' => $has,
-                'value' => is_object($val) ? clone $val : $val,
-                'fetched' => is_object($fetched) ? clone $fetched : $fetched,
+                'value' => $this->deepCloneValue($val),
+                'hasFetched' => $hasFetched,
+                'fetched' => $this->deepCloneValue($fetched),
             ];
         }
 
@@ -237,24 +255,46 @@ class Contacts implements AfterRelate, AfterUnrelate, AfterRemove
     }
 
     /**
-     * @param array<string, array{has: bool, value: mixed, fetched: mixed}> $snapshot
+     * @param array<string, array{has: bool, value: mixed, hasFetched: bool, fetched: mixed}> $snapshot
      */
     private function restoreContactAccountState(Entity $contact, array $snapshot): void
     {
         foreach ($snapshot as $attr => $state) {
             if ($state['has']) {
-                $val = $state['value'];
-                $contact->set($attr, is_object($val) ? clone $val : $val);
+                $contact->set($attr, $this->deepCloneValue($state['value']));
             } elseif ($contact->has($attr)) {
                 $contact->clear($attr);
             }
 
-            $fetched = $state['fetched'];
-
-            if ($state['has'] || $fetched !== null || $contact->getFetched($attr) !== null) {
-                $contact->setFetched($attr, is_object($fetched) ? clone $fetched : $fetched);
+            if ($state['hasFetched']) {
+                $contact->setFetched($attr, $this->deepCloneValue($state['fetched']));
             }
         }
+    }
+
+    private function deepCloneValue(mixed $value): mixed
+    {
+        if ($value instanceof stdClass) {
+            $copy = (object) [];
+
+            foreach (get_object_vars($value) as $k => $v) {
+                $copy->$k = $this->deepCloneValue($v);
+            }
+
+            return $copy;
+        }
+
+        if (is_array($value)) {
+            $copy = [];
+
+            foreach ($value as $k => $v) {
+                $copy[$k] = $this->deepCloneValue($v);
+            }
+
+            return $copy;
+        }
+
+        return is_object($value) ? clone $value : $value;
     }
 
     private function pruneInMemoryAccountLink(Entity $contact, string $removedAccountId): void

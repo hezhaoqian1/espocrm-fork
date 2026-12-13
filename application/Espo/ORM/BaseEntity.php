@@ -490,13 +490,28 @@ class BaseEntity implements Entity
 
         if (
             $type === AttributeType::FOREIGN_ID ||
-            $type === AttributeType::FOREIGN &&
-            $this->isAttributeHasOneForeignId($attribute)
+            ($type === AttributeType::FOREIGN && $this->isAttributeHasOneForeignId($attribute))
             // @todo Move the logic for hasOne to Espo\Core\ORM\Entity ?
         ) {
-            $this->relations->reset(substr($attribute, 0, -2));
-        } else if ($type === AttributeType::FOREIGN_TYPE) {
+            if (str_ends_with($attribute, 'Id')) {
+                $this->relations->reset(substr($attribute, 0, -2));
+            }
+
+            if ($type === AttributeType::FOREIGN) {
+                $relation = $this->getAttributeParam($attribute, AttributeParam::RELATION);
+
+                if (is_string($relation) && $relation !== '') {
+                    $this->relations->reset($relation);
+                }
+            }
+        } elseif ($type === AttributeType::FOREIGN_TYPE && str_ends_with($attribute, 'Type')) {
             $this->relations->reset(substr($attribute, 0, -4));
+        }
+
+        foreach ($this->relationsDefs as $relationName => $relationDefs) {
+            if (($relationDefs[RelationParam::KEY] ?? null) === $attribute) {
+                $this->relations->reset($relationName);
+            }
         }
     }
 
@@ -504,10 +519,19 @@ class BaseEntity implements Entity
     {
         $type = $this->getAttributeType($attribute);
 
-        return $type === AttributeType::FOREIGN &&
-            $this->getAttributeParam($attribute, AttributeParam::RELATION) === substr($attribute, 0, -2) &&
+        if ($type !== AttributeType::FOREIGN) {
+            return false;
+        }
+
+        $relation = $this->getAttributeParam($attribute, AttributeParam::RELATION);
+
+        return is_string($relation) &&
+            $relation !== '' &&
             $this->getAttributeParam($attribute, AttributeParam::FOREIGN) === Attribute::ID &&
-            str_ends_with($attribute, 'Id');
+            (
+                (str_ends_with($attribute, 'Id') && $relation === substr($attribute, 0, -2)) ||
+                $this->getRelationType($relation) === self::HAS_ONE
+            );
     }
 
     protected function prepareAttributeValue(string $attribute, mixed $value): mixed
@@ -991,6 +1015,30 @@ class BaseEntity implements Entity
         }
 
         return $this->hasInFetchedContainer($attribute);
+    }
+
+    /**
+     * Whether a HAS_ONE relation's foreign ID attribute was explicitly cleared via `clear()`.
+     *
+     * @internal
+     */
+    public function hasClearedHasOneRelation(string $relation): bool
+    {
+        if (isset($this->clearedMap[$relation . 'Id'])) {
+            return true;
+        }
+
+        foreach ($this->clearedMap as $attribute => $ignored) {
+            if (
+                $this->getAttributeType($attribute) === AttributeType::FOREIGN &&
+                $this->getAttributeParam($attribute, AttributeParam::RELATION) === $relation &&
+                $this->getAttributeParam($attribute, AttributeParam::FOREIGN) === Attribute::ID
+            ) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

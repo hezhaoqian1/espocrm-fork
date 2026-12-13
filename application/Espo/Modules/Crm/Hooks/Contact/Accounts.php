@@ -285,7 +285,38 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate, AfterUnrelate
             return;
         }
 
-        $relation->relate($relatedEntity);
+        $saveState = $contact->captureSaveState();
+        $txManager = $this->entityManager->getTransactionManager();
+        $contactRef = WeakReference::create($contact);
+        $restored = false;
+        $restore = static function () use ($contactRef, $saveState, &$restored): void {
+            if ($restored) {
+                return;
+            }
+
+            $restored = true;
+            $c = $contactRef->get();
+
+            if ($c !== null) {
+                $c->restoreSaveState($saveState);
+            }
+        };
+
+        if ($txManager->getLevel() > 0) {
+            $txManager->addAfterRollbackCallback($restore);
+        }
+
+        try {
+            $relation->relate($relatedEntity);
+
+            $accountName = $relatedEntity->has(Field::NAME) ? $relatedEntity->get(Field::NAME) : null;
+            $contact->set('accountName', $accountName);
+            $contact->setFetched('accountName', $accountName);
+        } catch (Throwable $e) {
+            $restore();
+
+            throw $e;
+        }
     }
 
     public function afterUnrelate(
@@ -317,11 +348,11 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate, AfterUnrelate
             return;
         }
 
-        $snapshot = $this->snapshotContactAccountState($contact);
+        $saveState = $contact->captureSaveState();
         $txManager = $this->entityManager->getTransactionManager();
         $contactRef = WeakReference::create($contact);
         $restored = false;
-        $restore = function () use ($contactRef, $snapshot, &$restored): void {
+        $restore = static function () use ($contactRef, $saveState, &$restored): void {
             if ($restored) {
                 return;
             }
@@ -330,7 +361,7 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate, AfterUnrelate
             $c = $contactRef->get();
 
             if ($c !== null) {
-                $this->restoreContactAccountState($c, $snapshot);
+                $c->restoreSaveState($saveState);
             }
         };
 
@@ -366,56 +397,6 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate, AfterUnrelate
             $restore();
 
             throw $e;
-        }
-    }
-
-    /**
-     * @return array<string, array{has: bool, value: mixed, fetched: mixed}>
-     */
-    private function snapshotContactAccountState(Contact $contact): array
-    {
-        $attrs = [
-            Contact::ATTR_ACCOUNT_ID,
-            'accountName',
-            Contact::FIELD_ACCOUNTS . 'Ids',
-            Contact::FIELD_ACCOUNTS . 'Names',
-            Contact::FIELD_ACCOUNTS . 'Columns',
-        ];
-        $snapshot = [];
-
-        foreach ($attrs as $attr) {
-            $has = $contact->has($attr);
-            $val = $has ? $contact->get($attr) : null;
-            $fetched = $contact->getFetched($attr);
-
-            $snapshot[$attr] = [
-                'has' => $has,
-                'value' => is_object($val) ? clone $val : $val,
-                'fetched' => is_object($fetched) ? clone $fetched : $fetched,
-            ];
-        }
-
-        return $snapshot;
-    }
-
-    /**
-     * @param array<string, array{has: bool, value: mixed, fetched: mixed}> $snapshot
-     */
-    private function restoreContactAccountState(Contact $contact, array $snapshot): void
-    {
-        foreach ($snapshot as $attr => $state) {
-            if ($state['has']) {
-                $val = $state['value'];
-                $contact->set($attr, is_object($val) ? clone $val : $val);
-            } elseif ($contact->has($attr)) {
-                $contact->clear($attr);
-            }
-
-            $fetched = $state['fetched'];
-
-            if ($state['has'] || $fetched !== null || $contact->getFetched($attr) !== null) {
-                $contact->setFetched($attr, is_object($fetched) ? clone $fetched : $fetched);
-            }
         }
     }
 

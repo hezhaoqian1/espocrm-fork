@@ -606,8 +606,10 @@ class Import
 
                 $entity = null;
             } elseif (
-                $action === Params::ACTION_CREATE_AND_UPDATE &&
-                ($whereClause[Attribute::ID] ?? null) === ''
+                in_array($action, [Params::ACTION_CREATE_AND_UPDATE, Params::ACTION_UPDATE], true) &&
+                array_key_exists(Attribute::ID, $whereClause) &&
+                is_string($whereClause[Attribute::ID]) &&
+                trim($whereClause[Attribute::ID]) === ''
             ) {
                 $entity = null;
             } else {
@@ -677,7 +679,7 @@ class Import
                 if (
                     array_key_exists(Attribute::ID, $whereClause) &&
                     is_string($whereClause[Attribute::ID]) &&
-                    $whereClause[Attribute::ID] !== '' &&
+                    trim($whereClause[Attribute::ID]) !== '' &&
                     !isset($this->getEditForbiddenAttributeMap()[Attribute::ID])
                 ) {
                     $entity->set(Attribute::ID, $whereClause[Attribute::ID]);
@@ -753,12 +755,8 @@ class Import
             }
         }
 
-        try {
-            $this->processForeignNames($writableAttributeList, $entity);
-            $this->processForeignFields($writableAttributeList, $entity);
-        } catch (ValidationError $e) {
-            $failureList[] = $e->getFailure();
-        }
+        $this->processForeignNames($writableAttributeList, $entity, $failureList);
+        $this->processForeignFields($writableAttributeList, $entity, $failureList);
         $this->syncLinkMultipleIdsFromColumns($entity);
 
         if ($isNew) {
@@ -1050,7 +1048,7 @@ class Import
         $action = $params->getAction() ?? self::DEFAULT_ACTION;
 
         if ($attribute === Attribute::ID) {
-            if ($action === Params::ACTION_CREATE && $value !== '') {
+            if ($action === Params::ACTION_CREATE && trim($value) !== '') {
                 $entity->set(Attribute::ID, $value);
             }
 
@@ -1219,7 +1217,7 @@ class Import
 
         $parsed = $this->parseValue($lookupEntity, $attribute, $rawValue);
 
-        if ($attrType === Entity::JSON_OBJECT || $attrType === Entity::JSON_ARRAY) {
+        if ($parsed !== null && ($attrType === Entity::JSON_OBJECT || $attrType === Entity::JSON_ARRAY)) {
             try {
                 return json_encode($parsed, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
             } catch (JsonException) {
@@ -1474,18 +1472,49 @@ class Import
         $truncated = mb_substr($value, 0, $maxLength, 'UTF-8');
 
         if ($isUrl) {
-            // Avoid bisecting a trailing %XX percent-escape sequence or multi-byte UTF-8 %XX run produced by encodeUrl().
+            // Avoid bisecting a trailing %XX percent-escape sequence or multi-byte UTF-8 %XX run produced by encodeUrl(),
+            // without disturbing intact legacy non-UTF-8 %XX escapes earlier in the URL.
             $truncated = (string) preg_replace('/%[0-9A-Fa-f]?\z/', '', $truncated);
 
-            if (preg_match('/((?:%[0-9A-Fa-f]{2})+)\z/', $truncated, $matches) === 1) {
-                $prefix = substr($truncated, 0, strlen($truncated) - strlen($matches[1]));
-                $tail = $matches[1];
+            $remainder = substr($value, strlen($truncated));
 
-                while ($tail !== '' && !mb_check_encoding(rawurldecode($tail), 'UTF-8')) {
-                    $tail = substr($tail, 0, -3);
+            if (
+                preg_match('/((?:%[0-9A-Fa-f]{2}){1,3})\z/', $truncated, $leftMatch) === 1 &&
+                preg_match('/\A((?:%[0-9A-Fa-f]{2}){1,3})/', $remainder, $rightMatch) === 1
+            ) {
+                $leftBytes = rawurldecode($leftMatch[1]);
+                $rightBytes = rawurldecode($rightMatch[1]);
+                $leftLen = strlen($leftBytes);
+                $rightLen = strlen($rightBytes);
+
+                for ($drop = 1; $drop <= $leftLen; $drop++) {
+                    $leadByte = ord($leftBytes[$leftLen - $drop]);
+
+                    $expectedLen = match (true) {
+                        $leadByte >= 0xC2 && $leadByte <= 0xDF => 2,
+                        $leadByte >= 0xE0 && $leadByte <= 0xEF => 3,
+                        $leadByte >= 0xF0 && $leadByte <= 0xF4 => 4,
+                        default => 0,
+                    };
+
+                    if ($expectedLen === 0 || $drop >= $expectedLen) {
+                        continue;
+                    }
+
+                    $needRight = $expectedLen - $drop;
+
+                    if ($needRight > $rightLen) {
+                        continue;
+                    }
+
+                    $candidate = substr($leftBytes, $leftLen - $drop) . substr($rightBytes, 0, $needRight);
+
+                    if (mb_check_encoding($candidate, 'UTF-8')) {
+                        $truncated = substr($truncated, 0, strlen($truncated) - ($drop * 3));
+
+                        break;
+                    }
                 }
-
-                $truncated = $prefix . $tail;
             }
         }
 
@@ -1907,8 +1936,9 @@ class Import
     /**
      * @param string[] $attributeList
      * @param CoreEntity $entity
+     * @param Failure[] $failureList
      */
-    private function processForeignNames(array $attributeList, CoreEntity $entity): void
+    private function processForeignNames(array $attributeList, CoreEntity $entity, array &$failureList): void
     {
         foreach ($attributeList as $attribute) {
             if (!$entity->hasAttribute($attribute)) {
@@ -1919,7 +1949,11 @@ class Import
                 $entity->getAttributeType($attribute) === Entity::FOREIGN &&
                 $entity->getAttributeParam($attribute, AttributeParam::FOREIGN) === Field::NAME
             ) {
-                $this->processForeignAttribute($entity, $attribute);
+                try {
+                    $this->processForeignAttribute($entity, $attribute);
+                } catch (ValidationError $e) {
+                    $failureList[] = $e->getFailure();
+                }
             }
         }
     }
@@ -1939,8 +1973,9 @@ class Import
     /**
      * @param string[] $attributeList
      * @param CoreEntity $entity
+     * @param Failure[] $failureList
      */
-    private function processForeignFields(array $attributeList, CoreEntity $entity): void
+    private function processForeignFields(array $attributeList, CoreEntity $entity, array &$failureList): void
     {
         foreach ($attributeList as $attribute) {
             if (!$entity->hasAttribute($attribute)) {
@@ -1954,7 +1989,11 @@ class Import
                 $entity->getAttributeParam($attribute, AttributeParam::FOREIGN) !== Field::NAME &&
                 $this->getFieldParam($this->entityType, $attribute, 'relateOnImport')
             ) {
-                $this->processForeignAttribute($entity, $attribute);
+                try {
+                    $this->processForeignAttribute($entity, $attribute);
+                } catch (ValidationError $e) {
+                    $failureList[] = $e->getFailure();
+                }
             }
         }
     }

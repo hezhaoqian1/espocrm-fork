@@ -303,8 +303,16 @@ class RDBRelations implements Relations
             throw new LogicException();
         }
 
-        if (!$this->getEntity()->hasId() && $this->getRelationType($relation) === RelationType::HAS_ONE) {
-            return null;
+        $entity = $this->getEntity();
+
+        if ($this->getRelationType($relation) === RelationType::HAS_ONE) {
+            if (!$entity->hasId()) {
+                return null;
+            }
+
+            if ($entity instanceof BaseEntity && $entity->hasClearedHasOneRelation($relation)) {
+                return null;
+            }
         }
 
         $foreignEntity = $this->getPartiallyLoadedForeignEntity($relation);
