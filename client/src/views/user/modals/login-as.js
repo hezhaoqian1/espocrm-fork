@@ -50,6 +50,9 @@ export default class extends ModalView {
                 $('<span>').text(this.translate('Login')),
             );
 
-        this.url = `?entryPoint=loginAs&anotherUser=${this.options.anotherUser}&username=${this.options.username}`;
+        const anotherUser = encodeURIComponent(this.options.anotherUser ?? '');
+        const username = encodeURIComponent(this.options.username ?? '');
+
+        this.url = `?entryPoint=loginAs&anotherUser=${anotherUser}&username=${username}`;
     }
 }

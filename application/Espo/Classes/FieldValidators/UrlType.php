@@ -60,12 +60,22 @@ class UrlType
             return true;
         }
 
-        if (
+        if (!is_string($value)) {
+            return false;
+        }
+
+        $protocolRequired = (bool) (
             $this->defs
                 ->getEntity($entity->getEntityType())
                 ->tryGetField($field)
                 ?->getParam('protocolRequired')
-        ) {
+        );
+
+        if (!$this->hasAllowedSchemeAndNoControlChars($value, $protocolRequired)) {
+            return false;
+        }
+
+        if ($protocolRequired) {
             return filter_var($value, FILTER_VALIDATE_URL) !== false;
         }
 
@@ -76,8 +86,45 @@ class UrlType
         /** @var string $pattern */
         $pattern = $this->metadata->get(['app', 'regExpPatterns', 'uriOptionalProtocol', 'pattern']);
 
-        $preparedPattern = '/^' . $pattern . '$/';
+        $preparedPattern = '/^' . $pattern . '$/D';
 
         return (bool) preg_match($preparedPattern, $value);
+    }
+
+    private function hasAllowedSchemeAndNoControlChars(string $value, bool $protocolRequired): bool
+    {
+        if ($value === '' || $value !== trim($value)) {
+            return false;
+        }
+
+        if (preg_match('/[\x00-\x1F\x7F]/', $value) === 1) {
+            return false;
+        }
+
+        if (str_starts_with($value, '//')) {
+            return false;
+        }
+
+        if (preg_match('/^([a-zA-Z][a-zA-Z0-9+\-.]*):\/\//', $value, $matches) === 1) {
+            $scheme = strtolower($matches[1]);
+
+            if ($scheme !== 'http' && $scheme !== 'https') {
+                return false;
+            }
+
+            $host = parse_url($value, PHP_URL_HOST);
+
+            return is_string($host) && $host !== '';
+        }
+
+        if ($protocolRequired) {
+            return false;
+        }
+
+        if (preg_match('/^[a-zA-Z][a-zA-Z0-9+\-.]*:/', $value) === 1) {
+            return preg_match('/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+:\d+(?:[\/?#].*)?$/', $value) === 1;
+        }
+
+        return true;
     }
 }

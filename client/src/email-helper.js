@@ -279,9 +279,9 @@ class EmailHelper {
             isHtml: model.get('isHtml'),
         };
 
-        const subject = model.get('name');
+        const subject = model.get('name') || '';
 
-        if (~!subject.toUpperCase().indexOf('FWD:') && ~!subject.toUpperCase().indexOf('FW:')) {
+        if (subject.toUpperCase().indexOf('FWD:') !== 0 && subject.toUpperCase().indexOf('FW:') !== 0) {
             attributes['name'] = 'Fwd: ' + subject;
         }
         else {
@@ -306,11 +306,14 @@ class EmailHelper {
      * @param {Object} attributes
      */
     addForwardBodyAttributes(model, attributes) {
+        const isHtml = Boolean(model.get('isHtml'));
+        const escape = value => isHtml ? Handlebars.Utils.escapeExpression(value ?? '') : (value ?? '');
+
         let prepending = '';
 
-        if (model.get('isHtml')) {
+        if (isHtml) {
             prepending = '<br>' + '------' +
-                this.language.translate('Forwarded message', 'labels', 'Email') + '------';
+                escape(this.language.translate('Forwarded message', 'labels', 'Email')) + '------';
         }
         else {
             prepending = '\n\n' + '------' +
@@ -321,16 +324,16 @@ class EmailHelper {
 
         if (model.get('from')) {
             const from = model.get('from');
-            let line = this.language.translate('from', 'fields', 'Email') + ': ';
+            let line = escape(this.language.translate('from', 'fields', 'Email')) + ': ';
 
             const nameHash = model.get('nameHash') || {};
 
-            if (from in nameHash) {
-                line += nameHash[from] + ' ';
+            if (Object.prototype.hasOwnProperty.call(nameHash, from) && nameHash[from]) {
+                line += escape(nameHash[from]) + ' ';
             }
 
-            if (model.get('isHtml')) {
-                line += '&lt;' + from + '&gt;';
+            if (isHtml) {
+                line += '&lt;' + escape(from) + '&gt;';
             }
             else {
                 line += '<' + from + '>';
@@ -340,22 +343,22 @@ class EmailHelper {
         }
 
         if (model.get('dateSent')) {
-            let line = this.language.translate('dateSent', 'fields', 'Email') + ': ';
-            line += this.dateTime.toDisplay(model.get('dateSent'));
+            let line = escape(this.language.translate('dateSent', 'fields', 'Email')) + ': ';
+            line += escape(this.dateTime.toDisplay(model.get('dateSent')));
 
             list.push(line);
         }
 
         if (model.get('name')) {
-            let line = this.language.translate('subject', 'fields', 'Email') + ': ';
+            let line = escape(this.language.translate('subject', 'fields', 'Email')) + ': ';
 
-            line += model.get('name');
+            line += escape(model.get('name'));
 
             list.push(line);
         }
 
         if (model.get('to')) {
-            let line = this.language.translate('to', 'fields', 'Email') + ': ';
+            let line = escape(this.language.translate('to', 'fields', 'Email')) + ': ';
 
             const partList = [];
 
@@ -363,12 +366,12 @@ class EmailHelper {
                 const nameHash = model.get('nameHash') || {};
                 let line = '';
 
-                if (to in nameHash) {
-                    line += nameHash[to] + ' ';
+                if (Object.prototype.hasOwnProperty.call(nameHash, to) && nameHash[to]) {
+                    line += escape(nameHash[to]) + ' ';
                 }
 
-                if (model.get('isHtml')) {
-                    line += '&lt;' + to + '&gt;';
+                if (isHtml) {
+                    line += '&lt;' + escape(to) + '&gt;';
                 }
                 else {
                     line += '<' + to + '>';
@@ -383,7 +386,7 @@ class EmailHelper {
         }
 
         list.forEach(line => {
-            if (model.get('isHtml')) {
+            if (isHtml) {
                 prepending += '<br>' + line;
             }
             else {
@@ -391,8 +394,8 @@ class EmailHelper {
             }
         });
 
-        if (model.get('isHtml')) {
-            const body = model.get('body');
+        if (isHtml) {
+            const body = model.get('body') || '';
 
             attributes['body'] = prepending + '<br><br>' + body;
         }
@@ -416,8 +419,8 @@ class EmailHelper {
 
         let name = value.replace(/<(.*)>/, '').trim();
 
-        if (name.charAt(0) === '"' && name.charAt(name.length - 1) === '"') {
-            name = name.slice(1, name.length - 2);
+        if (name.length >= 2 && name.charAt(0) === '"' && name.charAt(name.length - 1) === '"') {
+            name = name.slice(1, -1);
         }
 
         return name;
@@ -472,20 +475,25 @@ class EmailHelper {
         let fromName = model.get('fromName');
 
         if (!fromName && model.get('from')) {
-            fromName = (model.get('nameHash') || {})[model.get('from')];
+            const nameHash = model.get('nameHash') || {};
+            const from = model.get('from');
 
-            if (fromName) {
-                replyHeadString += ', ' + fromName;
+            if (Object.prototype.hasOwnProperty.call(nameHash, from)) {
+                fromName = nameHash[from];
             }
+        }
+
+        if (fromName) {
+            replyHeadString += ', ' + fromName;
         }
 
         replyHeadString += ':';
 
         if (model.get('isHtml')) {
-            const body = model.get('body');
+            const body = model.get('body') || '';
 
             attributes['body'] = `<p data-quote-start="true"><br></p>` +
-                `<p>${replyHeadString}</p><blockquote>${body}</blockquote>`;
+                `<p>${Handlebars.Utils.escapeExpression(replyHeadString)}</p><blockquote>${body}</blockquote>`;
 
             return;
         }

@@ -58,7 +58,7 @@ class EmailComposeRecordView extends EditRecordView {
             !this.model.attributes.isHtml &&
             this.getPreferences().get('emailReplyForceHtml')
         ) {
-            this.initialBody = (this.initialBody || '').replace(/\n/g, '<br>') || null;
+            this.initialBody = this.plainToHtml(this.initialBody || '') || null;
             this.initialIsHtml = true;
         }
 
@@ -109,9 +109,7 @@ class EmailComposeRecordView extends EditRecordView {
             bodyPlain = bodyPlain.replace(/ /g, '');
             bodyPlain = bodyPlain.replace(/\n/g, '');
 
-            const $div = $('<div>').html(bodyPlain);
-
-            bodyPlain = $div.text();
+            bodyPlain = this.extractPlainText(bodyPlain);
 
             if (bodyPlain !== '' && this.isBodyChanged) {
                 this.confirm({
@@ -237,9 +235,7 @@ class EmailComposeRecordView extends EditRecordView {
     getPlainTextSignature() {
         let value = this.getSignature().replace(/<br\s*\/?>/mg, '\n');
 
-        value = $('<div>').html(value).text();
-
-        return value;
+        return this.extractPlainText(value);
     }
 
     afterSave() {
@@ -283,18 +279,30 @@ class EmailComposeRecordView extends EditRecordView {
 
         value = value.replace(/<\/p\s*\/?>/mg, '\n\n');
 
-        const $div = $('<div>').html(value);
+        return this.extractPlainText(value, true);
+    }
 
-        $div.find('style').remove();
-        $div.find('link[ref="stylesheet"]').remove();
+    extractPlainText(html, stripNonTextElements = false) {
+        const inertDoc = document.implementation.createHTMLDocument('');
+        const div = inertDoc.createElement('div');
+        div.innerHTML = html || '';
 
-        value =  $div.text();
+        const selector = stripNonTextElements
+            ? 'style, script, link[rel="stylesheet"]'
+            : 'style, script';
 
-        return value;
+        div.querySelectorAll(selector).forEach(el => el.remove());
+
+        return div.textContent || '';
     }
 
     plainToHtml(html) {
         html = html || '';
+
+        // noinspection SpellCheckingInspection
+        html = html.replace(/\?entryPoint=attachment/g, '?entryPoint=%61ttachment');
+
+        html = this.getHelper().escapeString(html);
 
         return html.replace(/\n/g, '<br>');
     }

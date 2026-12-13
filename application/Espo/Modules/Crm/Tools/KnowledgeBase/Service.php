@@ -30,6 +30,8 @@
 namespace Espo\Modules\Crm\Tools\KnowledgeBase;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\GlobalRestriction;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
@@ -45,6 +47,7 @@ use Espo\ORM\EntityManager;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Tools\Attachment\AccessChecker as AttachmentAccessChecker;
 use Espo\Tools\Attachment\FieldData;
+use stdClass;
 
 class Service
 {
@@ -141,6 +144,8 @@ class Service
             throw new Forbidden();
         }
 
+        $this->checkOrderEditAccess();
+
         $currentIndex = $entity->getOrder();
 
         if (!is_int($currentIndex)) {
@@ -172,7 +177,17 @@ class Service
             return;
         }
 
-        $entity->set('order', $previousEntity->getOrder());
+        if (!$this->acl->checkEntityEdit($previousEntity)) {
+            throw new Forbidden();
+        }
+
+        $previousOrder = $previousEntity->getOrder();
+
+        if (!is_int($previousOrder)) {
+            throw new Error();
+        }
+
+        $entity->set('order', $previousOrder);
 
         $previousEntity->set('order', $currentIndex);
 
@@ -199,6 +214,8 @@ class Service
             throw new Forbidden();
         }
 
+        $this->checkOrderEditAccess();
+
         $currentIndex = $entity->getOrder();
 
         if (!is_int($currentIndex)) {
@@ -230,7 +247,17 @@ class Service
             return;
         }
 
-        $entity->set('order', $nextEntity->getOrder());
+        if (!$this->acl->checkEntityEdit($nextEntity)) {
+            throw new Forbidden();
+        }
+
+        $nextOrder = $nextEntity->getOrder();
+
+        if (!is_int($nextOrder)) {
+            throw new Error();
+        }
+
+        $entity->set('order', $nextOrder);
 
         $nextEntity->set('order', $currentIndex);
 
@@ -256,6 +283,8 @@ class Service
         if (!$this->acl->checkEntityEdit($entity)) {
             throw new Forbidden();
         }
+
+        $this->checkOrderEditAccess();
 
         $currentIndex = $entity->getOrder();
 
@@ -288,7 +317,13 @@ class Service
             return;
         }
 
-        $entity->set('order', $previousEntity->getOrder() - 1);
+        $previousOrder = $previousEntity->getOrder();
+
+        if (!is_int($previousOrder)) {
+            throw new Error();
+        }
+
+        $entity->set('order', $previousOrder - 1);
 
         $this->entityManager->saveEntity($entity, [SaveOption::SILENT => true]);
     }
@@ -311,6 +346,8 @@ class Service
         if (!$this->acl->checkEntityEdit($entity)) {
             throw new Forbidden();
         }
+
+        $this->checkOrderEditAccess();
 
         $currentIndex = $entity->getOrder();
 
@@ -343,8 +380,112 @@ class Service
             return;
         }
 
-        $entity->set('order', $nextEntity->getOrder() + 1);
+        $nextOrder = $nextEntity->getOrder();
+
+        if (!is_int($nextOrder)) {
+            throw new Error();
+        }
+
+        $entity->set('order', $nextOrder + 1);
 
         $this->entityManager->saveEntity($entity, [SaveOption::SILENT => true]);
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function checkOrderEditAccess(): void
+    {
+        $scope = KnowledgeBaseArticle::ENTITY_TYPE;
+
+        if (
+            in_array('order', $this->acl->getScopeForbiddenFieldList($scope, Table::ACTION_READ), true) ||
+            in_array('order', $this->acl->getScopeForbiddenAttributeList($scope, Table::ACTION_READ), true)
+        ) {
+            throw new Forbidden();
+        }
+
+        $isFieldEditForbidden = in_array(
+            'order',
+            $this->acl->getScopeForbiddenFieldList($scope, Table::ACTION_EDIT),
+            true
+        );
+        $isAttributeEditForbidden = in_array(
+            'order',
+            $this->acl->getScopeForbiddenAttributeList($scope, Table::ACTION_EDIT),
+            true
+        );
+
+        if (!$isFieldEditForbidden && !$isAttributeEditForbidden) {
+            return;
+        }
+
+        // `entityAcl/KnowledgeBaseArticle.json` marks `order` as `readOnly: true` to block
+        // direct generic record edits while still allowing dedicated reordering actions.
+        // Reject unless the edit restriction originates solely from global `readOnly` metadata.
+        $isFieldReadOnlyRestricted = !$isFieldEditForbidden || in_array(
+            'order',
+            $this->acl->getScopeRestrictedFieldList($scope, GlobalRestriction::TYPE_READ_ONLY),
+            true
+        );
+        $isAttributeReadOnlyRestricted = !$isAttributeEditForbidden || in_array(
+            'order',
+            $this->acl->getScopeRestrictedAttributeList($scope, GlobalRestriction::TYPE_READ_ONLY),
+            true
+        );
+
+        if (!$isFieldReadOnlyRestricted || !$isAttributeReadOnlyRestricted) {
+            throw new Forbidden();
+        }
+
+        $strictTypeList = [GlobalRestriction::TYPE_FORBIDDEN];
+
+        if (!$this->acl->checkAdmin()) {
+            $strictTypeList[] = GlobalRestriction::TYPE_ONLY_ADMIN;
+            $strictTypeList[] = GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY;
+        }
+
+        if (
+            in_array('order', $this->acl->getScopeRestrictedFieldList($scope, $strictTypeList), true) ||
+            in_array('order', $this->acl->getScopeRestrictedAttributeList($scope, $strictTypeList), true)
+        ) {
+            throw new Forbidden();
+        }
+
+        $mapData = $this->acl->getMapData();
+
+        $fieldTable = $mapData->fieldTable ?? null;
+        $scopeFieldTable = $fieldTable instanceof stdClass ? ($fieldTable->$scope ?? null) : null;
+        $orderFieldAccess = $scopeFieldTable instanceof stdClass ? ($scopeFieldTable->order ?? null) : null;
+
+        if (
+            $orderFieldAccess instanceof stdClass &&
+            (
+                ($orderFieldAccess->edit ?? null) === Table::LEVEL_NO ||
+                ($orderFieldAccess->read ?? null) === Table::LEVEL_NO
+            )
+        ) {
+            throw new Forbidden();
+        }
+
+        $quickAccess = $mapData->fieldTableQuickAccess ?? null;
+        $scopeQuickAccess = $quickAccess instanceof stdClass ? ($quickAccess->$scope ?? null) : null;
+
+        if ($scopeQuickAccess instanceof stdClass) {
+            $quickFields = $scopeQuickAccess->fields ?? null;
+            $quickFieldsEdit = $quickFields instanceof stdClass ? ($quickFields->edit ?? null) : null;
+            $quickEditNoFields = $quickFieldsEdit instanceof stdClass ? ($quickFieldsEdit->no ?? []) : [];
+
+            $quickAttributes = $scopeQuickAccess->attributes ?? null;
+            $quickAttributesEdit = $quickAttributes instanceof stdClass ? ($quickAttributes->edit ?? null) : null;
+            $quickEditNoAttributes = $quickAttributesEdit instanceof stdClass ? ($quickAttributesEdit->no ?? []) : [];
+
+            if (
+                (is_array($quickEditNoFields) && in_array('order', $quickEditNoFields, true)) ||
+                (is_array($quickEditNoAttributes) && in_array('order', $quickEditNoAttributes, true))
+            ) {
+                throw new Forbidden();
+            }
+        }
     }
 }

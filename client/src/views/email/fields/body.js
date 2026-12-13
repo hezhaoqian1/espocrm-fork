@@ -134,8 +134,9 @@ class EmailBodyFieldView extends WysiwygFieldView {
 
             this.listenToOnce(view, 'insert', /** string */string => {
                 if (this.$summernote) {
-                    if (string.includes('\n')) {
-                        string = string.replace(/\r\n|\r|\n/g, '<br>');
+                    if (/\r|\n/.test(string)) {
+                        string = this.getHelper().escapeString(string)
+                            .replace(/\r\n|\r|\n/g, '<br>');
                         const html = '<p>' + string + '</p>';
 
                         this.$summernote.summernote('editor.pasteHTML', html);
@@ -183,8 +184,17 @@ class EmailBodyFieldView extends WysiwygFieldView {
      * @return {string}
      */
     processQuotePart(contents, isEdit) {
-        const container = document.createElement('div');
+        if (!contents) {
+            return contents;
+        }
+
+        const inertDoc = document.implementation.createHTMLDocument('');
+        const container = inertDoc.createElement('div');
         container.innerHTML = contents;
+
+        container.querySelectorAll('script, style, link[rel~="stylesheet" i]').forEach(el => {
+            el.remove();
+        });
 
         let selector = `:scope > [data-quote-start="true"]`;
 
@@ -197,12 +207,8 @@ class EmailBodyFieldView extends WysiwygFieldView {
         let element = container.querySelector(selector);
 
         if (!element) {
-            return contents;
+            return container.innerHTML;
         }
-
-        container.querySelectorAll('style, link[ref="stylesheet"]').forEach(element => {
-            element.parentElement.removeChild(element);
-        });
 
         this.replyPart = '';
         /** @type {HTMLElement[]} */
@@ -215,7 +221,7 @@ class EmailBodyFieldView extends WysiwygFieldView {
             element = element.nextElementSibling;
         }
 
-        removeList.forEach(element => element.parentElement.removeChild(element));
+        removeList.forEach(el => el.remove());
 
         if (isEdit) {
             this.element.appendChild(this.createShowQuotePartButton());

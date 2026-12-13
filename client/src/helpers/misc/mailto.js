@@ -71,28 +71,48 @@ class MailtoHelper {
     composeLink(attributes) {
         let link = 'mailto:';
 
-        link += (attributes.to || '').split(';').join(',');
+        const toList = (attributes.to || '')
+            .split(';')
+            .map(item => item.trim())
+            .filter(item => item !== '')
+            .map(item => encodeURIComponent(item).replace(/%40/g, '@'));
+
+        link += toList.join(',');
 
         const params = {};
 
         if (attributes.cc) {
-            params.cc = attributes.cc.split(';').join(',');
+            const ccList = attributes.cc
+                .split(';')
+                .map(item => item.trim())
+                .filter(item => item !== '');
+
+            if (ccList.length) {
+                params.cc = ccList.join(',');
+            }
         }
 
-        let bcc = this.config.get('outboundEmailBccAddress');
+        const bccParts = [];
+        const configBcc = this.config.get('outboundEmailBccAddress');
+
+        if (configBcc) {
+            bccParts.push(configBcc);
+        }
 
         if (attributes.bcc) {
-            if (!bcc) {
-                bcc = '';
-            } else {
-                bcc += ';';
-            }
-
-            bcc += attributes.bcc;
+            bccParts.push(attributes.bcc);
         }
 
-        if (bcc) {
-            params.bcc = bcc.split(';').join(',');
+        if (bccParts.length) {
+            const bccList = bccParts
+                .join(';')
+                .split(';')
+                .map(item => item.trim())
+                .filter(item => item !== '');
+
+            if (bccList.length) {
+                params.bcc = bccList.join(',');
+            }
         }
 
         if (attributes.name) {
@@ -141,18 +161,61 @@ class MailtoHelper {
     htmlToPlain(text) {
         text = text || '';
 
-        let value = text.replace(/<br\s*\/?>/mg, '\n');
+        const inertDoc = document.implementation.createHTMLDocument('');
+        const div = inertDoc.createElement('div');
+        div.innerHTML = text;
 
-        value = value.replace(/<\/p\s*\/?>/mg, '\n\n');
+        div.querySelectorAll('script, style, link[rel~="stylesheet" i]').forEach(element => {
+            element.remove();
+        });
 
-        const $div = $('<div>').html(value);
+        let result = '';
 
-        $div.find('style').remove();
-        $div.find('link[ref="stylesheet"]').remove();
+        const walk = node => {
+            if (node.nodeType === Node.TEXT_NODE) {
+                result += node.nodeValue || '';
 
-        value =  $div.text();
+                return;
+            }
 
-        return value;
+            if (node.nodeType !== Node.ELEMENT_NODE) {
+                return;
+            }
+
+            const tagName = node.tagName.toLowerCase();
+
+            if (tagName === 'br') {
+                result += '\n';
+
+                return;
+            }
+
+            if (tagName === 'div' || tagName === 'p') {
+                if (result !== '' && !result.endsWith('\n')) {
+                    result += '\n';
+                }
+
+                Array.from(node.childNodes).forEach(walk);
+
+                if (result !== '') {
+                    if (tagName === 'p') {
+                        if (!result.endsWith('\n\n')) {
+                            result += result.endsWith('\n') ? '\n' : '\n\n';
+                        }
+                    } else if (!result.endsWith('\n')) {
+                        result += '\n';
+                    }
+                }
+
+                return;
+            }
+
+            Array.from(node.childNodes).forEach(walk);
+        };
+
+        Array.from(div.childNodes).forEach(walk);
+
+        return result;
     }
 }
 

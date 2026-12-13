@@ -251,7 +251,7 @@ class ComposeEmailModalView extends EditModalView {
             this.$el.find('button[data-name="cancel"]').html(this.translate('Close'));
         };
 
-        editView.once('after:save', () => afterSave());
+        editView.once('after:save', afterSave);
 
         editView.once('cancel:save', () => {
             this.enableButton('send');

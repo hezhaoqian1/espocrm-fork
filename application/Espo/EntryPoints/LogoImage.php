@@ -32,7 +32,8 @@ namespace Espo\EntryPoints;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\EntryPoint\Traits\NoAuth;
-use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\NotFoundSilent;
 use Espo\Entities\Portal;
 use Espo\Entities\Settings;
 
@@ -55,12 +56,16 @@ class LogoImage extends Image
         $id = $request->getQueryParam('id');
         $size = $request->getQueryParam('size') ?? null;
 
+        if ($size !== null && $size !== '' && !array_key_exists($size, $this->getSizes())) {
+            throw new BadRequest("Bad size.");
+        }
+
         if (!$id) {
             $id = $this->config->get(Settings::FIELD_COMPANY_LOGO . 'Id');
         }
 
-        if (!$id) {
-            throw new NotFound("No ID.");
+        if (!is_string($id) || $id === '') {
+            throw new NotFoundSilent("No ID.");
         }
 
         $this->show(

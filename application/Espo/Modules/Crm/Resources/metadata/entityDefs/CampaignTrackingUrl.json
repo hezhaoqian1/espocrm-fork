@@ -6,6 +6,7 @@
         },
         "url": {
             "type": "url",
+            "protocolRequired": true,
             "tooltip": true
         },
         "urlToUse": {

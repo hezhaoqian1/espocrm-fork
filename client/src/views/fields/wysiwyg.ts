@@ -662,7 +662,7 @@ class WysiwygFieldView <
 
         // The same sanitizing in the email body field.
         this.$summernote.find('style').remove();
-        this.$summernote.find('link[ref="stylesheet"]').remove();
+        this.$summernote.find('link[rel="stylesheet"]').remove();
 
         const keyMap = Utils.cloneDeep(summernote.options.keyMap);
 
@@ -825,8 +825,13 @@ class WysiwygFieldView <
     }
 
     protected htmlToPlain(html: string): string {
-        const div = document.createElement('div');
-        div.innerHTML = html;
+        const inertDoc = document.implementation.createHTMLDocument('');
+        const div = inertDoc.createElement('div');
+        div.innerHTML = html || '';
+
+        div.querySelectorAll('style, script, link[rel~="stylesheet" i]').forEach(el => {
+            el.remove();
+        });
 
         function processNode(node: Node | HTMLElement): string {
             if (node.nodeType === Node.TEXT_NODE) {
@@ -834,19 +839,44 @@ class WysiwygFieldView <
             }
 
             if (node.nodeType === Node.ELEMENT_NODE) {
-                if (node instanceof HTMLAnchorElement) {
-                    if (node.textContent === node.href) {
-                        return node.href;
+                const tagName = (node as HTMLElement).tagName.toLowerCase();
+
+                if (tagName === 'a' && typeof (node as HTMLAnchorElement).href === 'string') {
+                    const anchor = node as HTMLAnchorElement;
+                    const rawHref = (anchor.getAttribute('href') || '').trim();
+
+                    if (rawHref === '') {
+                        return Array.from(anchor.childNodes).map(processNode).join('');
                     }
 
-                    return `${node.textContent} (${node.href})`;
+                    let resolvedHref = rawHref;
+
+                    if (!rawHref.startsWith('#')) {
+                        try {
+                            resolvedHref = new URL(rawHref, document.baseURI).href;
+                        } catch (e) {
+                            resolvedHref = rawHref;
+                        }
+                    }
+
+                    const text = anchor.textContent || '';
+
+                    if (!resolvedHref) {
+                        return text;
+                    }
+
+                    if (text === resolvedHref) {
+                        return resolvedHref;
+                    }
+
+                    return `${text} (${resolvedHref})`;
                 }
 
-                if (node instanceof HTMLQuoteElement) {
-                    return `> ${node.textContent.trim()}`;
+                if (tagName === 'blockquote') {
+                    return `> ${(node.textContent || '').trim()}`;
                 }
 
-                switch ((node as HTMLElement).tagName.toLowerCase()) {
+                switch (tagName) {
                     case 'br':
                     case 'p':
                     case 'div':

@@ -159,18 +159,52 @@ class ViewHelper {
             }
         });
 
+        const decodeCssEscapes = str => str.replace(
+            /\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[\t\n\f\r ])?|([\s\S]))/g,
+            (_, hex, char) => {
+                if (hex !== undefined) {
+                    const codePoint = parseInt(hex, 16);
+
+                    if (
+                        codePoint === 0 ||
+                        codePoint > 0x10ffff ||
+                        (codePoint >= 0xd800 && codePoint <= 0xdfff)
+                    ) {
+                        return '\uFFFD';
+                    }
+
+                    return String.fromCodePoint(codePoint);
+                }
+
+                return char;
+            }
+        );
+
         DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
             if (data.attrName === 'style') {
                 const style = data.attrValue
+                    .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ' ')
                     .split(';')
                     .map(s => s.trim())
                     .filter(rule => {
-                        const [property, value] = rule.split(':')
-                            .map(s => s.trim().toLowerCase());
+                        const colonIndex = rule.indexOf(':');
+
+                        if (colonIndex === -1) {
+                            return true;
+                        }
+
+                        const property = decodeCssEscapes(rule.slice(0, colonIndex))
+                            .trim()
+                            .toLowerCase();
+                        const value = decodeCssEscapes(rule.slice(colonIndex + 1))
+                            .trim()
+                            .replace(/\s*!\s*important\s*$/i, '')
+                            .trim()
+                            .toLowerCase();
 
                         if (
                             property === 'position' &&
-                            ['absolute', 'fixed', 'sticky'].includes(value)
+                            !['static', 'relative', 'inherit', 'initial', 'unset', 'revert', 'revert-layer'].includes(value)
                         ) {
                             return false;
                         }
@@ -349,6 +383,8 @@ class ViewHelper {
      */
     _registerHandlebarsHelpers() {
         Handlebars.registerHelper('img', img => {
+            img = Handlebars.Utils.escapeExpression(String(img ?? ''));
+
             return new Handlebars.SafeString(`<img src="img/${img}" alt="img">`);
         });
 
@@ -572,8 +608,8 @@ class ViewHelper {
                 .html(html);
 
             link ?
-                $button.href(link) :
-                $button.attr('type', 'button')
+                $button.attr('href', link) :
+                $button.attr('type', 'button');
 
             if (options.hash.disabled) {
                 $button.attr('disabled', 'disabled');
@@ -814,14 +850,14 @@ class ViewHelper {
             FORBID_ATTR: ViewHelper.FORBIDDEN_ATTRIBUTES,
         }).toString();
 
+        text = text.replace(
+            /<a href="mailto:([^"]*)"/gmi,
+            '<a role="button" class="selectable" data-email-address="$1" data-action="mailTo"'
+        );
+
         if (options.linksInNewTab) {
             text = text.replace(/<a href=/gm, '<a target="_blank" rel="noopener noreferrer" href=');
         }
-
-        text = text.replace(
-            /<a href="mailto:([^"]*)"/gm,
-            '<a role="button" class="selectable" data-email-address="$1" data-action="mailTo"'
-        );
 
         return new Handlebars.SafeString(text);
     }

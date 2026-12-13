@@ -64,12 +64,16 @@ export default class StreamPostFieldView extends TextFieldView {
         }
 
         items.forEach(item => {
+            if (!item) {
+                return;
+            }
+
             const name = mentionData[item].name;
             const id = mentionData[item].id;
 
             const part = `[${name}](#User/view/${id})`;
 
-            text = text.replace(new RegExp(item, 'g'), part);
+            text = text.replaceAll(item, () => part);
         });
 
         let html = this.getHelper().transformMarkdownText(text).toString();
@@ -78,6 +82,11 @@ export default class StreamPostFieldView extends TextFieldView {
 
         items.forEach(item => {
             const id = mentionData[item].id;
+
+            if (!id) {
+                return;
+            }
+
             const url = `#User/view/${id}`;
 
             const avatarHtml = this.getHelper().getAvatarHtml(id, 'small', 16, 'avatar-link');
@@ -88,7 +97,11 @@ export default class StreamPostFieldView extends TextFieldView {
 
             const img = new DOMParser().parseFromString(avatarHtml, 'text/html').body.childNodes[0];
 
-            body.querySelectorAll(`a[href="${url}"]`).forEach(a => {
+            if (!img) {
+                return;
+            }
+
+            body.querySelectorAll(`a[href="${CSS.escape(url)}"]`).forEach(a => {
                 if (id === this.getUser().id) {
                     a.classList.add('text-warning');
                 } else {

@@ -45,7 +45,7 @@ class EmailFromAddressVarchar extends BaseFieldView {
 
     emailAddressRegExp = new RegExp(
         /^[-!#$%&'*+/=?^_`{|}~A-Za-z0-9]+(?:\.[-!#$%&'*+/=?^_`{|}~A-Za-z0-9]+)*/.source +
-        /@([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z0-9][A-Za-z0-9-]*[A-Za-z0-9]/.source
+        /@([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z0-9][A-Za-z0-9-]*[A-Za-z0-9]$/.source
     )
 
     setup() {
@@ -408,8 +408,8 @@ class EmailFromAddressVarchar extends BaseFieldView {
                 $ul.append(`<li class="divider"></li>`)
             }
 
-            const url = '#EmailFilter/create?from=' + encodeURI(address) +
-                '&returnUrl=' + encodeURI(this.getRouter().getCurrentUrl());
+            const url = '#EmailFilter/create?from=' + encodeURIComponent(address) +
+                '&returnUrl=' + encodeURIComponent(this.getRouter().getCurrentUrl());
 
             $ul.append(
                 $('<li>')

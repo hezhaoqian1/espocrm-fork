@@ -50,8 +50,12 @@ class PostMyReactions implements Action
 
     public function process(Request $request): Response
     {
-        $id = $request->getRouteParam('id') ?? throw new BadRequest();
-        $type = $request->getRouteParam('type') ?? throw new BadRequest();
+        $id = $request->getRouteParam('id');
+        $type = $request->getRouteParam('type');
+
+        if ($id === null || $id === '' || $type === null || $type === '') {
+            throw new BadRequest();
+        }
 
         $note = $this->entityProvider->getByClass(Note::class, $id);
 

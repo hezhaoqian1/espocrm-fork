@@ -37,12 +37,15 @@ class ViewMapModalView extends ModalView {
     setup() {
         const field = this.options.field;
 
-        const url = '#AddressMap/view/' + this.model.entityType + '/' + this.model.id + '/' + field;
+        const url = '#AddressMap/view/' +
+            encodeURIComponent(this.model.entityType) + '/' +
+            encodeURIComponent(this.model.id) + '/' +
+            encodeURIComponent(field);
         const fieldLabel = this.translate(field, 'fields', this.model.entityType);
 
         this.headerElement =
             $('<a>')
-                .attr('href', '#' + url)
+                .attr('href', url)
                 .text(fieldLabel)
                 .get(0);
 

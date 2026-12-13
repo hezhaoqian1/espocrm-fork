@@ -189,7 +189,7 @@ class ArrayFieldAddModalView extends ModalView {
         }
 
         this.optionList.forEach(item => {
-            const $row = this.$el.find(`ul .list-group-item[data-name="${item}"]`);
+            const $row = this.$el.find(`ul .list-group-item[data-name="${CSS.escape(item)}"]`);
 
             if (!~matchedList.indexOf(item)) {
                 $row.addClass('hidden');

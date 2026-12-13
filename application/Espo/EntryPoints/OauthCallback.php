@@ -48,6 +48,13 @@ class OauthCallback implements EntryPoint
             doesn't match the URL specified at Administration > Settings > Site URL.
             EOF;
 
+        $response->setHeader('Content-Type', 'text/plain; charset=UTF-8');
+        $response->setHeader('X-Content-Type-Options', 'nosniff');
+        $response->setHeader('Cache-Control', 'no-store');
+        $response->setHeader('Pragma', 'no-cache');
+        $response->setHeader('Referrer-Policy', 'no-referrer');
+        $response->setHeader('X-Frame-Options', 'DENY');
+        $response->setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
         $response->writeBody($text);
     }
 }

@@ -31,6 +31,7 @@ namespace Espo\Tools\Layout;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\DataManager;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
@@ -47,6 +48,7 @@ use Espo\ORM\Defs\Params\RelationParam;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\LayoutManager\LayoutManager;
 
+use JsonException;
 use stdClass;
 
 class Service
@@ -107,67 +109,161 @@ class Service
             }
         } catch (NotImplemented) {}
 
-        $data = null;
-
+        $effectiveName = $this->getEffectiveLayoutName($name);
         $layoutSetId = $this->getUserLayoutSetId();
-
-        if ($layoutSetId) {
-            $nameReal = $name;
-
-            if (
-                $this->user->isPortal() &&
-                str_ends_with($name, 'Portal')
-            ) {
-                $nameReal = substr($name, 0, -6);
-            }
-
-            $layout = $this->getRecordFromSet($scope, $nameReal, $layoutSetId, true);
-
-            $data = $layout?->getData();
-        }
-
-        if (!$data) {
-            $dataString = $this->layoutProvider->get($scope, $name) ?? 'null';
-
-            $data = Json::decode($dataString);
-        }
+        $data = $this->resolveLayoutData($scope, $name, $layoutSetId);
 
         if (is_null($data)) {
             throw new NotFound("Layout $scope:$name is not found.");
         }
 
+        $isAdmin = $this->user->isEffectiveAdmin() && !$this->user->isPortal();
+
         if (
-            !$this->user->isEffectiveAdmin() &&
-            $name === 'relationships' &&
+            !$isAdmin &&
+            ($effectiveName === 'relationships' || $name === 'relationshipsPortal') &&
             is_array($data)
         ) {
-            foreach ($data as $i => $item) {
-                $link = $item;
-
-                if (is_object($item)) {
-                    /** @var stdClass $item */
-                    $link = $item->name ?? null;
-                }
-
-                $foreignEntityType = $this->metadata
-                    ->get(['entityDefs', $scope, 'links', $link, RelationParam::ENTITY]);
-
-                if (
-                    $foreignEntityType &&
-                    !$this->acl->tryCheck($foreignEntityType)
-                ) {
-                    unset($data[$i]);
-                }
-            }
-
-            $data = array_values($data);
+            $data = $this->filterRelationships($scope, $data);
         }
 
-        if ($data === false && $name === 'bottomPanelsDetail') {
-            return $this->getForFrontendBottomPanelsDetail($scope);
+        if (
+            $data === false &&
+            ($effectiveName === 'bottomPanelsDetail' || $name === 'bottomPanelsDetailPortal')
+        ) {
+            $relationshipsName = str_ends_with($name, 'Portal') ?
+                'relationshipsPortal' :
+                'relationships';
+
+            return $this->getForFrontendBottomPanelsDetail($scope, $layoutSetId, $relationshipsName);
+        }
+
+        if (
+            !$isAdmin &&
+            ($data instanceof stdClass || is_array($data)) &&
+            (
+                in_array($effectiveName, ['bottomPanelsDetail', 'bottomPanelsDetailSmall'], true) ||
+                in_array($name, ['bottomPanelsDetailPortal', 'bottomPanelsDetailSmallPortal'], true)
+            )
+        ) {
+            $data = $data instanceof stdClass ?
+                $this->filterBottomPanels($scope, $data) :
+                $this->filterRelationships($scope, $data);
         }
 
         return $data;
+    }
+
+    private function getEffectiveLayoutName(string $name): string
+    {
+        if (
+            $this->user->isPortal() &&
+            str_ends_with($name, 'Portal')
+        ) {
+            return substr($name, 0, -6);
+        }
+
+        return $name;
+    }
+
+    /**
+     * @throws NotFound
+     * @throws Error
+     */
+    private function resolveLayoutData(string $scope, string $name, ?string $layoutSetId): mixed
+    {
+        $data = null;
+
+        if ($layoutSetId) {
+            $nameReal = $this->getEffectiveLayoutName($name);
+            $layout = $this->getRecordFromSet($scope, $nameReal, $layoutSetId, true);
+            $rawData = $layout?->getData();
+
+            if (is_string($rawData) && $rawData !== '') {
+                try {
+                    $data = Json::decode($rawData);
+                } catch (JsonException) {
+                    $data = null;
+                }
+            }
+        }
+
+        if ($data === null) {
+            $dataString = $this->layoutProvider->get($scope, $name);
+
+            if ($dataString !== null && $dataString !== '') {
+                try {
+                    $data = Json::decode($dataString);
+                } catch (JsonException) {
+                    throw new Error("Bad layout data for $scope:$name.");
+                }
+            }
+        }
+
+        return $data;
+    }
+
+    /**
+     * @param array<mixed> $data
+     * @return list<mixed>
+     */
+    private function filterRelationships(string $scope, array $data): array
+    {
+        foreach ($data as $i => $item) {
+            $link = $item;
+
+            if (is_object($item)) {
+                /** @var stdClass $item */
+                $link = isset($item->link) && is_string($item->link) && $item->link !== '' ?
+                    $item->link :
+                    ($item->name ?? null);
+            }
+
+            if (!is_string($link) || $link === '') {
+                continue;
+            }
+
+            if (!$this->canAccessRelationshipLink($scope, $link)) {
+                unset($data[$i]);
+            }
+        }
+
+        return array_values($data);
+    }
+
+    private function filterBottomPanels(string $scope, stdClass $data): stdClass
+    {
+        $filtered = clone $data;
+
+        foreach (get_object_vars($filtered) as $panelName => $panelDef) {
+            $link = $panelName;
+
+            if (is_object($panelDef) && isset($panelDef->link) && is_string($panelDef->link) && $panelDef->link !== '') {
+                $link = $panelDef->link;
+            }
+
+            if (!$this->canAccessRelationshipLink($scope, $link)) {
+                unset($filtered->$panelName);
+            }
+        }
+
+        return $filtered;
+    }
+
+    private function canAccessRelationshipLink(string $scope, string $link): bool
+    {
+        if (!$this->acl->checkLink($scope, $link, Table::ACTION_READ)) {
+            return false;
+        }
+
+        $foreignEntityType = $this->metadata
+            ->get(['entityDefs', $scope, 'links', $link, RelationParam::ENTITY]);
+
+        if (!is_string($foreignEntityType) || $foreignEntityType === '') {
+            return true;
+        }
+
+        return $this->acl->tryCheck($foreignEntityType, Table::ACTION_READ);
     }
 
     /**
@@ -290,9 +386,48 @@ class Service
             throw new Error("Bad 'relationships' layout.");
         }
 
+        return $this->buildBottomPanelsDetail($relationships);
+    }
+
+    /**
+     * @throws NotFound
+     * @throws Error
+     */
+    private function getForFrontendBottomPanelsDetail(
+        string $scope,
+        ?string $layoutSetId = null,
+        string $relationshipsName = 'relationships'
+    ): stdClass {
+        $relationships = $this->resolveLayoutData($scope, $relationshipsName, $layoutSetId);
+
+        if (
+            ($relationships === null || $relationships === false) &&
+            $relationshipsName !== 'relationships'
+        ) {
+            $relationships = $this->resolveLayoutData($scope, 'relationships', $layoutSetId);
+        }
+
+        $relationships ??= [];
+
+        if (!is_array($relationships)) {
+            throw new Error("Bad 'relationships' layout.");
+        }
+
+        if (!($this->user->isEffectiveAdmin() && !$this->user->isPortal())) {
+            $relationships = $this->filterRelationships($scope, $relationships);
+        }
+
+        return $this->buildBottomPanelsDetail($relationships);
+    }
+
+    /**
+     * @param array<mixed> $relationships
+     */
+    private function buildBottomPanelsDetail(array $relationships): stdClass
+    {
         $result = (object) [];
 
-        foreach ($relationships as $i => $item) {
+        foreach (array_values($relationships) as $i => $item) {
             if (is_string($item)) {
                 $item = (object) [
                     'name' => $item,
@@ -308,7 +443,7 @@ class Service
             $item = clone $item;
             $item->index = 5 + 0.001 * $i;
 
-            if (!isset($item->name)) {
+            if (!isset($item->name) || !is_string($item->name) || $item->name === '') {
                 continue;
             }
 
@@ -316,15 +451,6 @@ class Service
         }
 
         return $result;
-    }
-
-    /**
-     * @throws NotFound
-     * @throws Error
-     */
-    private function getForFrontendBottomPanelsDetail(string $scope): stdClass
-    {
-        return $this->getOriginalBottomPanelsDetail($scope);
     }
 
     private function resetToDefaultBottomPanelsDetail(string $scope): void

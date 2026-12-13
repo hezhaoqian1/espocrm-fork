@@ -29,8 +29,11 @@
 
 namespace Espo\Tools\Stream;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Metadata;
 use Espo\Core\WebSocket\Submission as WebSocketSubmission;
 use Espo\Entities\Note;
 use Espo\Entities\User;
@@ -47,6 +50,8 @@ class MyReactionsService
         private User $user,
         private WebSocketSubmission $webSocketSubmission,
         private NotificationService $notificationService,
+        private Acl $acl,
+        private Metadata $metadata,
     ) {}
 
     /**
@@ -57,6 +62,8 @@ class MyReactionsService
         if (!$this->isReactionAllowed($type)) {
             throw new Forbidden("Not allowed reaction '$type'.");
         }
+
+        $this->checkNoteAccess($note);
 
         if ($note->getType() !== Note::TYPE_POST) {
             throw new Forbidden("Cannot react on non-post note.");
@@ -96,8 +103,21 @@ class MyReactionsService
         $this->notificationService->notifyNote($note, $type);
     }
 
+    /**
+     * @throws Forbidden
+     */
     public function unReact(Note $note, string $type): void
     {
+        $this->checkNoteAccess($note);
+
+        if ($note->getType() !== Note::TYPE_POST) {
+            throw new Forbidden("Cannot un-react on non-post note.");
+        }
+
+        if ($type === '') {
+            return;
+        }
+
         $repository = $this->entityManager->getRDBRepositoryByClass(UserReaction::class);
 
         $reaction = $repository
@@ -120,12 +140,91 @@ class MyReactionsService
         $this->webSocketSubmit($note);
     }
 
+    /**
+     * @throws Forbidden
+     */
+    private function checkNoteAccess(Note $note): void
+    {
+        if ($this->user->isPortal() && $note->isInternal()) {
+            throw new Forbidden("No read access to internal note.");
+        }
+
+        if (!$this->acl->checkEntityRead($note)) {
+            throw new Forbidden("No read access to note.");
+        }
+
+        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList(Note::ENTITY_TYPE);
+
+        if (
+            !$this->acl->checkField(Note::ENTITY_TYPE, Note::FIELD_POST) ||
+            in_array(Note::FIELD_POST, $forbiddenAttributeList, true)
+        ) {
+            throw new Forbidden("No read access to note post.");
+        }
+
+        $relatedType = $note->getRelatedType();
+        $relatedId = $note->getRelatedId();
+        $hasRelatedType = $relatedType !== null && $relatedType !== '';
+        $hasRelatedId = $relatedId !== null && $relatedId !== '';
+
+        if ($hasRelatedType !== $hasRelatedId) {
+            throw new Forbidden("Invalid note related entity.");
+        }
+
+        if ($hasRelatedType && $hasRelatedId) {
+            if (!$this->entityManager->hasRepository($relatedType)) {
+                throw new Forbidden("No related entity access.");
+            }
+
+            $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+
+            if (!$related || !$this->acl->tryCheck($related, Table::ACTION_READ)) {
+                throw new Forbidden("No related entity access.");
+            }
+        }
+
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+        $hasParentType = $parentType !== null && $parentType !== '';
+        $hasParentId = $parentId !== null && $parentId !== '';
+
+        if ($hasParentType !== $hasParentId) {
+            throw new Forbidden("Invalid note parent.");
+        }
+
+        if ($hasParentType && $hasParentId) {
+            if (
+                !$this->metadata->get(['scopes', $parentType, 'stream']) ||
+                !$this->entityManager->hasRepository($parentType)
+            ) {
+                throw new Forbidden("No parent stream access.");
+            }
+
+            $parent = $this->entityManager->getEntityById($parentType, $parentId);
+
+            if (
+                !$parent ||
+                !$this->acl->tryCheck($parent, Table::ACTION_READ) ||
+                !$this->acl->tryCheck($parent, Table::ACTION_STREAM)
+            ) {
+                throw new Forbidden("No parent access.");
+            }
+        }
+    }
+
     private function isReactionAllowed(string $type): bool
     {
-        /** @var string[] $allowedReactions */
-        $allowedReactions = $this->config->get('availableReactions') ?? [];
+        if ($type === '') {
+            return false;
+        }
 
-        return in_array($type, $allowedReactions);
+        $allowedReactions = $this->config->get('availableReactions');
+
+        if (!is_array($allowedReactions)) {
+            return false;
+        }
+
+        return in_array($type, $allowedReactions, true);
     }
 
     private function deleteAll(Note $note): void

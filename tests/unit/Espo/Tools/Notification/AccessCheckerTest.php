@@ -43,15 +43,18 @@ use Espo\Core\Name\Field;
 use Espo\Core\Portal\Acl\DefaultAccessChecker as PortalDefaultAccessChecker;
 use Espo\Core\Portal\AclManager as PortalAclManager;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\Notification;
 use Espo\Entities\User;
+use Espo\ORM\Defs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\Tools\Notification\AccessChecker;
@@ -727,7 +730,7 @@ class AccessCheckerTest extends TestCase
         $this->assertFalse(property_exists($notifNoName->getData() ?? (object) [], 'userName'));
         $this->assertFalse(property_exists($notifNoName->getData() ?? (object) [], 'createdByName'));
 
-        // 6. Null createdById allowed when User.read === LEVEL_ALL AND User.name readable.
+        // 6. Null createdById scrubbed for non-SuperAdmin even when User.read === LEVEL_ALL (QA L2).
         $aclAll = $this->createMock(AclManager::class);
         $aclAll->method('getLevel')->with($viewer, User::ENTITY_TYPE, Table::ACTION_READ)->willReturn(Table::LEVEL_ALL);
         $aclAll->method('tryCheck')->willReturn(true);
@@ -740,13 +743,15 @@ class AccessCheckerTest extends TestCase
             'data' => (object) ['createdByName' => 'System Creator'],
         ]);
         $this->checker->sanitizeNotificationOutput($notifAll, $viewer, $aclAll);
-        $this->assertSame('System Creator', $notifAll->get('createdByName'));
-        $this->assertSame('System Creator', $notifAll->getData()?->createdByName);
+        $this->assertNull($notifAll->get('createdByName'));
+        $this->assertFalse(property_exists($notifAll->getData() ?? (object) [], 'createdByName'));
 
-        // 7. Null createdById allowed for effective admin.
-        $admin = $this->createUserStub('u-admin', isEffectiveAdmin: true);
-        $aclAdmin = $this->createMock(AclManager::class);
-        $aclAdmin->method('getLevel')->willReturn(Table::LEVEL_NO);
+        // 7. Null createdById allowed only for effective non-portal SuperAdmin with User.read === LEVEL_ALL & User.name readable.
+        $superAdmin = $this->createUserStub('u-super-admin', isEffectiveAdmin: true, isSuperAdmin: true);
+        $aclSuperAdmin = $this->createMock(AclManager::class);
+        $aclSuperAdmin->method('getLevel')->with($superAdmin, User::ENTITY_TYPE, Table::ACTION_READ)->willReturn(Table::LEVEL_ALL);
+        $aclSuperAdmin->method('tryCheck')->willReturn(true);
+        $aclSuperAdmin->method('checkField')->willReturn(true);
         $notifAdmin = $this->createRealNotification([
             'id' => 'n-admin-createdby',
             'type' => Notification::TYPE_MESSAGE,
@@ -754,7 +759,7 @@ class AccessCheckerTest extends TestCase
             'createdByName' => 'Admin Visible',
             'data' => (object) ['createdByName' => 'Admin Visible'],
         ]);
-        $this->checker->sanitizeNotificationOutput($notifAdmin, $admin, $aclAdmin);
+        $this->checker->sanitizeNotificationOutput($notifAdmin, $superAdmin, $aclSuperAdmin);
         $this->assertSame('Admin Visible', $notifAdmin->get('createdByName'));
         $this->assertSame('Admin Visible', $notifAdmin->getData()?->createdByName);
     }
@@ -1159,11 +1164,22 @@ class AccessCheckerTest extends TestCase
         $this->entityManager->method('hasRepository')->willReturn(true);
         $this->entityManager->expects($this->never())->method('getEntityById');
 
-        $userRepo = $this->createBatchRdbRepositoryMock(
-            User::ENTITY_TYPE,
-            ['u-hidden', 'u-visible', 'u-missing'],
-            [$hiddenUser, $visibleUser],
-        );
+        /** @var RDBSelectBuilder<Entity, EntityCollection<Entity>>&MockObject $userBatchBuilder */
+        $userBatchBuilder = $this->createMock(RDBSelectBuilder::class);
+        $userBatchBuilder->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection([$hiddenUser, $visibleUser], User::ENTITY_TYPE));
+
+        /** @var RDBRepository<Entity>&MockObject $userRepo */
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->expects($this->once())
+            ->method('clone')
+            ->willReturnCallback(function (Select $query) use ($userBatchBuilder): RDBSelectBuilder {
+                $rawWhere = $query->getWhere()?->getRaw() ?? [];
+                $this->assertSame(['u-hidden', 'u-visible', 'u-missing'], $rawWhere[Attribute::ID] ?? null);
+
+                return $userBatchBuilder;
+            });
         $contactRepo = $this->createBatchRdbRepositoryMock(
             'Contact',
             ['ct-hidden'],
@@ -1398,13 +1414,47 @@ class AccessCheckerTest extends TestCase
         $this->assertSame('Portal Self', $notifSelf->get('createdByName'));
         $this->assertSame('Portal Self', $notifSelf->getData()?->userName);
 
-        // 2. When User.name is forbidden (checkField = false) OR in forbiddenAttributes, prefetchForOutput skips User query!
+        // 2a. When User scope READ is denied, prefetchForOutput skips User query completely (0 DB calls) and clears actor IDs + names.
         $emNoPrefetch = $this->createMock(EntityManager::class);
         $emNoPrefetch->method('hasRepository')->with(User::ENTITY_TYPE)->willReturn(true);
         $emNoPrefetch->expects($this->never())->method('getEntityById');
         $emNoPrefetch->expects($this->never())->method('getRepository');
 
         $checkerNoPrefetch = new AccessChecker($emNoPrefetch, $this->metadata, $this->userAclManagerProvider);
+
+        $aclScopeDenied = $this->createMock(PortalAclManager::class);
+        $aclScopeDenied->method('tryCheck')->willReturnMap([
+            [$portalUser, User::ENTITY_TYPE, Table::ACTION_READ, false],
+        ]);
+        $aclScopeDenied->method('getScopeForbiddenAttributeList')->willReturn([]);
+
+        $notifScopeDenied = $this->createRealNotification([
+            'id' => 'p-skip-scope',
+            'type' => Notification::TYPE_ASSIGN,
+            'createdById' => 'u-reg',
+            'createdByName' => 'Jane Support',
+            'data' => (object) ['userId' => 'u-adm', 'userName' => 'Alex Admin'],
+        ]);
+        $checkerNoPrefetch->prefetchForOutput($portalUser, [$notifScopeDenied], $aclScopeDenied);
+        $checkerNoPrefetch->sanitizeNotificationOutput($notifScopeDenied, $portalUser, $aclScopeDenied);
+        $this->assertNull($notifScopeDenied->get('createdById'));
+        $this->assertNull($notifScopeDenied->get('createdByName'));
+        $this->assertFalse(property_exists($notifScopeDenied->getData() ?? (object) [], 'userId'));
+        $this->assertFalse(property_exists($notifScopeDenied->getData() ?? (object) [], 'userName'));
+
+        // 2b. When User scope READ is allowed but User.name is forbidden (field or attr), batch prefetch avoids N+1,
+        //     preserves readable actor IDs, and scrubs actor names.
+        $batchRepoForNameDenied = $this->createBatchRdbRepositoryMock(
+            User::ENTITY_TYPE,
+            ['u-reg', 'u-adm'],
+            [$activeRegular, $activeAdmin],
+        );
+        $emNameDenied = $this->createMock(EntityManager::class);
+        $emNameDenied->method('hasRepository')->with(User::ENTITY_TYPE)->willReturn(true);
+        $emNameDenied->expects($this->never())->method('getEntityById');
+        $emNameDenied->method('getRepository')->with(User::ENTITY_TYPE)->willReturn($batchRepoForNameDenied);
+
+        $checkerNameDenied = new AccessChecker($emNameDenied, $this->metadata, $this->userAclManagerProvider);
 
         $aclFieldDenied = $this->createMock(PortalAclManager::class);
         $aclFieldDenied->method('tryCheck')->willReturnMap([
@@ -1422,9 +1472,11 @@ class AccessCheckerTest extends TestCase
             'createdByName' => 'Jane Support',
             'data' => (object) ['userId' => 'u-adm', 'userName' => 'Alex Admin'],
         ]);
-        $checkerNoPrefetch->prefetchForOutput($portalUser, [$notifSkipField], $aclFieldDenied);
-        $checkerNoPrefetch->sanitizeNotificationOutput($notifSkipField, $portalUser, $aclFieldDenied);
+        $checkerNameDenied->prefetchForOutput($portalUser, [$notifSkipField], $aclFieldDenied);
+        $checkerNameDenied->sanitizeNotificationOutput($notifSkipField, $portalUser, $aclFieldDenied);
+        $this->assertSame('u-reg', $notifSkipField->get('createdById'));
         $this->assertNull($notifSkipField->get('createdByName'));
+        $this->assertSame('u-adm', $notifSkipField->getData()->userId ?? null);
         $this->assertFalse(property_exists($notifSkipField->getData() ?? (object) [], 'userName'));
 
         $aclAttrDenied = $this->createMock(PortalAclManager::class);
@@ -1443,9 +1495,11 @@ class AccessCheckerTest extends TestCase
             'createdByName' => 'Jane Support',
             'data' => (object) ['userId' => 'u-adm', 'userName' => 'Alex Admin'],
         ]);
-        $checkerNoPrefetch->prefetchForOutput($portalUser, [$notifSkipAttr], $aclAttrDenied);
-        $checkerNoPrefetch->sanitizeNotificationOutput($notifSkipAttr, $portalUser, $aclAttrDenied);
+        $checkerNameDenied->prefetchForOutput($portalUser, [$notifSkipAttr], $aclAttrDenied);
+        $checkerNameDenied->sanitizeNotificationOutput($notifSkipAttr, $portalUser, $aclAttrDenied);
+        $this->assertSame('u-reg', $notifSkipAttr->get('createdById'));
         $this->assertNull($notifSkipAttr->get('createdByName'));
+        $this->assertSame('u-adm', $notifSkipAttr->getData()->userId ?? null);
         $this->assertFalse(property_exists($notifSkipAttr->getData() ?? (object) [], 'userName'));
     }
 
@@ -1580,6 +1634,481 @@ class AccessCheckerTest extends TestCase
         (new NotificationOutputFilter($mockChecker, $crmUser, $portalAcl))->filter($dummyNotif);
     }
 
+    public function testQaM1L2AndAudit1B1To1B3HalfPairsIdlessEmailSingleQueryDeletedSystemActorAndRecordVsNameSeparation(): void
+    {
+        $user = $this->createUserStub('u1');
+        $regularAdmin = $this->createUserStub('u-reg-admin', isPortal: false, isEffectiveAdmin: true, isSuperAdmin: false);
+        $superAdmin = $this->createUserStub('u-super-admin', isPortal: false, isEffectiveAdmin: true, isSuperAdmin: true);
+        $portalAdmin = $this->createUserStub('pu-admin', isPortal: true, isEffectiveAdmin: true, portalId: 'p-1');
+
+        $account = $this->createEntityStub('acc-1');
+        $deniedEmail = $this->createEntityStub('em-denied');
+        $note = $this->createNoteStub('n1', parentType: 'Account', parentId: 'acc-1');
+
+        $meta = $this->createMock(Metadata::class);
+        $meta->method('get')->willReturnCallback(
+            static fn (string|array $path): mixed => match ($path) {
+                ['scopes', 'Account', 'stream'] => true,
+                ['entityDefs', 'Contact', 'fields', Field::NAME, 'type'] => 'personName',
+                ['entityDefs', 'CustomEntity', 'fields', Field::NAME, 'dependeeAttributeList'] => ['secretDep'],
+                default => null,
+            }
+        );
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('hasRepository')->willReturn(true);
+        $em->method('getEntityById')->willReturnMap([
+            [Note::ENTITY_TYPE, 'n1', $note],
+            ['Account', 'acc-1', $account],
+            [Email::ENTITY_TYPE, 'em-denied', $deniedEmail],
+        ]);
+        $ormDefs = $this->createMock(Defs::class);
+        $ormDefs->method('hasEntity')->willReturn(false);
+        $em->method('getDefs')->willReturn($ormDefs);
+
+        $checker = new AccessChecker($em, $meta, $this->userAclManagerProvider);
+
+        $acl = $this->createMock(AclManager::class);
+        $acl->method('tryCheck')->willReturnCallback(
+            static fn (User $u, string|Entity $subject, ?string $action = null): bool => $subject !== $deniedEmail
+        );
+        $acl->method('getLevel')->willReturn(Table::LEVEL_TEAM);
+
+        // 1. QA M1: half-pair IDs fail closed across Note & Other notifications, plus non-EmailReceived data->emailId & GROUP_TYPE_EMAIL_RECEIVED.
+        $this->assertFalse($checker->check($user, $this->createNotificationStub([
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'n1',
+            'relatedParentType' => null,
+            'relatedParentId' => 'acc-1',
+        ]), $acl));
+        $this->assertFalse($checker->check($user, $this->createNotificationStub([
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'n1',
+            'data' => (object) ['entityType' => null, 'entityId' => 'secret-1'],
+        ]), $acl));
+        $this->assertFalse($checker->check($user, $this->createNotificationStub([
+            'type' => Notification::TYPE_MESSAGE,
+            'relatedType' => '',
+            'relatedId' => 'acc-1',
+        ]), $acl));
+        $this->assertFalse($checker->check($user, $this->createNotificationStub([
+            'type' => Notification::TYPE_MESSAGE,
+            'data' => (object) ['emailId' => 'em-denied'],
+        ]), $acl));
+        $this->assertFalse($checker->check($user, $this->createNotificationStub([
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'n1',
+            'data' => (object) ['emailId' => 'em-denied'],
+        ]), $acl));
+        $this->assertFalse($checker->check($user, $this->createNotificationStub([
+            'type' => Notification::TYPE_MESSAGE,
+            'groupType' => Notification::GROUP_TYPE_EMAIL_RECEIVED,
+            'data' => (object) [],
+        ]), $acl));
+
+        // 2. ID-less explicit Email note requires effective non-portal CRM admin AND Email READ === LEVEL_ALL.
+        $idlessEmailNote = $this->createMock(Note::class);
+        $idlessEmailNote->method('hasId')->willReturn(true);
+        $idlessEmailNote->method('getId')->willReturn('n-idless');
+        $idlessEmailNote->method('getType')->willReturn(Note::TYPE_EMAIL_SENT);
+        $idlessEmailNote->method('getParentType')->willReturn('Account');
+        $idlessEmailNote->method('getParentId')->willReturn('acc-1');
+        $idlessEmailNote->method('getRelatedType')->willReturn(null);
+        $idlessEmailNote->method('getRelatedId')->willReturn(null);
+        $idlessEmailNote->method('isInternal')->willReturn(false);
+        $idlessEmailNote->method('getData')->willReturn((object) []);
+
+        $this->assertFalse(
+            $checker->checkNote($regularAdmin, $idlessEmailNote, $acl),
+            'ID-less EmailSent note must fail closed for CRM admin when Email READ is LEVEL_TEAM (not LEVEL_ALL).'
+        );
+
+        $aclAdminAllEmail = $this->createMock(AclManager::class);
+        $aclAdminAllEmail->method('tryCheck')->willReturn(true);
+        $aclAdminAllEmail->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $this->assertTrue($checker->checkNote($regularAdmin, $idlessEmailNote, $aclAdminAllEmail));
+
+        $portalAcl = $this->createMock(PortalAclManager::class);
+        $portalAcl->method('tryCheck')->willReturn(true);
+        $portalAcl->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $this->assertFalse($checker->checkNote($portalAdmin, $idlessEmailNote, $portalAcl));
+
+        // 3. Audit 1B-1: TYPE_ENTITY_REMOVED single withDeleted() query (never getEntityById first) AND cached across repeated checks.
+        $deletedAccount = $this->createEntityStub('acc-soft-del');
+        /** @var RDBSelectBuilder<Entity, EntityCollection<Entity>>&MockObject $delBuilder */
+        $delBuilder = $this->createMock(RDBSelectBuilder::class);
+        $delBuilder->expects($this->once())->method('findOne')->willReturn($deletedAccount);
+        /** @var RDBRepository<Entity>&MockObject $delAccRepo */
+        $delAccRepo = $this->createMock(RDBRepository::class);
+        $delAccRepo->expects($this->once())->method('clone')->willReturn($delBuilder);
+
+        $emDel = $this->createMock(EntityManager::class);
+        $emDel->method('hasRepository')->with('Account')->willReturn(true);
+        $emDel->expects($this->never())->method('getEntityById');
+        $emDel->method('getRepository')->with('Account')->willReturn($delAccRepo);
+        $checkerDel = new AccessChecker($emDel, $meta, $this->userAclManagerProvider);
+
+        $removedNotif = $this->createNotificationStub([
+            'type' => Notification::TYPE_ENTITY_REMOVED,
+            'data' => (object) ['entityType' => 'Account', 'entityId' => 'acc-soft-del'],
+        ]);
+        $this->assertTrue($checkerDel->check($user, $removedNotif, $acl));
+        // Second call must hit deletedEntityCache (findOne expects once).
+        $this->assertTrue($checkerDel->check($user, $removedNotif, $acl));
+
+        // 4. Audit 1B-2 & 1B-3:
+        //    - System user actor (even without Config, detected via DB User::TYPE_SYSTEM) preserves createdById/createdByName AND data->userId/userName!
+        //    - Readable non-system actor with forbidden User.userName preserves createdById/data->userId and scrubs ONLY names!
+        //    - Unreadable non-system actor clears BOTH createdById/createdByName AND data->userId/userName!
+        $systemActor = $this->createActorUserStub('sys-alt', User::TYPE_SYSTEM, true);
+        $systemActor->method('isSystem')->willReturn(true);
+        $readableActor = $this->createActorUserStub('u-readable', User::TYPE_REGULAR, true);
+        $hiddenActor = $this->createActorUserStub('u-hidden', User::TYPE_REGULAR, true);
+
+        $userById = [
+            'sys-alt' => $systemActor,
+            'u-readable' => $readableActor,
+            'u-hidden' => $hiddenActor,
+        ];
+        /** @var RDBRepository<Entity>&MockObject $userRepo */
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('clone')->willReturnCallback(
+            function (Select $query) use ($userById): RDBSelectBuilder {
+                $rawWhere = $query->getWhere()?->getRaw() ?? [];
+                $id = is_string($rawWhere[Attribute::ID] ?? null) ? $rawWhere[Attribute::ID] : null;
+                $found = $id !== null ? ($userById[$id] ?? null) : null;
+
+                /** @var RDBSelectBuilder<Entity, EntityCollection<Entity>>&MockObject $b */
+                $b = $this->createMock(RDBSelectBuilder::class);
+                $b->method('findOne')->willReturn($found);
+
+                return $b;
+            }
+        );
+
+        $emActors = $this->createMock(EntityManager::class);
+        $emActors->method('hasRepository')->with(User::ENTITY_TYPE)->willReturn(true);
+        $emActors->method('getRepository')->with(User::ENTITY_TYPE)->willReturn($userRepo);
+        $emActors->method('getEntityById')->willReturnMap([
+            [User::ENTITY_TYPE, 'u-readable', $readableActor],
+            [User::ENTITY_TYPE, 'u-hidden', $hiddenActor],
+            [User::ENTITY_TYPE, 'sys-alt', $systemActor],
+        ]);
+        $emActors->method('getDefs')->willReturn($ormDefs);
+
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturnCallback(
+            static fn (string $k): mixed => $k === 'personNameFormat' ? 'firstLast' : null
+        );
+        // No systemUserId in config -> must still detect User::TYPE_SYSTEM from DB!
+        $checkerActors = new AccessChecker($emActors, $meta, $this->userAclManagerProvider, $config);
+
+        $aclHideUserName = $this->createMock(AclManager::class);
+        $aclHideUserName->method('tryCheck')->willReturnMap([
+            [$user, User::ENTITY_TYPE, Table::ACTION_READ, true],
+            [$user, $readableActor, Table::ACTION_READ, true],
+            [$user, $hiddenActor, Table::ACTION_READ, false],
+            [$user, $systemActor, Table::ACTION_READ, false],
+        ]);
+        $aclHideUserName->method('checkField')->willReturnCallback(
+            static fn (User $u, string $s, string $f): bool => !($s === User::ENTITY_TYPE && $f === 'userName')
+        );
+
+        // 4a. System actor in both createdById and data->userId preserved even when tryCheck(systemActor) === false & User.userName forbidden.
+        $notifSystem = $this->createRealNotification([
+            'id' => 'n-sys-1b2',
+            'type' => Notification::TYPE_ENTITY_REMOVED,
+            'createdById' => 'sys-alt',
+            'createdByName' => 'System',
+            'data' => (object) [
+                'userId' => 'sys-alt',
+                'userName' => 'System',
+                'createdByName' => 'System',
+            ],
+        ]);
+        $checkerActors->sanitizeNotificationOutput($notifSystem, $user, $aclHideUserName);
+        $this->assertSame('sys-alt', $notifSystem->get('createdById'));
+        $this->assertSame('System', $notifSystem->get('createdByName'));
+        $this->assertSame('sys-alt', $notifSystem->getData()->userId ?? null);
+        $this->assertSame('System', $notifSystem->getData()->userName ?? null);
+
+        // 4b. Readable actor with hidden User.userName: IDs preserved, ONLY names scrubbed!
+        $notifReadableActor = $this->createRealNotification([
+            'id' => 'n-readable-1b3',
+            'type' => Notification::TYPE_ASSIGN,
+            'createdById' => 'u-readable',
+            'createdByName' => 'Alice Staff',
+            'data' => (object) [
+                'userId' => 'u-readable',
+                'userName' => 'Alice Staff',
+                'createdByName' => 'Alice Staff',
+            ],
+        ]);
+        $checkerActors->sanitizeNotificationOutput($notifReadableActor, $user, $aclHideUserName);
+        $this->assertSame('u-readable', $notifReadableActor->get('createdById'), '1B-3: Readable actor createdById must be preserved when only name/userName is hidden.');
+        $this->assertNull($notifReadableActor->get('createdByName'));
+        $this->assertSame('u-readable', $notifReadableActor->getData()->userId ?? null, '1B-3: Readable actor data->userId must be preserved when only name/userName is hidden.');
+        $this->assertFalse(property_exists($notifReadableActor->getData() ?? (object) [], 'userName'));
+        $this->assertFalse(property_exists($notifReadableActor->getData() ?? (object) [], 'createdByName'));
+
+        // 4c. Unreadable non-system actor: BOTH IDs and names cleared!
+        $notifHiddenActor = $this->createRealNotification([
+            'id' => 'n-hidden-1b3',
+            'type' => Notification::TYPE_ASSIGN,
+            'createdById' => 'u-hidden',
+            'createdByName' => 'Secret Exec',
+            'data' => (object) [
+                'userId' => 'u-hidden',
+                'userName' => 'Secret Exec',
+                'createdByName' => 'Secret Exec',
+            ],
+        ]);
+        $checkerActors->sanitizeNotificationOutput($notifHiddenActor, $user, $aclHideUserName);
+        $this->assertNull($notifHiddenActor->get('createdById'));
+        $this->assertNull($notifHiddenActor->get('createdByName'));
+        $this->assertFalse(property_exists($notifHiddenActor->getData() ?? (object) [], 'userId'));
+        $this->assertFalse(property_exists($notifHiddenActor->getData() ?? (object) [], 'userName'));
+
+        // 5. QA L2: null/empty createdById requires SuperAdmin + EffectiveAdmin + !Portal + User.read=LEVEL_ALL + User.name readable.
+        $aclAllUsers = $this->createMock(AclManager::class);
+        $aclAllUsers->method('tryCheck')->willReturn(true);
+        $aclAllUsers->method('checkField')->willReturn(true);
+        $aclAllUsers->method('getLevel')->willReturn(Table::LEVEL_ALL);
+
+        $notifNullNonSuper = $this->createRealNotification([
+            'id' => 'n-null-nonsuper',
+            'type' => Notification::TYPE_MESSAGE,
+            'createdById' => null,
+            'createdByName' => 'Unknown Creator',
+            'data' => (object) ['createdByName' => 'Unknown Creator'],
+        ]);
+        $checkerActors->sanitizeNotificationOutput($notifNullNonSuper, $regularAdmin, $aclAllUsers);
+        $this->assertNull($notifNullNonSuper->get('createdByName'));
+        $this->assertFalse(property_exists($notifNullNonSuper->getData() ?? (object) [], 'createdByName'));
+
+        $notifNullSuper = $this->createRealNotification([
+            'id' => 'n-null-super',
+            'type' => Notification::TYPE_MESSAGE,
+            'createdById' => null,
+            'createdByName' => 'Super Visible',
+            'data' => (object) ['createdByName' => 'Super Visible'],
+        ]);
+        $checkerActors->sanitizeNotificationOutput($notifNullSuper, $superAdmin, $aclAllUsers);
+        $this->assertSame('Super Visible', $notifNullSuper->get('createdByName'));
+        $this->assertSame('Super Visible', $notifNullSuper->getData()->createdByName ?? null);
+
+        // 6. Email.fromEmailAddress forbidden link + CustomEntity dependeeAttributeList enforced.
+        $aclNoFromLink = $this->createMock(AclManager::class);
+        $aclNoFromLink->method('tryCheck')->willReturn(true);
+        $aclNoFromLink->method('checkField')->willReturnCallback(
+            static fn (User $u, string $s, string $f): bool => !($s === 'CustomEntity' && $f === 'secretDep')
+        );
+        $aclNoFromLink->method('getScopeForbiddenLinkList')->willReturnCallback(
+            static fn (User $u, string $s): array => $s === Email::ENTITY_TYPE ? ['fromEmailAddress'] : []
+        );
+        $this->assertFalse($checkerActors->checkEntityNameRead($user, 'CustomEntity', $aclNoFromLink));
+
+        $notifFromLink = $this->createRealNotification([
+            'id' => 'n-from-link-test',
+            'type' => Notification::TYPE_EMAIL_RECEIVED,
+            'data' => (object) ['fromString' => 'secret@example.com'],
+        ]);
+        $checkerActors->sanitizeNotificationOutput($notifFromLink, $user, $aclNoFromLink);
+        $this->assertFalse(property_exists($notifFromLink->getData() ?? (object) [], 'fromString'));
+    }
+
+    public function testReviewB2FixesCrmOutputPrefetchAvoidsNPlusOneAndSystemCreatedEmailFallbackScrubsUserName(): void
+    {
+        $crmUser = $this->createUserStub('u-crm-viewer', isPortal: false);
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturnCallback(
+            static fn (string $key): mixed => match ($key) {
+                'systemUserId' => 'system',
+                'personNameFormat' => 'firstLast',
+                default => null,
+            }
+        );
+
+        // 1. Bug 1 (High — N+1): CRM user with User.read = no + soft-deleted/missing human actors:
+        //    prefetchForOutput MUST batch-load non-self, non-systemUserId Users in 1 single withDeleted() query,
+        //    so sanitizeNotificationOutput executes ZERO extra DB queries (no N+1 on isSystemUserActor).
+        $human1 = $this->createActorUserStub('u-h1', User::TYPE_REGULAR, true);
+        $deletedHuman = $this->createActorUserStub('u-h2-del', User::TYPE_REGULAR, false);
+        $deletedHuman->method('get')->willReturnCallback(
+            static fn (string $attr): mixed => $attr === 'deleted' ? true : null
+        );
+        $altSystem = $this->createActorUserStub('u-sys-2', User::TYPE_SYSTEM, true);
+        $altSystem->method('isSystem')->willReturn(true);
+
+        /** @var RDBSelectBuilder<Entity, EntityCollection<Entity>>&MockObject $batchUserBuilder */
+        $batchUserBuilder = $this->createMock(RDBSelectBuilder::class);
+        $batchUserBuilder->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection([$human1, $deletedHuman, $altSystem], User::ENTITY_TYPE));
+
+        /** @var RDBRepository<Entity>&MockObject $batchUserRepo */
+        $batchUserRepo = $this->createMock(RDBRepository::class);
+        $batchUserRepo->expects($this->once())
+            ->method('clone')
+            ->willReturnCallback(function (Select $query) use ($batchUserBuilder): RDBSelectBuilder {
+                $rawWhere = $query->getWhere()?->getRaw() ?? [];
+                $this->assertSame(['u-h1', 'u-h2-del', 'u-missing', 'u-sys-2'], $rawWhere[Attribute::ID] ?? null);
+
+                return $batchUserBuilder;
+            });
+        $batchUserRepo->expects($this->never())->method('where');
+
+        $emBatch = $this->createMock(EntityManager::class);
+        $emBatch->method('hasRepository')->with(User::ENTITY_TYPE)->willReturn(true);
+        $emBatch->method('getRepository')->with(User::ENTITY_TYPE)->willReturn($batchUserRepo);
+        $emBatch->expects($this->never())->method('getEntityById');
+
+        $aclUserReadNo = $this->createMock(AclManager::class);
+        $aclUserReadNo->method('tryCheck')->willReturnMap([
+            [$crmUser, User::ENTITY_TYPE, Table::ACTION_READ, false],
+        ]);
+
+        $n1 = $this->createRealNotification([
+            'id' => 'b2-1',
+            'type' => Notification::TYPE_ASSIGN,
+            'createdById' => 'u-h1',
+            'createdByName' => 'Human One',
+            'data' => (object) ['userId' => 'u-h2-del', 'userName' => 'Deleted Human'],
+        ]);
+        $n2 = $this->createRealNotification([
+            'id' => 'b2-2',
+            'type' => Notification::TYPE_ASSIGN,
+            'createdById' => 'u-missing',
+            'createdByName' => 'Missing Human',
+            'data' => (object) ['userId' => 'u-sys-2', 'userName' => 'Alt System'],
+        ]);
+        $n3 = $this->createRealNotification([
+            'id' => 'b2-3',
+            'type' => Notification::TYPE_MESSAGE,
+            'createdById' => 'system',
+            'createdByName' => 'System',
+        ]);
+
+        $checkerBatch = new AccessChecker($emBatch, $this->metadata, $this->userAclManagerProvider, $config);
+        $checkerBatch->prefetchForOutput($crmUser, [$n1, $n2, $n3], $aclUserReadNo);
+        $checkerBatch->sanitizeNotificationOutput($n1, $crmUser, $aclUserReadNo);
+        $checkerBatch->sanitizeNotificationOutput($n2, $crmUser, $aclUserReadNo);
+        $checkerBatch->sanitizeNotificationOutput($n3, $crmUser, $aclUserReadNo);
+
+        $this->assertNull($n1->get('createdById'));
+        $this->assertNull($n1->get('createdByName'));
+        $this->assertFalse(property_exists($n1->getData() ?? (object) [], 'userId'));
+        $this->assertFalse(property_exists($n1->getData() ?? (object) [], 'userName'));
+        $this->assertNull($n2->get('createdById'));
+        $this->assertSame('u-sys-2', $n2->getData()->userId ?? null);
+        $this->assertSame('Alt System', $n2->getData()->userName ?? null);
+        $this->assertSame('system', $n3->get('createdById'));
+        $this->assertSame('System', $n3->get('createdByName'));
+
+        // 2. Bug 2 (Medium): $isSystemCreatedBy MUST NOT exempt data->userName on EmailReceived / EmailReceived group
+        //    or when data->userId property exists with empty/null/non-string value, while preserving system non-email
+        //    notifications that omit userId key entirely.
+        $notifSysEmail = $this->createRealNotification([
+            'id' => 'b2-sys-email',
+            'type' => Notification::TYPE_EMAIL_RECEIVED,
+            'createdById' => 'system',
+            'createdByName' => 'System',
+            'data' => (object) ['userName' => 'Leaked Human Name'],
+        ]);
+        $checkerBatch->sanitizeNotificationOutput($notifSysEmail, $crmUser, $aclUserReadNo);
+        $this->assertFalse(
+            property_exists($notifSysEmail->getData() ?? (object) [], 'userName'),
+            'Bug 2: System-created EmailReceived notification without data->userId must scrub data->userName.'
+        );
+
+        $notifSysEmailGroup = $this->createRealNotification([
+            'id' => 'b2-sys-email-grp',
+            'type' => Notification::TYPE_MESSAGE,
+            'groupType' => Notification::GROUP_TYPE_EMAIL_RECEIVED,
+            'createdById' => 'system',
+            'createdByName' => 'System',
+            'data' => (object) ['userName' => 'Leaked Grouped Email Name'],
+        ]);
+        $checkerBatch->sanitizeNotificationOutput($notifSysEmailGroup, $crmUser, $aclUserReadNo);
+        $this->assertFalse(
+            property_exists($notifSysEmailGroup->getData() ?? (object) [], 'userName'),
+            'Bug 2: System-created GROUP_TYPE_EMAIL_RECEIVED notification without data->userId must scrub data->userName.'
+        );
+
+        $notifSysEmptyUserId = $this->createRealNotification([
+            'id' => 'b2-sys-empty-uid',
+            'type' => Notification::TYPE_MESSAGE,
+            'createdById' => 'system',
+            'createdByName' => 'System',
+            'data' => (object) ['userId' => '', 'userName' => 'Stripped Actor Name'],
+        ]);
+        $checkerBatch->sanitizeNotificationOutput($notifSysEmptyUserId, $crmUser, $aclUserReadNo);
+        $this->assertFalse(
+            property_exists($notifSysEmptyUserId->getData() ?? (object) [], 'userId'),
+            'Bug 2: Explicit empty data->userId must be unset.'
+        );
+        $this->assertFalse(
+            property_exists($notifSysEmptyUserId->getData() ?? (object) [], 'userName'),
+            'Bug 2: Explicit empty/null data->userId must scrub data->userName even on system-created notification.'
+        );
+
+        $notifSysAutomationBot = $this->createRealNotification([
+            'id' => 'b2-sys-bot',
+            'type' => Notification::TYPE_MESSAGE,
+            'createdById' => 'system',
+            'createdByName' => 'System',
+            'data' => (object) ['userName' => 'Automation Bot'],
+        ]);
+        $checkerBatch->sanitizeNotificationOutput($notifSysAutomationBot, $crmUser, $aclUserReadNo);
+        $this->assertSame(
+            'Automation Bot',
+            $notifSysAutomationBot->getData()->userName ?? null,
+            'Bug 2 positive control: System-created non-email notification omitting userId key retains fallback userName.'
+        );
+
+        // 3. Core183 H1: Hard-deleted / ID-less EntityRemoved fallback must reject non-admin when entity has mandatory accessControlFilter!
+        $portalKbUser = $this->createUserStub('pu-kb', isPortal: true, portalId: 'p-1');
+        $portalKbAcl = $this->createMock(PortalAclManager::class);
+        $portalKbAcl->method('tryCheck')->willReturnMap([
+            [$portalKbUser, 'KnowledgeBaseArticle', Table::ACTION_READ, true],
+        ]);
+        $portalKbAcl->method('checkReadAll')->with($portalKbUser, 'KnowledgeBaseArticle')->willReturn(true);
+
+        $metaMandatory = $this->createMock(Metadata::class);
+        $metaMandatory->method('get')->willReturnCallback(
+            static fn (string|array $path): mixed => $path === [
+                'selectDefs',
+                'KnowledgeBaseArticle',
+                'accessControlFilterClassNameMap',
+                'mandatory',
+            ] ? 'Espo\\Modules\\Crm\\Classes\\Select\\KnowledgeBaseArticle\\AccessControlFilters\\Mandatory' : null
+        );
+
+        /** @var RDBSelectBuilder<Entity, EntityCollection<Entity>>&MockObject $emptyKbBuilder */
+        $emptyKbBuilder = $this->createMock(RDBSelectBuilder::class);
+        $emptyKbBuilder->method('findOne')->willReturn(null);
+        /** @var RDBRepository<Entity>&MockObject $kbRepo */
+        $kbRepo = $this->createMock(RDBRepository::class);
+        $kbRepo->method('clone')->willReturn($emptyKbBuilder);
+
+        $emKb = $this->createMock(EntityManager::class);
+        $emKb->method('hasRepository')->with('KnowledgeBaseArticle')->willReturn(true);
+        $emKb->method('getRepository')->with('KnowledgeBaseArticle')->willReturn($kbRepo);
+
+        $checkerMandatory = new AccessChecker($emKb, $metaMandatory, $this->userAclManagerProvider);
+        $notifRemovedKb = $this->createNotificationStub([
+            'type' => Notification::TYPE_ENTITY_REMOVED,
+            'data' => (object) ['entityType' => 'KnowledgeBaseArticle', 'entityId' => 'kb-hard-deleted'],
+        ]);
+        $this->assertFalse(
+            $checkerMandatory->check($portalKbUser, $notifRemovedKb, $portalKbAcl),
+            'Core183 H1: Hard-deleted EntityRemoved fallback must fail closed when scope has mandatory accessControlFilter for non-admin.'
+        );
+    }
+
     /**
      * @param string[] $expectedIds
      * @param Entity[] $returnedEntities
@@ -1685,18 +2214,23 @@ class AccessCheckerTest extends TestCase
         bool $isEffectiveAdmin = false,
         ?string $portalId = null,
         ?array $scopes = null,
+        bool $isSuperAdmin = false,
     ): User {
         $user = $this->createMock(User::class);
         $user->method('hasId')->willReturn(true);
         $user->method('getId')->willReturn($id);
         $user->method('isPortal')->willReturn($isPortal);
         $user->method('isEffectiveAdmin')->willReturn($isEffectiveAdmin);
+        $user->method('isSuperAdmin')->willReturn($isSuperAdmin);
         $user->method('getPortalId')->willReturn($portalId);
         $user->method('getScopes')->willReturn($scopes);
 
         return $user;
     }
 
+    /**
+     * @return User&MockObject
+     */
     private function createActorUserStub(
         string $id,
         ?string $type,
@@ -1738,6 +2272,7 @@ class AccessCheckerTest extends TestCase
     {
         $notification = $this->createMock(Notification::class);
         $notification->method('getType')->willReturn($attrs['type'] ?? null);
+        $notification->method('getGroupType')->willReturn($attrs['groupType'] ?? null);
         $notification->method('getData')->willReturn($attrs['data'] ?? null);
         $notification->method('get')->willReturnCallback(
             fn (string $name): mixed => $attrs[$name] ?? null

@@ -94,5 +94,10 @@ class ConfirmOptIn implements EntryPoint
         $params = new ActionRenderer\Params('controllers/lead-capture-opt-in-confirmation', $action, $data);
 
         $this->actionRenderer->write($response, $params);
+
+        $response
+            ->setHeader('Cache-Control', 'no-store')
+            ->setHeader('Pragma', 'no-cache')
+            ->setHeader('Referrer-Policy', 'no-referrer');
     }
 }

@@ -30,6 +30,7 @@
 namespace Espo\Modules\Crm\EntryPoints;
 
 use Espo\Entities\User;
+use Espo\Modules\Crm\Entities\Campaign;
 use Espo\Modules\Crm\Entities\EmailQueueItem;
 use Espo\Modules\Crm\Tools\Campaign\LogService;
 use Espo\Core\Api\Request;
@@ -37,8 +38,9 @@ use Espo\Core\Api\Response;
 use Espo\Core\EntryPoint\EntryPoint;
 use Espo\Core\EntryPoint\Traits\NoAuth;
 use Espo\Core\Exceptions\BadRequest;
-use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Exceptions\NotFoundSilent;
 use Espo\Core\ORM\EntityManager;
+use Espo\Core\Utils\Config;
 
 /**
  * @noinspection PhpUnused
@@ -47,15 +49,23 @@ class CampaignTrackOpened implements EntryPoint
 {
     use NoAuth;
 
+    private const string PIXEL_PNG =
+        "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52" .
+        "\x00\x00\x00\x01\x00\x00\x00\x01\x08\x04\x00\x00\x00\xb5\x1c\x0c" .
+        "\x02\x00\x00\x00\x0b\x49\x44\x41\x54\x78\xda\x63\x64\x60\x00\x00" .
+        "\x00\x06\x00\x02\x30\x81\xd0\x2f\x00\x00\x00\x00\x49\x45\x4e\x44" .
+        "\xae\x42\x60\x82";
+
     public function __construct(
         private EntityManager $entityManager,
         private LogService $service,
         private User $user,
+        private Config $config,
     ) {}
 
     /**
      * @throws BadRequest
-     * @throws NotFound
+     * @throws NotFoundSilent
      */
     public function run(Request $request, Response $response): void
     {
@@ -71,54 +81,41 @@ class CampaignTrackOpened implements EntryPoint
         $queueItem = $this->entityManager->getEntityById(EmailQueueItem::ENTITY_TYPE, $queueItemId);
 
         if (!$queueItem) {
-            throw new NotFound("Item not found.");
+            throw new NotFoundSilent("Item not found.");
         }
 
-        $targetType = $queueItem->getTargetType();
-        $targetId = $queueItem->getTargetId();
+        if ($this->user->isSystem() && $this->config->get('massEmailOpenTracking')) {
+            $targetType = $queueItem->get('targetType');
+            $targetId = $queueItem->get('targetId');
 
-        $target = $this->entityManager->getEntityById($targetType, $targetId);
+            $target = is_string($targetType) &&
+                $targetType !== '' &&
+                is_string($targetId) &&
+                $targetId !== '' &&
+                $this->entityManager->hasRepository($targetType) ?
+                $this->entityManager->getEntityById($targetType, $targetId) :
+                null;
 
-        if (!$target) {
-            return;
+            if ($target) {
+                $massEmail = $queueItem->getMassEmail();
+                $campaign = $massEmail?->getCampaign();
+
+                if ($campaign && $campaign->getType() !== Campaign::TYPE_INFORMATIONAL_EMAIL) {
+                    $this->service->logOpened($campaign->getId(), $queueItem);
+                }
+            }
         }
 
-        $massEmail = $queueItem->getMassEmail();
+        $this->writePixel($response);
+    }
 
-        if (!$massEmail) {
-            return;
-        }
-
-        $campaign = $massEmail->getCampaign();
-
-        if (!$campaign) {
-            return;
-        }
-
-        if ($this->user->isSystem()) {
-            $this->service->logOpened($campaign->getId(), $queueItem);
-        }
-
-        header('Content-Type: image/png');
-
-        $img  = imagecreatetruecolor(1, 1);
-
-        if (!$img) {
-            return;
-        }
-
-        imagesavealpha($img, true);
-
-        $color = imagecolorallocatealpha($img, 127, 127, 127, 127);
-
-        if ($color === false) {
-            return;
-        }
-
-        imagefill($img, 0, 0, $color);
-
-        imagepng($img);
-        imagecolordeallocate($img, $color);
-        imagedestroy($img);
+    private function writePixel(Response $response): void
+    {
+        $response->setHeader('Content-Type', 'image/png');
+        $response->setHeader('Content-Length', (string) strlen(self::PIXEL_PNG));
+        $response->setHeader('X-Content-Type-Options', 'nosniff');
+        $response->setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        $response->setHeader('Pragma', 'no-cache');
+        $response->writeBody(self::PIXEL_PNG);
     }
 }

@@ -80,7 +80,21 @@ class CampaignUrl implements EntryPoint
         $trackingUrl = $this->entityManager->getEntityById(CampaignTrackingUrl::ENTITY_TYPE, $trackingUrlId);
 
         if (!$trackingUrl) {
-            throw new NotFoundSilent("Tracking URL '$trackingUrlId' not found.");
+            throw new NotFoundSilent("Tracking URL not found.");
+        }
+
+        $redirectUrl = null;
+
+        if ($trackingUrl->getAction() !== CampaignTrackingUrl::ACTION_SHOW_MESSAGE) {
+            $url = $trackingUrl->getUrl();
+
+            if ($url !== null && $url !== '') {
+                $redirectUrl = $this->normalizeAndValidateRedirectUrl($url);
+
+                if ($redirectUrl === null) {
+                    throw new BadRequest("Invalid redirect URL.");
+                }
+            }
         }
 
         if ($emailAddress && $hash) {
@@ -108,31 +122,130 @@ class CampaignUrl implements EntryPoint
             return;
         }
 
-        $url = $trackingUrl->getUrl();
+        $this->applySecurityHeaders($response);
 
-        if ($url) {
-            ob_clean();
-
-            header('Location: ' . $url);
-
-            die;
+        if ($redirectUrl !== null) {
+            $response->setStatus(302);
+            $response->setHeader('Location', $redirectUrl);
         }
     }
 
+    private function normalizeAndValidateRedirectUrl(string $url): ?string
+    {
+        if ($url === '' || $url !== trim($url)) {
+            return null;
+        }
+
+        if (preg_match('/[\x00-\x1F\x7F]/', $url) === 1) {
+            return null;
+        }
+
+        if (str_starts_with($url, '//')) {
+            return null;
+        }
+
+        if (preg_match('/^[a-zA-Z][a-zA-Z0-9+\-.]*:\/\//', $url) === 1) {
+            return $this->isValidRedirectUrl($url) ? $url : null;
+        }
+
+        if (preg_match('/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?::\d+)?(?:[\/?#].*)?$/D', $url) !== 1) {
+            return null;
+        }
+
+        $normalizedUrl = 'https://' . $url;
+
+        return $this->isValidRedirectUrl($normalizedUrl) ? $normalizedUrl : null;
+    }
+
+    private function isValidRedirectUrl(string $url): bool
+    {
+        if ($url === '' || $url !== trim($url)) {
+            return false;
+        }
+
+        if (preg_match('/[\x00-\x1F\x7F]/', $url) === 1) {
+            return false;
+        }
+
+        if (preg_match('/^https?:\/\//i', $url) !== 1) {
+            return false;
+        }
+
+        if (filter_var($url, FILTER_VALIDATE_URL) === false) {
+            return false;
+        }
+
+        if (parse_url($url, PHP_URL_USER) !== null || parse_url($url, PHP_URL_PASS) !== null) {
+            return false;
+        }
+
+        $scheme = parse_url($url, PHP_URL_SCHEME);
+        $host = parse_url($url, PHP_URL_HOST);
+
+        if (!is_string($scheme) || !is_string($host) || $host === '') {
+            return false;
+        }
+
+        return in_array(strtolower($scheme), ['http', 'https'], true);
+    }
+
+    /**
+     * @throws NotFoundSilent
+     */
     private function processWithQueueItem(CampaignTrackingUrl $trackingUrl, EmailQueueItem $queueItem): void
     {
-        $campaign = null;
+        $massEmail = $queueItem->getMassEmail();
 
-        $targetType = $queueItem->getTargetType();
-        $targetId = $queueItem->getTargetId();
+        if (!$massEmail) {
+            throw new NotFoundSilent("Item not found.");
+        }
+
+        $trackingCampaignId = $trackingUrl->getCampaignId();
+        $massEmailCampaignId = $massEmail->getCampaignId();
+
+        if (
+            $trackingCampaignId !== null &&
+            $trackingCampaignId !== '' &&
+            $massEmailCampaignId !== $trackingCampaignId
+        ) {
+            throw new NotFoundSilent("Item not found.");
+        }
+
+        $associatedCampaignId = ($trackingCampaignId !== null && $trackingCampaignId !== '') ?
+            $trackingCampaignId :
+            $massEmailCampaignId;
+
+        /** @var ?Campaign $associatedCampaign */
+        $associatedCampaign = null;
+
+        if ($associatedCampaignId !== null && $associatedCampaignId !== '') {
+            /** @var ?Campaign $associatedCampaign */
+            $associatedCampaign = $this->entityManager->getEntityById(Campaign::ENTITY_TYPE, $associatedCampaignId);
+        }
+
+        if ($associatedCampaign === null) {
+            $associatedCampaign = $massEmail->getCampaign();
+        }
+
+        if ($associatedCampaign && $associatedCampaign->getType() === Campaign::TYPE_INFORMATIONAL_EMAIL) {
+            throw new NotFoundSilent("Item not found.");
+        }
+
+        $targetType = $queueItem->get('targetType');
+        $targetId = $queueItem->get('targetId');
+
+        if (
+            !is_string($targetType) ||
+            $targetType === '' ||
+            !is_string($targetId) ||
+            $targetId === '' ||
+            !$this->entityManager->hasRepository($targetType)
+        ) {
+            throw new NotFoundSilent("Item not found.");
+        }
 
         $target = $this->entityManager->getEntityById($targetType, $targetId);
-
-        $campaignId = $trackingUrl->getCampaignId();
-
-        if ($campaignId) {
-            $campaign = $this->entityManager->getEntityById(Campaign::ENTITY_TYPE, $campaignId);
-        }
+        $campaign = ($trackingCampaignId !== null && $trackingCampaignId !== '') ? $associatedCampaign : null;
 
         if ($target) {
             $this->hookManager->process(CampaignTrackingUrl::ENTITY_TYPE, 'afterClick', $trackingUrl, [], [
@@ -202,6 +315,15 @@ class CampaignUrl implements EntryPoint
         $params = ActionRenderer\Params::create('crm:controllers/tracking-url', 'displayMessage', $data);
 
         $this->actionRenderer->write($response, $params);
+        $this->applySecurityHeaders($response);
+    }
+
+    private function applySecurityHeaders(Response $response): void
+    {
+        $response
+            ->setHeader('Cache-Control', 'no-store')
+            ->setHeader('Pragma', 'no-cache')
+            ->setHeader('Referrer-Policy', 'no-referrer');
     }
 
     private function getEmailAddressRepository(): EmailAddressRepository

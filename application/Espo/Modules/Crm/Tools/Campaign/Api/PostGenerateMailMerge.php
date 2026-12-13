@@ -59,7 +59,7 @@ class PostGenerateMailMerge implements Action
             throw new BadRequest();
         }
 
-        if (!$link) {
+        if (!is_string($link) || $link === '') {
             throw new BadRequest("No `link`.");
         }
 

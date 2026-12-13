@@ -29,7 +29,9 @@
 
 namespace Espo\EntryPoints;
 
+use Espo\Core\Authentication\ConfigDataProvider;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\EntryPoint\EntryPoint;
 use Espo\Core\EntryPoint\Traits\NoAuth;
 use Espo\Core\Api\Request;
@@ -40,17 +42,37 @@ class LoginAs implements EntryPoint
 {
     use NoAuth;
 
-    public function __construct(private ActionRenderer $actionRenderer) {}
+    private const int MAX_USERNAME_LENGTH = 255;
+
+    public function __construct(
+        private ActionRenderer $actionRenderer,
+        private ConfigDataProvider $configDataProvider,
+    ) {}
 
     /**
      * @throws BadRequest
+     * @throws Forbidden
      */
     public function run(Request $request, Response $response): void
     {
+        if ($this->configDataProvider->isAnotherUserDisabled()) {
+            throw new Forbidden("Another user is disabled.");
+        }
+
         $anotherUser = $request->getQueryParam('anotherUser');
 
         if (!$anotherUser) {
             throw new BadRequest("No anotherUser.");
+        }
+
+        if (!$this->isValidParam($anotherUser)) {
+            throw new BadRequest("Invalid anotherUser.");
+        }
+
+        $username = $request->getQueryParam('username');
+
+        if ($username !== null && $username !== '' && !$this->isValidParam($username)) {
+            throw new BadRequest("Invalid username.");
         }
 
         $this->actionRenderer->write(
@@ -58,10 +80,28 @@ class LoginAs implements EntryPoint
             ActionRenderer\Params::create('controllers/login-as', 'login')
                 ->withData([
                     'anotherUser' => $anotherUser,
-                    'username' => $request->getQueryParam('username'),
+                    'username' => $username,
                 ])
                 ->withUserRouter()
                 ->withInitAuth()
         );
+
+        $response
+            ->setHeader('Cache-Control', 'no-store')
+            ->setHeader('Pragma', 'no-cache')
+            ->setHeader('Referrer-Policy', 'no-referrer');
+    }
+
+    private function isValidParam(string $value): bool
+    {
+        if (strlen($value) > self::MAX_USERNAME_LENGTH) {
+            return false;
+        }
+
+        if (!mb_check_encoding($value, 'UTF-8')) {
+            return false;
+        }
+
+        return preg_match('/[\x00-\x1F\x7F]/', $value) !== 1;
     }
 }

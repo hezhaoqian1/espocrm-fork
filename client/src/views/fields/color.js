@@ -76,10 +76,10 @@ class ColorFieldView extends BaseFieldView {
                                         text-align: center;
                                         padding: 2px;
                                     "
-                                    class="dropdown-item"
+                                    class="dropdown-item{{#if selected}} active{{/if}}"
                                     role="button"
                                     tabindex="0"
-                                    data-action="selectColor{{#if selected}} active{{/if}}"
+                                    data-action="selectColor"
                                     data-value="{{value}}"
                                 ><span class="fas fa-square" style="color: {{color}}"></span></a>
                             </li>
@@ -89,10 +89,10 @@ class ColorFieldView extends BaseFieldView {
                 <li class="divider"></li>
                 <li>
                     <a
-                        class="dropdown-item"
+                        class="dropdown-item{{#if isNull}} active{{/if}}"
                         role="button"
                         tabindex="0"
-                        data-action="selectColor{{#if isNull}} active{{/if}}"
+                        data-action="selectColor"
                         data-value=""
                         style="text-align: center;"
                     >{{translate 'None'}}</a>

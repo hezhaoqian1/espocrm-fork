@@ -65,11 +65,13 @@ class GetSearch implements Action
         $onlyActual = $request->getQueryParam('onlyActual') === 'true';
         $maxSize = intval($request->getQueryParam('maxSize'));
 
-        if (!$entityType && !$this->acl->checkScope(Email::ENTITY_TYPE, Acl\Table::ACTION_CREATE)) {
+        $hasEntityType = is_string($entityType) && $entityType !== '';
+
+        if (!$hasEntityType && !$this->acl->checkScope(Email::ENTITY_TYPE, Acl\Table::ACTION_CREATE)) {
             throw new Forbidden("No 'create' access for Email.");
         }
 
-        if ($entityType && !$this->acl->checkScope($entityType, Acl\Table::ACTION_READ)) {
+        if ($hasEntityType && !$this->acl->checkScope($entityType, Acl\Table::ACTION_READ)) {
             throw new Forbidden("No 'read' access for entity type.");
         }
 
@@ -81,11 +83,14 @@ class GetSearch implements Action
             throw new BadRequest("No `q` parameter.");
         }
 
-        if (!$maxSize || $maxSize > self::ADDRESS_MAX_SIZE) {
-            $maxSize = $this->applicationConfig->getRecordsPerPage();
+        if ($maxSize <= 0 || $maxSize > self::ADDRESS_MAX_SIZE) {
+            $defaultMaxSize = $this->applicationConfig->getRecordsPerPage();
+            $maxSize = $defaultMaxSize > 0
+                ? min($defaultMaxSize, self::ADDRESS_MAX_SIZE)
+                : self::ADDRESS_MAX_SIZE;
         }
 
-        if ($entityType) {
+        if ($hasEntityType) {
             $result = $this->service->searchInEntityType($entityType, $q, $maxSize);
 
             return ResponseComposer::json($result);

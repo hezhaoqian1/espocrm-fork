@@ -92,6 +92,11 @@ class Unsubscribe implements EntryPoint
         $params = ActionRenderer\Params::create('crm:controllers/unsubscribe', 'unsubscribe', $data);
 
         $this->actionRenderer->write($response, $params);
+
+        $response
+            ->setHeader('Cache-Control', 'no-store')
+            ->setHeader('Pragma', 'no-cache')
+            ->setHeader('Referrer-Policy', 'no-referrer');
     }
 
     /**

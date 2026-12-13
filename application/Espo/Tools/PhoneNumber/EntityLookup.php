@@ -88,7 +88,7 @@ class EntityLookup
         }
 
         if ($order) {
-            $this->internalRepository->getEntityByPhoneNumberId($phoneNumber->getId(), null, $order);
+            return $this->internalRepository->getEntityByPhoneNumberId($phoneNumber->getId(), null, $order);
         }
 
         return $this->internalRepository->getEntityByPhoneNumberId($phoneNumber->getId());

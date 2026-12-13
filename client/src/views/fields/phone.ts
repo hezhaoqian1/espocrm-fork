@@ -124,7 +124,7 @@ class PhoneFieldView<
     // noinspection JSUnusedGlobalSymbols
     validatePhoneData() {
         const data = this.model.get(this.dataFieldName) as
-            (Record<string, any> & {number: string, type: string})[] | null | undefined;
+            (Record<string, any> & {phoneNumber: string, number?: string, type: string})[] | null | undefined;
 
         if (!data || !data.length) {
             return false;
@@ -189,8 +189,8 @@ class PhoneFieldView<
      * @param i An index.
      * @internal Called in an extension. Do not change the signature.
      */
-    protected itemValidate(item: {number: string, type: string}, i: number): boolean {
-        const number = item.number;
+    protected itemValidate(item: {phoneNumber?: string, number?: string, type: string}, i: number): boolean {
+        const number = item.phoneNumber ?? item.number ?? '';
 
         const n = (i + 1).toString();
         const selector = `div.phone-number-block:nth-child(${n}) input.phone-number`;

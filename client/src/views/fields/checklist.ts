@@ -110,7 +110,7 @@ class ChecklistFieldView<
         const list: string[] = [];
 
         (this.params.options ?? []).forEach(item => {
-            const $item = this.$el.find(`input[data-name="${item}"]`);
+            const $item = this.$el.find(`input[data-name="${CSS.escape(item)}"]`);
 
             let isChecked = $item.get(0) && $item.get(0).checked;
 
