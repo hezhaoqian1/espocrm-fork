@@ -30,11 +30,21 @@
 namespace Espo\Tools\EmailFolder;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
+use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\Core\Di\AclManagerAware;
+use Espo\Core\Di\AclManagerSetter;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\Di\InjectableFactorySetter;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Name\Field;
+use Espo\Core\Select\SelectBuilder;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Language;
 use Espo\Entities\Email;
@@ -44,9 +54,13 @@ use Espo\Entities\User;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\Tools\Email\Folder;
+use RuntimeException;
 
-class Service
+class Service implements InjectableFactoryAware, AclManagerAware
 {
+    use InjectableFactorySetter;
+    use AclManagerSetter;
+
     /** @var string[] */
     protected $systemFolderList = [
         Folder::INBOX,
@@ -60,7 +74,8 @@ class Service
         Folder::TRASH,
     ];
 
-    private const FOLDER_MAX_COUNT = 100;
+    private const int FOLDER_MAX_COUNT = 100;
+    private const int FOLDER_MAX_LIMIT = 1000;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -78,9 +93,25 @@ class Service
     public function listAll(?string $userId = null)
     {
         if (
-            $userId &&
+            $this->user->isPortal() ||
+            !$this->acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_READ) ||
+            !$this->acl->checkScope(EmailFolder::ENTITY_TYPE, Table::ACTION_READ)
+        ) {
+            throw new ForbiddenSilent();
+        }
+
+        if ($userId !== null) {
+            $userId = trim($userId);
+
+            if ($userId === '') {
+                $userId = null;
+            }
+        }
+
+        if (
+            $userId !== null &&
             $userId !== $this->user->getId() &&
-            !$this->user->isEffectiveAdmin()
+            !$this->acl->checkAdmin()
         ) {
             throw new ForbiddenSilent();
         }
@@ -96,30 +127,22 @@ class Service
             throw new NotFound();
         }
 
-        $limit = $this->config->get('emailFolderMaxCount') ?? self::FOLDER_MAX_COUNT;
+        if (
+            $userId !== $this->user->getId() &&
+            !$this->acl->checkEntityRead($user)
+        ) {
+            throw new ForbiddenSilent();
+        }
 
-        $folderList = $this->entityManager
-            ->getRDBRepositoryByClass(EmailFolder::class)
-            ->where(['assignedUserId' => $userId])
-            ->order('order')
-            ->limit(0, $limit)
-            ->find();
+        $limit = $this->resolveFolderLimit($this->config->get('emailFolderMaxCount'));
 
-        $groupFolderList = $this->entityManager
-            ->getRDBRepositoryByClass(GroupEmailFolder::class)
-            ->distinct()
-            ->leftJoin(Field::TEAMS)
-            ->where(
-                $user->isEffectiveAdmin() ?
-                    ['id!=' => null] :
-                    ['teams.id' => $user->getTeamIdList()]
-            )
-            ->order('order')
-            ->limit(0, $limit)
-            ->find();
+        $folderList = $this->fetchPersonalFolders($user, $limit);
+        $groupFolderList = $this->fetchGroupFolders($user, $limit);
 
         /** @var EntityCollection<GroupEmailFolder|EmailFolder> $list */
         $list = new EntityCollection();
+        /** @var array<string, true> $systemFolderIdMap */
+        $systemFolderIdMap = [];
 
         foreach ($this->systemFolderList as $name) {
             $folder = $this->entityManager->getNewEntity(EmailFolder::ENTITY_TYPE);
@@ -128,6 +151,7 @@ class Service
             $folder->set(Field::ID, $name);
 
             $list[] = $folder;
+            $systemFolderIdMap[$name] = true;
         }
 
         foreach ($folderList as $folder) {
@@ -145,7 +169,17 @@ class Service
             $folder->set(Field::ID, $name);
 
             $list[] = $folder;
+            $systemFolderIdMap[$name] = true;
         }
+
+        $forbiddenEmailFolderAttrList = $this->acl->getScopeForbiddenAttributeList(
+            EmailFolder::ENTITY_TYPE,
+            Table::ACTION_READ
+        );
+        $forbiddenGroupFolderAttrList = $this->acl->getScopeForbiddenAttributeList(
+            GroupEmailFolder::ENTITY_TYPE,
+            Table::ACTION_READ
+        );
 
         $finalList = [];
 
@@ -153,13 +187,191 @@ class Service
             $attributes = get_object_vars($item->getValueMap());
 
             if ($item instanceof GroupEmailFolder) {
+                foreach ($forbiddenGroupFolderAttrList as $attr) {
+                    unset($attributes[$attr]);
+                }
+
                 $attributes['id'] = 'group:' . $item->getId();
+            } else {
+                $itemId = $item->hasId() ? $item->getId() : null;
+
+                if ($itemId === null || !isset($systemFolderIdMap[$itemId])) {
+                    foreach ($forbiddenEmailFolderAttrList as $attr) {
+                        unset($attributes[$attr]);
+                    }
+                }
             }
 
             $finalList[] = $attributes;
         }
 
         return $finalList;
+    }
+
+    /**
+     * @return list<EmailFolder>
+     */
+    private function fetchPersonalFolders(User $targetUser, int $limit): array
+    {
+        $repo = $this->entityManager->getRDBRepositoryByClass(EmailFolder::class);
+
+        /** @var ?InjectableFactory $injectableFactory */
+        $injectableFactory = $this->injectableFactory;
+
+        if ($injectableFactory !== null) {
+            try {
+                $selectQuery = $injectableFactory
+                    ->createWithBinding(
+                        SelectBuilder::class,
+                        BindingContainerBuilder::create()
+                            ->bindInstance(User::class, $this->user)
+                            ->build()
+                    )
+                    ->from(EmailFolder::ENTITY_TYPE)
+                    ->withAccessControlFilter()
+                    ->build();
+
+                $rawList = $repo
+                    ->clone($selectQuery)
+                    ->where(['assignedUserId' => $targetUser->getId()])
+                    ->order('order')
+                    ->limit(0, $limit)
+                    ->find();
+            } catch (Forbidden) {
+                return [];
+            } catch (BadRequest $e) {
+                throw new RuntimeException($e->getMessage(), 0, $e);
+            }
+        } else {
+            $rawList = $repo
+                ->where(['assignedUserId' => $targetUser->getId()])
+                ->order('order')
+                ->limit(0, $limit)
+                ->find();
+        }
+
+        $result = [];
+
+        foreach ($rawList as $folder) {
+            if (!$this->acl->checkEntityRead($folder)) {
+                continue;
+            }
+
+            $result[] = $folder;
+        }
+
+        return $result;
+    }
+
+    /**
+     * @return list<GroupEmailFolder>
+     */
+    private function fetchGroupFolders(User $targetUser, int $limit): array
+    {
+        if (!$this->acl->checkScope(GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ)) {
+            return [];
+        }
+
+        $isOtherUser = $targetUser->getId() !== $this->user->getId();
+
+        /** @var ?AclManager $aclManager */
+        $aclManager = $this->aclManager;
+
+        if (
+            $isOtherUser &&
+            $aclManager !== null &&
+            !$aclManager->checkScope($targetUser, GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ)
+        ) {
+            return [];
+        }
+
+        $repo = $this->entityManager->getRDBRepositoryByClass(GroupEmailFolder::class);
+
+        /** @var ?InjectableFactory $injectableFactory */
+        $injectableFactory = $this->injectableFactory;
+
+        if ($injectableFactory !== null) {
+            try {
+                $selectQuery = $injectableFactory
+                    ->createWithBinding(
+                        SelectBuilder::class,
+                        BindingContainerBuilder::create()
+                            ->bindInstance(User::class, $targetUser)
+                            ->build()
+                    )
+                    ->from(GroupEmailFolder::ENTITY_TYPE)
+                    ->withAccessControlFilter()
+                    ->build();
+
+                $rawList = $repo
+                    ->clone($selectQuery)
+                    ->order('order')
+                    ->limit(0, $limit)
+                    ->find();
+            } catch (Forbidden) {
+                return [];
+            } catch (BadRequest $e) {
+                throw new RuntimeException($e->getMessage(), 0, $e);
+            }
+        } else {
+            $teamIdList = $targetUser->isEffectiveAdmin() ? null : $targetUser->getTeamIdList();
+
+            if ($teamIdList !== null && $teamIdList === []) {
+                return [];
+            }
+
+            $rawList = $repo
+                ->distinct()
+                ->leftJoin(Field::TEAMS)
+                ->where(
+                    $teamIdList === null ?
+                        ['id!=' => null] :
+                        ['teams.id' => $teamIdList]
+                )
+                ->order('order')
+                ->limit(0, $limit)
+                ->find();
+        }
+
+        $result = [];
+
+        foreach ($rawList as $folder) {
+            if (!$this->acl->checkEntityRead($folder)) {
+                continue;
+            }
+
+            if ($isOtherUser && $aclManager !== null && !$aclManager->checkEntityRead($targetUser, $folder)) {
+                continue;
+            }
+
+            $result[] = $folder;
+        }
+
+        return $result;
+    }
+
+    private function resolveFolderLimit(mixed $rawLimit): int
+    {
+        if (is_int($rawLimit)) {
+            $parsed = $rawLimit;
+        } elseif (is_string($rawLimit)) {
+            $trimmed = trim($rawLimit);
+
+            if ($trimmed !== '' && ctype_digit($trimmed)) {
+                $validated = filter_var($trimmed, FILTER_VALIDATE_INT);
+                $parsed = is_int($validated) ? $validated : 0;
+            } else {
+                $parsed = 0;
+            }
+        } else {
+            $parsed = 0;
+        }
+
+        if ($parsed <= 0) {
+            return self::FOLDER_MAX_COUNT;
+        }
+
+        return min($parsed, self::FOLDER_MAX_LIMIT);
     }
 
     /**
