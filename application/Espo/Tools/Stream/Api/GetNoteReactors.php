@@ -39,6 +39,7 @@ use Espo\Core\Di\ConfigAware;
 use Espo\Core\Di\ConfigSetter;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Name\Field;
 use Espo\Core\Record\EntityProvider;
 use Espo\Core\Record\SearchParamsFetcher;
@@ -84,7 +85,10 @@ class GetNoteReactors implements Action, ConfigAware
             throw new BadRequest();
         }
 
-        if (!$this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ)) {
+        if (
+            !$this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ) ||
+            !$this->acl->checkScope(Note::ENTITY_TYPE, Table::ACTION_READ)
+        ) {
             throw new Forbidden("No read access.");
         }
 
@@ -117,7 +121,15 @@ class GetNoteReactors implements Action, ConfigAware
             throw new Forbidden("No access to note reactions.");
         }
 
-        $note = $this->entityProvider->getByClass(Note::class, $id);
+        try {
+            $note = $this->entityProvider->getByClass(Note::class, $id);
+        } catch (NotFound $e) {
+            if (!$this->acl->checkAdmin()) {
+                throw new Forbidden("No access to note reactions.");
+            }
+
+            throw $e;
+        }
 
         if ($note->getType() !== Note::TYPE_POST) {
             throw new Forbidden("No access to note reactions.");
