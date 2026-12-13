@@ -267,7 +267,10 @@ class Wave182AuditFixesTest extends TestCase
             $em->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
 
             $acl = $this->createMock(Acl::class);
-            $acl->method('checkScope')->with(User::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
+            $acl->method('checkScope')->willReturnMap([
+                [User::ENTITY_TYPE, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, Table::ACTION_READ, true],
+            ]);
             $acl->method('getScopeForbiddenAttributeList')->willReturnCallback(
                 static fn (string $scope): array => $scope === Note::ENTITY_TYPE ? $forbiddenNoteAttrs : $forbiddenUserAttrs
             );

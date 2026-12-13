@@ -66,7 +66,8 @@ class NoteMentionHookProcessor
         $previousMentions = [];
 
         if (!$note->isNew()) {
-            $rawPrevious = $note->getData()->mentions ?? null;
+            $fetchedData = $note->getFetched('data');
+            $rawPrevious = is_object($fetchedData) ? ($fetchedData->mentions ?? null) : null;
 
             if (is_object($rawPrevious)) {
                 $previousMentions = get_object_vars($rawPrevious);
@@ -106,20 +107,40 @@ class NoteMentionHookProcessor
     ): int {
 
         $mentionCount = 0;
-        /** @var array<string, true> $seen */
-        $seen = [];
+        /** @var array<string, mixed> $previousByLower */
+        $previousByLower = [];
+
+        foreach ($previousMentions as $prevKey => $prevValue) {
+            $prevLower = mb_strtolower($prevKey);
+
+            if (!array_key_exists($prevLower, $previousByLower)) {
+                $previousByLower[$prevLower] = $prevValue;
+            }
+        }
+
+        /** @var array<string, true> $seenLower */
+        $seenLower = [];
         /** @var string[] $newMatchList */
         $newMatchList = [];
 
         foreach ($matchList as $item) {
-            if (isset($seen[$item])) {
+            $lowerItem = mb_strtolower($item);
+
+            if (isset($seenLower[$lowerItem])) {
                 continue;
             }
 
-            $seen[$item] = true;
+            $seenLower[$lowerItem] = true;
 
             if (array_key_exists($item, $previousMentions)) {
                 $mentionData->$item = $previousMentions[$item];
+                $mentionCount++;
+
+                continue;
+            }
+
+            if (array_key_exists($lowerItem, $previousByLower)) {
+                $mentionData->$item = $previousByLower[$lowerItem];
                 $mentionCount++;
 
                 continue;
@@ -138,12 +159,16 @@ class NoteMentionHookProcessor
             !in_array(Field::NAME, $forbiddenUserAttrs, true) &&
             !in_array('firstName', $forbiddenUserAttrs, true) &&
             !in_array('lastName', $forbiddenUserAttrs, true) &&
+            !in_array('middleName', $forbiddenUserAttrs, true) &&
             $this->acl->checkField(User::ENTITY_TYPE, User::FIELD_USER_NAME) &&
             !in_array(User::FIELD_USER_NAME, $forbiddenUserAttrs, true);
 
         if (!$canReadUserIdentity) {
             return $mentionCount;
         }
+
+        /** @var array<string, true> $notifiedUserIds */
+        $notifiedUserIds = [];
 
         try {
             foreach ($newMatchList as $item) {
@@ -182,7 +207,9 @@ class NoteMentionHookProcessor
 
                 $mentionCount++;
 
-                if ($user->getId() === $this->user->getId()) {
+                $targetUserId = $user->getId();
+
+                if ($targetUserId === $this->user->getId() || isset($notifiedUserIds[$targetUserId])) {
                     continue;
                 }
 
@@ -190,9 +217,10 @@ class NoteMentionHookProcessor
                     continue;
                 }
 
-                $note->addNotifiedUserId($user->getId());
+                $notifiedUserIds[$targetUserId] = true;
+                $note->addNotifiedUserId($targetUserId);
 
-                $this->service->notifyAboutMentionInPost($user->getId(), $note);
+                $this->service->notifyAboutMentionInPost($targetUserId, $note);
             }
         } finally {
             $this->accessChecker->clearCache();

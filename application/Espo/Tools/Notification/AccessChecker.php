@@ -1130,22 +1130,25 @@ class AccessChecker
             return true;
         }
 
-        if (!$aclManager->checkReadAll($user, $entityType)) {
-            return false;
-        }
-
         if ($entityType === User::ENTITY_TYPE) {
             return false;
         }
 
-        if (
-            !($user->isEffectiveAdmin() && !$user->isPortal()) &&
-            !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']))
-        ) {
+        if ($this->hasMandatoryAccessControlFilter($entityType)) {
             return false;
         }
 
-        return true;
+        return $aclManager->checkReadAll($user, $entityType);
+    }
+
+    private function hasMandatoryAccessControlFilter(string $entityType): bool
+    {
+        return (bool) $this->metadata->get([
+            'selectDefs',
+            $entityType,
+            'accessControlFilterClassNameMap',
+            'mandatory',
+        ]);
     }
 
     private function checkNoteNotification(User $user, Notification $notification, AclManager $aclManager): bool
