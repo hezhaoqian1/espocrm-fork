@@ -2986,7 +2986,9 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
      */
     public function canReadMissingRecord(string $entityType, ?User $user = null): bool
     {
-        $check = function () use ($entityType): bool {
+        $effectiveUser = $user ?? $this->currentUser;
+
+        $check = function () use ($entityType, $effectiveUser): bool {
             $acl = $this->getAcl();
 
             if (!$this->canReadScope($entityType)) {
@@ -2997,15 +2999,40 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 return false;
             }
 
-            if (
-                !$acl->checkAdmin() &&
-                (
-                    $entityType === User::ENTITY_TYPE ||
-                    !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory'])) ||
+            $isSuperAdmin = $effectiveUser !== null &&
+                $effectiveUser->isSuperAdmin() &&
+                $effectiveUser->isEffectiveAdmin() &&
+                !$effectiveUser->isPortal() &&
+                $acl->checkAdmin();
+
+            if ($isSuperAdmin) {
+                return true;
+            }
+
+            if ($entityType === User::ENTITY_TYPE) {
+                return false;
+            }
+
+            if (!empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']))) {
+                return false;
+            }
+
+            if ($effectiveUser === null) {
+                if (
                     !empty($this->metadata->get(['aclDefs', $entityType, 'accessCheckerClassName'])) ||
                     !empty($this->metadata->get(['aclDefs', $entityType, 'portalAccessCheckerClassName']))
-                )
-            ) {
+                ) {
+                    return false;
+                }
+
+                return true;
+            }
+
+            $checkerKey = $effectiveUser->isPortal()
+                ? 'portalAccessCheckerClassName'
+                : 'accessCheckerClassName';
+
+            if (!empty($this->metadata->get(['aclDefs', $entityType, $checkerKey]))) {
                 return false;
             }
 

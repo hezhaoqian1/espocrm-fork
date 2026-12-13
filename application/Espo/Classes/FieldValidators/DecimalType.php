@@ -89,7 +89,7 @@ class DecimalType
             return false;
         }
 
-        if (preg_match('/^-?[0-9]+\.?[0-9]*$/', $value)) {
+        if (preg_match('/\A-?[0-9]+\.?[0-9]*\z/', $value)) {
             return true;
         }
 

@@ -141,6 +141,7 @@ class General implements WhereBuilder, Di\AclAware
 
         $forbiddenFields = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
         $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList($entityType, Table::ACTION_READ);
 
         if (
             !$this->acl->checkField($entityType, $field, Table::ACTION_READ) ||
@@ -168,7 +169,8 @@ class General implements WhereBuilder, Di\AclAware
         if ($type === FieldType::EMAIL) {
             if (
                 in_array($field . 'Data', $forbiddenAttrs, true) ||
-                in_array('emailAddresses', $forbiddenFields, true)
+                in_array('emailAddresses', $forbiddenFields, true) ||
+                in_array('emailAddresses', $forbiddenLinks, true)
             ) {
                 return false;
             }
@@ -178,7 +180,8 @@ class General implements WhereBuilder, Di\AclAware
             if (
                 in_array($field . 'Numeric', $forbiddenAttrs, true) ||
                 in_array($field . 'Data', $forbiddenAttrs, true) ||
-                in_array('phoneNumbers', $forbiddenFields, true)
+                in_array('phoneNumbers', $forbiddenFields, true) ||
+                in_array('phoneNumbers', $forbiddenLinks, true)
             ) {
                 return false;
             }

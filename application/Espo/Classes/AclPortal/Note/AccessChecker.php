@@ -260,7 +260,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return false;
         }
 
-        if ($this->hasMandatoryAccessControlFilter($relatedType)) {
+        if ($this->hasMandatoryAccessControlFilter($relatedType) || $this->hasCustomPortalAccessChecker($relatedType)) {
             return false;
         }
 
@@ -275,6 +275,15 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         }
 
         return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']));
+    }
+
+    private function hasCustomPortalAccessChecker(string $entityType): bool
+    {
+        if ($this->metadata === null) {
+            return true;
+        }
+
+        return !empty($this->metadata->get(['aclDefs', $entityType, 'portalAccessCheckerClassName']));
     }
 
     /**

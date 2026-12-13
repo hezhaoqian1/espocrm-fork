@@ -278,9 +278,14 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return false;
         }
 
+        $isSuperAdmin = $user->isSuperAdmin() && $user->isEffectiveAdmin() && !$user->isPortal();
+
         if (
-            (!$user->isEffectiveAdmin() || $user->isPortal()) &&
-            $this->hasMandatoryAccessControlFilter($relatedType)
+            !$isSuperAdmin &&
+            (
+                $this->hasMandatoryAccessControlFilter($relatedType) ||
+                $this->hasCustomAccessChecker($relatedType)
+            )
         ) {
             return false;
         }
@@ -296,6 +301,15 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         }
 
         return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']));
+    }
+
+    private function hasCustomAccessChecker(string $entityType): bool
+    {
+        if ($this->metadata === null) {
+            return true;
+        }
+
+        return !empty($this->metadata->get(['aclDefs', $entityType, 'accessCheckerClassName']));
     }
 
     /**

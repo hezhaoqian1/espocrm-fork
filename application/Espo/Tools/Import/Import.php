@@ -38,6 +38,7 @@ use Espo\Core\Acl\Exceptions\Restricted;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\Core\Currency\CalculatorUtil;
 use Espo\Core\Currency\ConfigDataProvider as CurrencyConfig;
 use Espo\Core\Duplicate\Finder as DuplicateFinder;
 use Espo\Core\InjectableFactory;
@@ -85,6 +86,7 @@ use Espo\Entities\ImportEntity as ImportEntityEntity;
 use stdClass;
 use DateTime;
 use DateTimeZone;
+use InvalidArgumentException;
 use Exception;
 use LogicException;
 use PDOException;
@@ -1052,10 +1054,13 @@ class Import
             $fieldType = $fieldDefs->getType();
 
             if (
-                $fieldType === FieldType::CURRENCY &&
-                $fieldDefs->getParam(FieldParam::DECIMAL)
+                (
+                    $fieldType === FieldType::CURRENCY &&
+                    $fieldDefs->getParam(FieldParam::DECIMAL)
+                ) ||
+                $fieldType === FieldType::DECIMAL
             ) {
-                $value = $this->transformFloatString($decimalMark, $value);
+                $value = $this->transformDecimalString($decimalMark, $value);
 
                 if ($value === null) {
                     throw ValidationError::create(
@@ -1115,20 +1120,15 @@ class Import
                 return floatval($value);
 
             case Entity::INT:
-                $replaceList = [
-                    ' ',
-                    $decimalMark === '.' ? ',' : '.',
-                ];
+                $intValue = $this->transformIntString($decimalMark, $value);
 
-                $value = str_replace($replaceList, '', $value);
-
-                if (str_contains($value, $decimalMark) || !is_numeric($value)) {
+                if ($intValue === null) {
                     throw ValidationError::create(
                         new Failure($entity->getEntityType(), $attribute, 'valid')
                     );
                 }
 
-                return intval($value);
+                return $intValue;
 
             case Entity::BOOL:
                 if ($value !== '0' && $value && strtolower($value) !== 'false') {
@@ -1376,6 +1376,63 @@ class Import
     /**
      * @param non-empty-string $decimalMark
      */
+    private function transformDecimalString(string $decimalMark, string $value): ?string
+    {
+        $normalized = $this->transformFloatString($decimalMark, $value);
+
+        if ($normalized === null) {
+            return null;
+        }
+
+        if (preg_match('/[eE]([+-]?\d+)\z/', $normalized, $m)) {
+            $exp = (int) $m[1];
+
+            if ($exp > 100 || $exp < -100) {
+                return null;
+            }
+        }
+
+        try {
+            return CalculatorUtil::normalizeNumericString($normalized);
+        } catch (InvalidArgumentException) {
+            return null;
+        }
+    }
+
+    private function transformIntString(string $decimalMark, string $value): ?int
+    {
+        if ($decimalMark === '' || preg_match('/[\r\n\0]/', $value)) {
+            return null;
+        }
+
+        $trimmed = trim($value, " \t");
+
+        if ($trimmed === '') {
+            return null;
+        }
+
+        $thousandMark = $decimalMark === '.' ? ',' : '.';
+        $escapedThousand = preg_quote($thousandMark, '/');
+
+        if (preg_match('/\A[+-]?\d+\z/', $trimmed)) {
+            $plain = $trimmed;
+        } elseif (
+            preg_match(
+                '/\A[+-]?\d{1,3}(?:(' . $escapedThousand . '| |\x{00A0}|\x{202F})\d{3})(?:\1\d{3})*\z/u',
+                $trimmed,
+                $m
+            )
+        ) {
+            $plain = str_replace($m[1], '', $trimmed);
+        } else {
+            return null;
+        }
+
+        $validated = filter_var($plain, FILTER_VALIDATE_INT);
+
+        return is_int($validated) ? $validated : null;
+    }
+
     private function transformFloatString(string $decimalMark, string $value): ?string
     {
         if ($decimalMark === '') {

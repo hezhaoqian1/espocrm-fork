@@ -31,6 +31,7 @@ namespace Espo\Core\Duplicate;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
 use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Di;
 use Espo\Core\Exceptions\BadRequest;
@@ -45,10 +46,11 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\WhereItem;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
 use RuntimeException;
 
-class Finder implements Di\UserAware, Di\AclAware
+class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
 {
     private const LIMIT = 5;
     private const int ACL_SCAN_BATCH_SIZE = 20;
@@ -57,6 +59,7 @@ class Finder implements Di\UserAware, Di\AclAware
     /** @var array<string, ?WhereBuilder<Entity>> */
     private array $whereBuilderMap = [];
 
+    private ?AclManager $aclManager = null;
     private ?User $user = null;
     private ?Acl $acl = null;
 
@@ -66,9 +69,17 @@ class Finder implements Di\UserAware, Di\AclAware
         private WhereBuilderFactory $whereBuilderFactory
     ) {}
 
+    public function setAclManager(AclManager $aclManager): void
+    {
+        $this->aclManager = $aclManager;
+    }
+
     public function setUser(User $user): void
     {
         $this->user = $user;
+        $this->acl = $this->aclManager !== null
+            ? $this->aclManager->createUserAcl($user)
+            : null;
         $this->whereBuilderMap = [];
     }
 
@@ -303,24 +314,36 @@ class Finder implements Di\UserAware, Di\AclAware
 
         $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList($entityType);
         $forbiddenFields = $this->acl->getScopeForbiddenFieldList($entityType);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList($entityType);
         $entityDefs = $this->entityManager->getDefs()->tryGetEntity($entityType);
 
-        return $this->rawWhereContainsForbidden($where, $entityType, $forbiddenAttrs, $forbiddenFields, $entityDefs);
+        return $this->rawWhereContainsForbidden(
+            $where,
+            $entityType,
+            $forbiddenAttrs,
+            $forbiddenFields,
+            $forbiddenLinks,
+            $entityDefs
+        );
     }
 
     /**
      * @param string[] $forbiddenAttrs
      * @param string[] $forbiddenFields
+     * @param string[] $forbiddenLinks
      */
     private function rawWhereContainsForbidden(
         mixed $node,
         string $entityType,
         array $forbiddenAttrs,
         array $forbiddenFields,
+        array $forbiddenLinks,
         ?\Espo\ORM\Defs\EntityDefs $entityDefs,
     ): bool {
-        if ($node instanceof Expression) {
-            return false;
+        if ($node instanceof Expression || $node instanceof Select) {
+            // Raw ORM Expression / Select subqueries can reference arbitrary forbidden
+            // columns or tables without structured attribute keys — fail closed.
+            return true;
         }
 
         if ($node instanceof WhereItem) {
@@ -332,16 +355,75 @@ class Finder implements Di\UserAware, Di\AclAware
         }
 
         foreach ($node as $key => $value) {
-            if (is_string($key)) {
-                $attr = $this->extractWhereKeyAttribute($key);
+            if ($value instanceof Expression || $value instanceof Select) {
+                return true;
+            }
 
-                if ($attr !== null && $this->isWhereAttributeForbidden($attr, $entityType, $forbiddenAttrs, $forbiddenFields, $entityDefs)) {
+            if (is_string($key)) {
+                $parsed = $this->parseWhereKey($key);
+
+                if ($parsed === false) {
                     return true;
+                }
+
+                if ($parsed !== null) {
+                    [$attr, $isColumnComparison] = $parsed;
+
+                    if (
+                        $attr !== Attribute::ID &&
+                        $this->isWhereAttributeForbidden(
+                            $attr,
+                            $entityType,
+                            $forbiddenAttrs,
+                            $forbiddenFields,
+                            $forbiddenLinks,
+                            $entityDefs
+                        )
+                    ) {
+                        return true;
+                    }
+
+                    if ($isColumnComparison) {
+                        if (!is_string($value)) {
+                            return true;
+                        }
+
+                        $rhsAttr = trim($value);
+
+                        if (!$this->isSafeWhereAttribute($rhsAttr)) {
+                            return true;
+                        }
+
+                        if (
+                            $rhsAttr !== Attribute::ID &&
+                            $this->isWhereAttributeForbidden(
+                                $rhsAttr,
+                                $entityType,
+                                $forbiddenAttrs,
+                                $forbiddenFields,
+                                $forbiddenLinks,
+                                $entityDefs
+                            )
+                        ) {
+                            return true;
+                        }
+
+                        continue;
+                    }
                 }
             }
 
             if (is_array($value) || $value instanceof WhereItem) {
-                if ($this->rawWhereContainsForbidden($value, $entityType, $forbiddenAttrs, $forbiddenFields, $entityDefs)) {
+                if (
+                    $this->rawWhereContainsForbidden(
+                        $value,
+                        $entityType,
+                        $forbiddenAttrs,
+                        $forbiddenFields,
+                        $forbiddenLinks,
+                        $entityDefs
+                    )
+                ) {
                     return true;
                 }
             }
@@ -350,54 +432,146 @@ class Finder implements Di\UserAware, Di\AclAware
         return false;
     }
 
-    private function extractWhereKeyAttribute(string $key): ?string
+    /**
+     * Parse an ORM WhereClause key into [attributeName, isColumnToColumnComparison].
+     * Returns null for logical combinators (OR/AND/NOT), or false when the key uses
+     * disallowed subquery/EXISTS/function/expression syntax (fail closed).
+     *
+     * @return array{0: string, 1: bool}|false|null
+     */
+    private function parseWhereKey(string $key): array|false|null
     {
         $trimmed = trim($key);
+
+        if ($trimmed === '') {
+            return false;
+        }
+
         $upper = strtoupper($trimmed);
 
-        if ($trimmed === '' || in_array($upper, ['OR', 'AND', 'NOT', 'EXISTS'], true)) {
+        if (in_array($upper, ['OR', 'AND', 'NOT'], true)) {
             return null;
         }
 
-        $stripped = preg_replace('/(?:!=|>=|<=|!\*|[=><*:])$/', '', $trimmed);
-
-        if (!is_string($stripped) || $stripped === '' || $stripped === Attribute::ID) {
-            return null;
+        if ($upper === 'EXISTS' || $upper === 'NOT EXISTS') {
+            return false;
         }
 
-        return $stripped;
+        // Reject ORM subquery/quantifier operators (=s, !=s, =any, !=any, =all, !=all) fail-closed.
+        if (preg_match('/(?:!=|=)(?:s|any|all)\z/i', $trimmed)) {
+            return false;
+        }
+
+        $isColumnComparison = (bool) preg_match('/(?:!=|>=|<=|[=><])?:\z/', $trimmed);
+        $stripped = preg_replace('/(?:!=:|>=:|<=:|>:|<:|=:|!\*|!=|>=|<=|[=><*:])$/', '', $trimmed);
+
+        if (!is_string($stripped) || !$this->isSafeWhereAttribute($stripped)) {
+            return false;
+        }
+
+        return [$stripped, $isColumnComparison];
+    }
+
+    private function isSafeWhereAttribute(string $attr): bool
+    {
+        return (bool) preg_match('/\A[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?\z/', $attr);
     }
 
     /**
      * @param string[] $forbiddenAttrs
      * @param string[] $forbiddenFields
+     * @param string[] $forbiddenLinks
      */
     private function isWhereAttributeForbidden(
         string $attr,
         string $entityType,
         array $forbiddenAttrs,
         array $forbiddenFields,
+        array $forbiddenLinks,
         ?\Espo\ORM\Defs\EntityDefs $entityDefs,
+        int $depth = 0,
     ): bool {
         assert($this->acl !== null);
 
         if (str_contains($attr, '.')) {
-            [$relation] = explode('.', $attr, 2);
+            [$prefix, $subAttr] = explode('.', $attr, 2);
 
-            if ($relation === 'emailAddresses') {
-                return in_array('emailAddress', $forbiddenFields, true) ||
+            // Self-table alias prefix (e.g., contact.secretTaxId): check the underlying attribute on $entityType.
+            if ($prefix === lcfirst($entityType) || $prefix === $entityType) {
+                if ($subAttr === Attribute::ID) {
+                    return false;
+                }
+
+                return $this->isWhereAttributeForbidden(
+                    $subAttr,
+                    $entityType,
+                    $forbiddenAttrs,
+                    $forbiddenFields,
+                    $forbiddenLinks,
+                    $entityDefs,
+                    $depth
+                );
+            }
+
+            if ($prefix === 'emailAddresses') {
+                return in_array('emailAddresses', $forbiddenLinks, true) ||
+                    in_array('emailAddress', $forbiddenFields, true) ||
                     in_array('emailAddress', $forbiddenAttrs, true) ||
                     !$this->acl->checkField($entityType, 'emailAddress', Table::ACTION_READ);
             }
 
-            if ($relation === 'phoneNumbers') {
-                return in_array('phoneNumber', $forbiddenFields, true) ||
+            if ($prefix === 'phoneNumbers') {
+                return in_array('phoneNumbers', $forbiddenLinks, true) ||
+                    in_array('phoneNumber', $forbiddenFields, true) ||
                     in_array('phoneNumber', $forbiddenAttrs, true) ||
                     !$this->acl->checkField($entityType, 'phoneNumber', Table::ACTION_READ);
             }
 
-            return in_array($relation, $forbiddenFields, true) ||
-                in_array($relation . 'Id', $forbiddenAttrs, true);
+            if (
+                in_array($prefix, $forbiddenLinks, true) ||
+                in_array($prefix, $forbiddenFields, true) ||
+                in_array($prefix . 'Id', $forbiddenAttrs, true)
+            ) {
+                return true;
+            }
+
+            if ($entityDefs === null) {
+                return false;
+            }
+
+            if (!$entityDefs->hasRelation($prefix)) {
+                return true;
+            }
+
+            $relDefs = $entityDefs->getRelation($prefix);
+
+            if (!$relDefs->hasForeignEntityType()) {
+                return true;
+            }
+
+            $foreignType = $relDefs->getForeignEntityType();
+
+            if (!$this->acl->checkScope($foreignType, Table::ACTION_READ)) {
+                return true;
+            }
+
+            if ($subAttr === Attribute::ID) {
+                return false;
+            }
+
+            if ($depth >= 1) {
+                return true;
+            }
+
+            return $this->isWhereAttributeForbidden(
+                $subAttr,
+                $foreignType,
+                $this->acl->getScopeForbiddenAttributeList($foreignType),
+                $this->acl->getScopeForbiddenFieldList($foreignType),
+                $this->acl->getScopeForbiddenLinkList($foreignType),
+                $this->entityManager->getDefs()->tryGetEntity($foreignType),
+                $depth + 1
+            );
         }
 
         if (in_array($attr, $forbiddenAttrs, true) || in_array($attr, $forbiddenFields, true)) {
