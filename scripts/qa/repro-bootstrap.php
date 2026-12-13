@@ -155,30 +155,66 @@ $rawDeniedInteg = getenv('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS');
 if ($rawDeniedInteg !== false && trim($rawDeniedInteg) !== '') {
     $trimmedDeny = trim($rawDeniedInteg);
     $denyItems = [];
+    if (str_starts_with($trimmedDeny, '{')) {
+        throw new RuntimeException(
+            'ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS must be a JSON string array or semicolon/newline-delimited path list, not a JSON object.'
+        );
+    }
     if (str_starts_with($trimmedDeny, '[')) {
         $decodedDeny = json_decode($trimmedDeny, true);
-        if (!is_array($decodedDeny)) {
+        if (!is_array($decodedDeny) || !array_is_list($decodedDeny)) {
             throw new RuntimeException('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS contains invalid JSON array.');
         }
         $denyItems = $decodedDeny;
+        $isJsonDenyMode = true;
     } else {
         $denyItems = preg_split('/[;\r\n]+/', $trimmedDeny) ?: [];
+        $isJsonDenyMode = false;
     }
-    foreach ($denyItems as $rawEntry) {
+    foreach ($denyItems as $idx => $rawEntry) {
         if (!is_string($rawEntry)) {
+            throw new RuntimeException(
+                "ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS entry #{$idx} must be a non-empty string."
+            );
+        }
+        $trimmedItem = trim($rawEntry);
+        if ($trimmedItem === '') {
+            if ($isJsonDenyMode) {
+                throw new RuntimeException(
+                    "ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS entry #{$idx} must not be empty."
+                );
+            }
             continue;
         }
-        $normEntry = ltrim(str_replace('\\', '/', trim($rawEntry)), '/');
+        $normEntry = ltrim(str_replace('\\', '/', $trimmedItem), '/');
         while (str_starts_with($normEntry, './')) {
             $normEntry = substr($normEntry, 2);
         }
         if (str_starts_with(strtolower($normEntry), 'tests/integration/')) {
             $normEntry = substr($normEntry, 18);
         }
-        if ($normEntry === '') {
-            continue;
+        $normEntry = ltrim($normEntry, '/');
+        while (str_starts_with($normEntry, './')) {
+            $normEntry = substr($normEntry, 2);
+        }
+        $normEntry = rtrim($normEntry, '/');
+        $segments = $normEntry !== '' ? explode('/', $normEntry) : [];
+        if (
+            $normEntry === ''
+            || $normEntry === '.'
+            || in_array('..', $segments, true)
+            || in_array('.', $segments, true)
+        ) {
+            throw new RuntimeException(
+                "ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS entry '{$rawEntry}' resolves to an empty, prefix-only, or traversal path."
+            );
         }
         $deniedIntegRelMap[strtolower($normEntry)] = $normEntry;
+    }
+    if (!$isJsonDenyMode && $deniedIntegRelMap === []) {
+        throw new RuntimeException(
+            'ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS resolved to 0 valid relative paths.'
+        );
     }
 }
 

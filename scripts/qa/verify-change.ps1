@@ -3369,15 +3369,32 @@ function Invoke-VcLiveBugReproOnPackage {
         $rawLines = @($raw | ForEach-Object { $_.ToString() })
         $code = $LASTEXITCODE
         $stdout = (@($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
-        $jStart = $stdout.IndexOf('{')
-        $jEnd = $stdout.LastIndexOf('}')
-        $slice = if ($jStart -ge 0 -and $jEnd -ge $jStart) { $stdout.Substring($jStart, $jEnd - $jStart + 1) } else { $stdout }
-        if ([string]::IsNullOrWhiteSpace($slice)) {
-            throw "verify-live-bugs.php ($RefLabel) produced empty stdout (exit=$code)."
+        $stderr = (@($raw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        if ([string]::IsNullOrWhiteSpace($stdout)) {
+            throw "verify-live-bugs.php ($RefLabel) produced empty stdout (exit=$code): $stderr"
         }
-        $obj = $slice | ConvertFrom-Json
-        if ($null -eq $obj -or $obj -isnot [PSCustomObject]) {
-            throw "verify-live-bugs.php ($RefLabel) returned non-object JSON (exit=$code)."
+        $hasStderrFatal = (-not [string]::IsNullOrWhiteSpace($stderr)) -and (
+            $stderr -match '(?i)(?:\b(?:Fatal error|Parse error|Core Error|Core Warning|Compile error|Unable to initialize module|Allowed memory size of \d+ bytes exhausted)\b|\b(?:PHP Startup|PHP Warning|PHP Notice|PHP Deprecated):|\bUncaught\s+[A-Za-z_\\][A-Za-z0-9_\\]*)'
+        )
+        if ($hasStderrFatal) {
+            $errExcerpt = if ($stderr.Length -gt 400) { $stderr.Substring(0, 400) + '...' } else { $stderr }
+            throw "verify-live-bugs.php ($RefLabel) emitted PHP startup/warning/fatal/uncaught error on stderr (exit=$code): $errExcerpt"
+        }
+        $obj = $null
+        if ($stdout.StartsWith('{') -and $stdout.EndsWith('}')) {
+            try {
+                $candidate = $stdout | ConvertFrom-Json -ErrorAction Stop
+                if ($null -ne $candidate -and $candidate -is [PSCustomObject]) {
+                    $obj = $candidate
+                }
+            }
+            catch {
+                $obj = $null
+            }
+        }
+        if ($null -eq $obj) {
+            $outExcerpt = if ($stdout.Length -gt 400) { $stdout.Substring(0, 400) + '...' } else { $stdout }
+            throw "verify-live-bugs.php ($RefLabel) emitted non-JSON stdout prefix/suffix or malformed JSON (exit=$code): $outExcerpt"
         }
         $obj | Add-Member -NotePropertyName '_exitCode' -NotePropertyValue $code -Force
         return $obj

@@ -286,7 +286,28 @@ class Tester
 
     private function getInstallStatePath(): string
     {
-        return rtrim($this->installPath, "/\\") . '/' . self::INSTALL_STATE_FILE;
+        $cleanInstall = rtrim($this->installPath, "/\\");
+        $isAbsolute = $cleanInstall !== '' && (
+            $cleanInstall[0] === '/' ||
+            $cleanInstall[0] === '\\' ||
+            (DIRECTORY_SEPARATOR === '\\' && strlen($cleanInstall) >= 2 && $cleanInstall[1] === ':')
+        );
+
+        if (!$isAbsolute) {
+            $cwd = getcwd();
+
+            if ($cwd !== false) {
+                $suffix = DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $cleanInstall);
+                $matchesSuffix = str_ends_with($cwd, $suffix) ||
+                    (DIRECTORY_SEPARATOR === '\\' && str_ends_with(strtolower($cwd), strtolower($suffix)));
+
+                if ($matchesSuffix && strlen($cwd) > strlen($suffix)) {
+                    return self::INSTALL_STATE_FILE;
+                }
+            }
+        }
+
+        return $cleanInstall . '/' . self::INSTALL_STATE_FILE;
     }
 
     /**
@@ -1105,26 +1126,37 @@ class Tester
     public function loadData(): void
     {
         $applyChanges = false;
+        $dataLoader = null;
 
-        if (!empty($this->params['pathToFiles']) && file_exists($this->params['pathToFiles'])) {
-            Registry::$isCleanAndReady = false;
-            $this->getDataLoader()->loadFiles($this->params['pathToFiles']);
+        try {
+            if (!empty($this->params['pathToFiles']) && file_exists($this->params['pathToFiles'])) {
+                Registry::$isCleanAndReady = false;
+                $this->clearInstallState();
+                $dataLoader = $this->getDataLoader();
+                $dataLoader->loadFiles($this->params['pathToFiles']);
 
-            $this->getApplication(true)->run(Rebuild::class);
-        }
+                $this->getApplication(true)->run(Rebuild::class);
+            }
 
-        if (!empty($this->params['dataFile']) && file_exists($this->params['dataFile'])) {
-            Registry::$isCleanAndReady = false;
-            $this->getDataLoader()->loadData($this->params['dataFile']);
+            if (!empty($this->params['dataFile']) && file_exists($this->params['dataFile'])) {
+                Registry::$isCleanAndReady = false;
+                $dataLoader = $this->getDataLoader();
+                $dataLoader->loadData($this->params['dataFile']);
 
-            $applyChanges = true;
-        }
+                $applyChanges = true;
+            }
 
-        if (!empty($this->params['initData'])) {
-            Registry::$isCleanAndReady = false;
-            $this->getDataLoader()->setData($this->params['initData']);
+            if (!empty($this->params['initData'])) {
+                Registry::$isCleanAndReady = false;
+                $dataLoader = $this->getDataLoader();
+                $dataLoader->setData($this->params['initData']);
 
-            $applyChanges = true;
+                $applyChanges = true;
+            }
+        } finally {
+            if ($dataLoader !== null && $dataLoader->hasLoadedFiles()) {
+                $this->clearInstallState();
+            }
         }
 
         if ($applyChanges) {

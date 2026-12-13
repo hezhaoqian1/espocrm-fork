@@ -273,11 +273,15 @@ function Test-QaFixedRunsDeterministic {
         $f = [long]$runObj.failed
         $e = [long]$runObj.errors
         $s = [long]$runObj.skipped
+        $ec = [long]$runObj.exitCode
         if ($p -gt $t -or $f -gt $t -or $e -gt $t -or $s -gt $t) { return $false }
         $rem = $t - $p
         if ($s -gt $rem) { return $false }
         $faultSlots = $rem - $s
         if ($f -gt $faultSlots -or $e -gt $faultSlots -or $f -lt ($faultSlots - $e)) { return $false }
+        if (($f -gt 0L -or $e -gt 0L) -and $ec -eq 0L) { return $false }
+        if ($f -eq 0L -and $e -eq 0L -and $s -eq 0L -and $ec -ne 0L) { return $false }
+        if ($f -eq 0L -and $e -eq 0L -and $s -gt 0L -and ($ec -ne 0L -and $ec -ne 1L)) { return $false }
         return $true
     }
 

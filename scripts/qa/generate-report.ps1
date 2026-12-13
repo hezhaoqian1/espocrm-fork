@@ -660,35 +660,63 @@ if ($smokeRequested) {
             }
             else {
                 $smokeData = $parsedSmoke
+                $smokeTopErrorInvalid = $smokeData.PSObject.Properties['error'] -and $null -ne $smokeData.error -and (
+                    ($smokeData.error -isnot [string]) -or (-not [string]::IsNullOrWhiteSpace($smokeData.error))
+                )
+                $smokeAdminValid = $smokeData.PSObject.Properties['adminUserId'] -and ($smokeData.adminUserId -is [string]) -and (-not [string]::IsNullOrWhiteSpace($smokeData.adminUserId))
+                $smokeElapsedValid = $smokeData.PSObject.Properties['elapsedMs'] -and (& $isStrictInt $smokeData.elapsedMs) -and ([long]$smokeData.elapsedMs -ge 0L)
+
                 if (-not (& $isStrictTrue $smokeData.installed)) {
                     $smokeFailed = $true
                 }
-                elseif (
-                    -not $smokeData.PSObject.Properties['httpProbes'] -or
-                    $null -eq $smokeData.httpProbes -or
-                    ($smokeData.httpProbes -isnot [System.Array]) -or
-                    $smokeData.httpProbes.Count -eq 0
-                ) {
-                    $smokeFailed = $true
-                    $smokeErrorMsg = "Install smoke JSON '$InstallSmokeJson' reported installed=true but contains 0 valid httpProbes (missing, non-array, or empty 'httpProbes')."
-                    $parseErrors.Add($smokeErrorMsg)
-                }
                 else {
-                    foreach ($p in $smokeData.httpProbes) {
-                        $pNoBodyError = ($null -ne $p) -and ($p -is [PSCustomObject]) -and (
-                            (-not $p.PSObject.Properties['bodyError']) -or [string]::IsNullOrWhiteSpace([string]$p.bodyError)
-                        )
-                        $pValid = ($null -ne $p) `
-                            -and ($p -is [PSCustomObject]) `
-                            -and $p.PSObject.Properties['ok'] -and (& $isStrictTrue $p.ok) `
-                            -and $p.PSObject.Properties['url'] -and ($p.url -is [string]) -and (-not [string]::IsNullOrWhiteSpace($p.url)) `
-                            -and $p.PSObject.Properties['statusCode'] -and (& $isStrictInt $p.statusCode) `
-                            -and $p.PSObject.Properties['expected'] -and ($p.expected -is [string]) -and (-not [string]::IsNullOrWhiteSpace($p.expected)) `
-                            -and (& $probeStatusMatchesExpected $p.statusCode $p.expected) `
-                            -and $pNoBodyError
-                        if (-not $pValid) {
-                            $smokeFailed = $true
-                            break
+                    if ($smokeTopErrorInvalid) {
+                        $smokeFailed = $true
+                        $smokeErrorMsg = "Install smoke JSON '$InstallSmokeJson' reported installed=true alongside non-empty or non-string top-level 'error'."
+                        $parseErrors.Add($smokeErrorMsg)
+                    }
+                    if (-not $smokeAdminValid) {
+                        $smokeFailed = $true
+                        $smokeErrorMsg = "Install smoke JSON '$InstallSmokeJson' is missing a valid non-empty string 'adminUserId'."
+                        $parseErrors.Add($smokeErrorMsg)
+                    }
+                    if (-not $smokeElapsedValid) {
+                        $smokeFailed = $true
+                        $smokeErrorMsg = "Install smoke JSON '$InstallSmokeJson' has a missing, negative, or non-integer 'elapsedMs'."
+                        $parseErrors.Add($smokeErrorMsg)
+                    }
+                    if (
+                        -not $smokeData.PSObject.Properties['httpProbes'] -or
+                        $null -eq $smokeData.httpProbes -or
+                        ($smokeData.httpProbes -isnot [System.Array]) -or
+                        $smokeData.httpProbes.Count -eq 0
+                    ) {
+                        $smokeFailed = $true
+                        $smokeErrorMsg = "Install smoke JSON '$InstallSmokeJson' reported installed=true but contains 0 valid httpProbes (missing, non-array, or empty 'httpProbes')."
+                        $parseErrors.Add($smokeErrorMsg)
+                    }
+                    else {
+                        foreach ($p in $smokeData.httpProbes) {
+                            $pNoBodyError = ($null -ne $p) -and ($p -is [PSCustomObject]) -and (
+                                (-not $p.PSObject.Properties['bodyError']) -or
+                                ($null -eq $p.bodyError) -or
+                                (($p.bodyError -is [string]) -and [string]::IsNullOrWhiteSpace($p.bodyError))
+                            )
+                            $pValid = ($null -ne $p) `
+                                -and ($p -is [PSCustomObject]) `
+                                -and $p.PSObject.Properties['ok'] -and (& $isStrictTrue $p.ok) `
+                                -and $p.PSObject.Properties['url'] -and ($p.url -is [string]) -and (-not [string]::IsNullOrWhiteSpace($p.url)) `
+                                -and $p.PSObject.Properties['statusCode'] -and (& $isStrictInt $p.statusCode) `
+                                -and $p.PSObject.Properties['expected'] -and ($p.expected -is [string]) -and (-not [string]::IsNullOrWhiteSpace($p.expected)) `
+                                -and (& $probeStatusMatchesExpected $p.statusCode $p.expected) `
+                                -and $pNoBodyError
+                            if (-not $pValid) {
+                                $smokeFailed = $true
+                                if (-not $pNoBodyError -and $null -ne $p -and $p -is [PSCustomObject] -and $p.PSObject.Properties['bodyError'] -and $null -ne $p.bodyError -and $p.bodyError -isnot [string]) {
+                                    $parseErrors.Add("Install smoke JSON '$InstallSmokeJson' contains a probe with non-string 'bodyError'.")
+                                }
+                                break
+                            }
                         }
                     }
                 }
@@ -1206,12 +1234,15 @@ if ($smokeRequested) {
     $null = $sb.AppendLine('')
     if ($null -ne $smokeData) {
         try {
-            $sVersion = if ($smokeData.PSObject.Properties['version']) { [string]$smokeData.version } else { 'unknown' }
-            $sAdminId = if ($smokeData.PSObject.Properties['adminUserId']) { [string]$smokeData.adminUserId } else { 'unknown' }
-            $sElapsed = if ($smokeData.PSObject.Properties['elapsedMs']) { [string]$smokeData.elapsedMs } else { 'n/a' }
+            $sVersion = if ($smokeData.PSObject.Properties['version'] -and $smokeData.version -is [string] -and -not [string]::IsNullOrWhiteSpace($smokeData.version)) { $smokeData.version } else { 'unknown' }
+            $sAdminValidRender = $smokeData.PSObject.Properties['adminUserId'] -and ($smokeData.adminUserId -is [string]) -and (-not [string]::IsNullOrWhiteSpace($smokeData.adminUserId))
+            $sAdminId = if ($sAdminValidRender) { $smokeData.adminUserId } else { 'unknown' }
+            $sElapsedValidRender = $smokeData.PSObject.Properties['elapsedMs'] -and (& $isStrictInt $smokeData.elapsedMs) -and ([long]$smokeData.elapsedMs -ge 0L)
+            $sElapsed = if ($sElapsedValidRender) { [string]$smokeData.elapsedMs } else { 'invalid' }
+            $sTopErrInvalidRender = $smokeData.PSObject.Properties['error'] -and $null -ne $smokeData.error -and (($smokeData.error -isnot [string]) -or (-not [string]::IsNullOrWhiteSpace($smokeData.error)))
             $null = $sb.AppendLine('| Check | Result |')
             $null = $sb.AppendLine('| --- | --- |')
-            $installedStrictOk = & $isStrictTrue $smokeData.installed
+            $installedStrictOk = (& $isStrictTrue $smokeData.installed) -and $sAdminValidRender -and $sElapsedValidRender -and (-not $sTopErrInvalidRender)
             $null = $sb.AppendLine("| Fresh Install (``install-app.php``) | $(if ($installedStrictOk) { 'PASS' } else { 'FAIL' }) (version=$(Escape-MdCell $sVersion), adminUserId=$(Escape-MdCell $sAdminId), elapsed=$(Escape-MdCell $sElapsed)ms) |")
             if ($smokeData.PSObject.Properties['httpProbes'] -and $null -ne $smokeData.httpProbes -and ($smokeData.httpProbes -is [System.Array]) -and $smokeData.httpProbes.Count -gt 0) {
                 foreach ($p in $smokeData.httpProbes) {
@@ -1220,7 +1251,7 @@ if ($smokeRequested) {
                         continue
                     }
                     $pUrl = if ($p.PSObject.Properties['url'] -and $p.url -is [string] -and -not [string]::IsNullOrWhiteSpace($p.url)) { $p.url } else { '(missing url)' }
-                    $pNoBodyErrRender = (-not $p.PSObject.Properties['bodyError']) -or [string]::IsNullOrWhiteSpace([string]$p.bodyError)
+                    $pNoBodyErrRender = (-not $p.PSObject.Properties['bodyError']) -or ($null -eq $p.bodyError) -or (($p.bodyError -is [string]) -and [string]::IsNullOrWhiteSpace($p.bodyError))
                     $pFieldsValid = $p.PSObject.Properties['url'] -and ($p.url -is [string]) -and (-not [string]::IsNullOrWhiteSpace($p.url)) `
                         -and $p.PSObject.Properties['statusCode'] -and (& $isStrictInt $p.statusCode) `
                         -and $p.PSObject.Properties['expected'] -and ($p.expected -is [string]) -and (-not [string]::IsNullOrWhiteSpace($p.expected)) `
@@ -1235,8 +1266,9 @@ if ($smokeRequested) {
                     else {
                         "HTTP Probe ``$(Escape-MdCell $pUrl)``"
                     }
-                    $bodyErrNote = if ($p.PSObject.Properties['bodyError'] -and -not [string]::IsNullOrWhiteSpace([string]$p.bodyError)) {
-                        "; $(Escape-MdCell ([string]$p.bodyError))"
+                    $bodyErrNote = if (-not $pNoBodyErrRender) {
+                        $beText = if ($p.bodyError -is [string]) { $p.bodyError } else { "non-string bodyError ($($p.bodyError.GetType().Name))" }
+                        "; $(Escape-MdCell $beText)"
                     }
                     else {
                         ''
@@ -1244,7 +1276,7 @@ if ($smokeRequested) {
                     $null = $sb.AppendLine("| $probeLabel | $(if ($pOk) { 'PASS' } else { 'FAIL' }) (HTTP $(Escape-MdCell $pStatusCode), expected $(Escape-MdCell $pExpected)$bodyErrNote) |")
                 }
             }
-            elseif ($installedStrictOk) {
+            elseif (& $isStrictTrue $smokeData.installed) {
                 $null = $sb.AppendLine('| HTTP Probes | FAIL (missing, non-array, or empty `httpProbes`) |')
             }
             $null = $sb.AppendLine('')

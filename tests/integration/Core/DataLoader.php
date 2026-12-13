@@ -44,6 +44,7 @@ class DataLoader
 {
     private Application $application;
     private PasswordHash $passwordHash;
+    private bool $filesLoaded = false;
 
     public function __construct(Application $application)
     {
@@ -118,8 +119,15 @@ class DataLoader
         }
     }
 
+    public function hasLoadedFiles(): bool
+    {
+        return $this->filesLoaded;
+    }
+
     public function loadFiles(string $path): void
     {
+        $this->filesLoaded = true;
+
         try {
             $fileManager = $this->getContainer()->getByClass(FileManager::class);
 

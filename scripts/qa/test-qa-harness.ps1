@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -26831,6 +26831,349 @@ class Installer {
 }
 catch {
     Add-HarnessTestResult -Id 'T106-AUDIT-6901' -Name 'AUDIT-6901 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T107-AUDIT-7001:
+#   Q70-01: Tester::loadData() clears install state (.qa-install-state.json) whenever files are copied via pathToFiles, initData['files'], or dataFile['files'] (tracked via DataLoader::hasLoadedFiles()) so next incremental reset() performs a clean full mirror without leaking files across tests.
+#   Q70-02: repro-bootstrap.php fails closed with RuntimeException on JSON object {...}, non-string JSON array items ([123], [null]), empty/prefix-only entries ([''], ['tests/integration/'], 'tests/integration/;;./') in ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS while accepting valid JSON arrays and semicolon lists.
+#   Q70-03: verify-change.ps1 Invoke-VcLiveBugReproOnPackage rejects non-JSON stdout prefix/suffix (incl. #0 {main} brace hijack) and fails closed on PHP startup/fatal/warning/uncaught errors in stderr.
+#   Q70-04: verify-repro.ps1 Test-QaFixedRunsDeterministic rejects exitCode vs failed/errors/skipped contradictions (failed/errors>0 with exitCode=0, clean counts with exitCode!=0, skipped>0 with crash exitCode=255).
+#   Q70-05: generate-report.ps1 InstallSmokeJson strictly validates non-empty string adminUserId, null/empty string top-level error, non-negative strict integer elapsedMs, and null/empty string probe bodyError (rejecting []/123) + docs/QA.md 107 count.
+try {
+    $t107Dir = Join-Path $defaults.TmpRoot ("qa-harness-t107-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t107Dir -Force | Out-Null
+    try {
+        # Q70-01: Behavioral PHP 8.4 proof for Tester::loadData() + DataLoader::hasLoadedFiles() clearing install state
+        $q7001Fail = [System.Collections.Generic.List[string]]::new()
+        $probe7001 = Join-Path $t107Dir 'probe-tester-loaddata.php'
+        [System.IO.File]::WriteAllText($probe7001, @'
+<?php
+declare(strict_types=1);
+require_once $argv[1] . '/vendor/autoload.php';
+$tmpDir = $argv[2];
+
+$testerSrc = file_get_contents($argv[1] . '/tests/integration/Core/Tester.php');
+$loaderSrc = file_get_contents($argv[1] . '/tests/integration/Core/DataLoader.php');
+if (!is_string($testerSrc) || !is_string($loaderSrc)) { exit(2); }
+
+$hasLoadedFilesMethod = method_exists(\tests\integration\Core\DataLoader::class, 'hasLoadedFiles');
+$results = ['hasLoadedFilesMethod' => $hasLoadedFilesMethod];
+
+// Construct isolated Tester instances via Reflection without triggering DB/Application boot
+$rcTester = new ReflectionClass(\tests\integration\Core\Tester::class);
+$rcLoader = new ReflectionClass(\tests\integration\Core\DataLoader::class);
+$mWriteState = $rcTester->getMethod('writeInstallState');
+$mReadState  = $rcTester->getMethod('readInstallState');
+$mGetStatePath = $rcTester->getMethod('getInstallStatePath');
+
+$makeCase = static function (string $name, array $params, bool $fileCopyThrows = false) use ($tmpDir, $rcTester, $rcLoader, $mWriteState, $mReadState, $mGetStatePath): array {
+    $origCwd = getcwd();
+    $caseDir = $tmpDir . DIRECTORY_SEPARATOR . $name;
+    $relInstall = 'build/test';
+    $instDir = $caseDir . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . 'test';
+    mkdir($instDir, 0777, true);
+
+    $fakeFm = new class($fileCopyThrows) {
+        public array $copied = [];
+        public function __construct(private bool $throws) {}
+        public function copy(string $src, string $dst, bool $overwrite = false): bool {
+            $this->copied[] = [$src, $dst];
+            if ($this->throws) { throw new RuntimeException('simulated partial copy fail'); }
+            return true;
+        }
+    };
+    $fakeContainer = new class($fakeFm) extends \Espo\Core\Container {
+        public function __construct(private object $fm) {}
+        public function getByClass(string $className): object { return $this->fm; }
+    };
+    $fakeApp = new class($fakeContainer) extends \Espo\Core\Application {
+        public function __construct(private \Espo\Core\Container $c) {}
+        public function getContainer(): \Espo\Core\Container { return $this->c; }
+    };
+
+    $loader = new class() extends \tests\integration\Core\DataLoader {
+        public function __construct() {}
+    };
+    $appProp = $rcLoader->getProperty('application');
+    $appProp->setValue($loader, $fakeApp);
+
+    $tester = new class() extends \tests\integration\Core\Tester {
+        public function __construct() {}
+        public function getApplication(
+            bool $reload = false,
+            bool $clearCache = true,
+            ?string $portalId = null,
+            ?\Espo\Core\Binding\BindingProcessor $binding = null,
+            bool $reuse = false,
+            bool $noUser = false
+        ): \Espo\Core\Application {
+            throw new RuntimeException('STOP_AFTER_FILES');
+        }
+    };
+    // Exercise REAL relative installPath ('build/test') with CWD chdir'd into build/test just like Tester::install()!
+    $rcTester->getProperty('installPath')->setValue($tester, $relInstall);
+    $rcTester->getProperty('params')->setValue($tester, $params);
+    $rcTester->getProperty('dataLoader')->setValue($tester, $loader);
+    $threw = null;
+    try {
+        chdir($caseDir);
+        $mWriteState->invoke($tester, 12345, 'tok-abc');
+        $stateBefore = $mReadState->invoke($tester) !== null;
+        chdir($relInstall);
+        try {
+            $tester->loadData();
+        } catch (Throwable $e) {
+            $threw = $e->getMessage();
+        }
+        chdir($caseDir);
+        $stateAfter = $mReadState->invoke($tester) !== null;
+        $statePath = $mGetStatePath->invoke($tester);
+        if (is_string($statePath) && is_file($statePath)) { @unlink($statePath); }
+    } finally {
+        if (is_string($origCwd) && $origCwd !== '') {
+            chdir($origCwd);
+        }
+    }
+    return [
+        'stateBefore' => $stateBefore,
+        'stateAfter' => $stateAfter,
+        'copiedCount' => count($fakeFm->copied),
+        'threw' => $threw,
+    ];
+};
+
+$filesSrc = $tmpDir . DIRECTORY_SEPARATOR . 'src-files';
+mkdir($filesSrc, 0777, true);
+$dataFileWithFiles = $tmpDir . DIRECTORY_SEPARATOR . 'data-with-files.php';
+file_put_contents($dataFileWithFiles, "<?php return ['files' => " . var_export($filesSrc, true) . "];\n");
+
+$results['pathToFiles'] = $makeCase('case-ptf', ['pathToFiles' => $filesSrc]);
+$results['initDataFiles'] = $makeCase('case-init', ['initData' => ['files' => $filesSrc]]);
+$results['dataFileFiles'] = $makeCase('case-df', ['dataFile' => $dataFileWithFiles]);
+$results['partialCopyFail'] = $makeCase('case-fail', ['initData' => ['files' => $filesSrc]], true);
+$results['noFilesControl'] = $makeCase('case-ctrl', []);
+
+echo json_encode($results);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevNat7001 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw7001 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe7001 $repoRoot $t107Dir 2>&1)
+            $ec7001 = $LASTEXITCODE
+            $out7001 = (@($raw7001 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNat7001
+        }
+        $obj7001 = try { if ($ec7001 -eq 0 -and $out7001.IndexOf('{') -ge 0) { $out7001.Substring($out7001.IndexOf('{')) | ConvertFrom-Json } else { $null } } catch { $null }
+        if ($null -eq $obj7001) {
+            $q7001Fail.Add("probe-failed(ec=$ec7001,$($raw7001 -join ' '))")
+        }
+        else {
+            if (-not [bool]$obj7001.hasLoadedFilesMethod) { $q7001Fail.Add('DataLoader-missing-hasLoadedFiles') }
+            foreach ($cn in @('pathToFiles', 'initDataFiles', 'dataFileFiles', 'partialCopyFail')) {
+                $cRes = $obj7001.$cn
+                if (-not [bool]$cRes.stateBefore -or [bool]$cRes.stateAfter -or [int]$cRes.copiedCount -lt 1) {
+                    $q7001Fail.Add("install-state-leaked-in-$cn(before=$($cRes.stateBefore),after=$($cRes.stateAfter),copied=$($cRes.copiedCount))")
+                }
+            }
+            if (-not [bool]$obj7001.noFilesControl.stateBefore -or -not [bool]$obj7001.noFilesControl.stateAfter) {
+                $q7001Fail.Add('noFilesControl-unexpectedly-cleared-install-state')
+            }
+        }
+        $q7001Ok = ($q7001Fail.Count -eq 0)
+
+        # Q70-02: repro-bootstrap.php strict ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS validation
+        $q7002Fail = [System.Collections.Generic.List[string]]::new()
+        $reproBoot107 = Join-Path $PSScriptRoot 'repro-bootstrap.php'
+        $bootProbePhp107 = Join-Path $t107Dir 'boot-ok.php'
+        [System.IO.File]::WriteAllText($bootProbePhp107, "<?php echo `"BOOT_OK\n`";`n", [System.Text.UTF8Encoding]::new($false))
+        $prevDeny107 = [Environment]::GetEnvironmentVariable('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS', 'Process')
+        $prevApp107 = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', 'Process')
+        $prevInt107 = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', 'Process')
+        $prevNat7002 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            Remove-Item Env:ESPO_QA_OVERRIDE_APP_DIR -ErrorAction SilentlyContinue
+            Remove-Item Env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR -ErrorAction SilentlyContinue
+            foreach ($dc in @(
+                @{ Name = 'json_obj';       Val = '{"a":"b"}';                  ExpectFail = $true },
+                @{ Name = 'json_int_item';  Val = '[123]';                      ExpectFail = $true },
+                @{ Name = 'json_null_item'; Val = '[null]';                     ExpectFail = $true },
+                @{ Name = 'json_empty_str'; Val = '[""]';                       ExpectFail = $true },
+                @{ Name = 'json_prefix';    Val = '["tests/integration/"]';     ExpectFail = $true },
+                @{ Name = 'json_prefix_dot'; Val = '["tests/integration/./"]';  ExpectFail = $true },
+                @{ Name = 'json_traversal'; Val = '["tests/integration/../x.php"]'; ExpectFail = $true },
+                @{ Name = 'semi_prefix';    Val = 'tests/integration/;;./';     ExpectFail = $true },
+                @{ Name = 'semi_traversal'; Val = '../';                        ExpectFail = $true },
+                @{ Name = 'valid_json';     Val = '["testClasses/Qa/ConcurrentWorker.php"]'; ExpectFail = $false },
+                @{ Name = 'valid_semi';     Val = 'testClasses/Qa/ConcurrentWorker.php;Espo/DummyHelper.php'; ExpectFail = $false }
+            )) {
+                $env:ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS = $dc.Val
+                $outDc = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d "auto_prepend_file=$reproBoot107" $bootProbePhp107 2>&1) -join ' ')
+                $ecDc = $LASTEXITCODE
+                if ($dc.ExpectFail) {
+                    if ($ecDc -eq 0 -or $outDc -match 'BOOT_OK') {
+                        $q7002Fail.Add("deny-accepted-invalid-$($dc.Name)(ec=$ecDc,$outDc)")
+                    }
+                }
+                else {
+                    if ($ecDc -ne 0 -or $outDc -notmatch 'BOOT_OK') {
+                        $q7002Fail.Add("deny-rejected-valid-$($dc.Name)(ec=$ecDc,$outDc)")
+                    }
+                }
+            }
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNat7002
+            [Environment]::SetEnvironmentVariable('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS', $prevDeny107, 'Process')
+            [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', $prevApp107, 'Process')
+            [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', $prevInt107, 'Process')
+        }
+        $q7002Ok = ($q7002Fail.Count -eq 0)
+
+        # Q70-03: verify-change.ps1 Invoke-VcLiveBugReproOnPackage rejects stdout noise (incl. #0 {main}) and stderr PHP fatal/warning/startup errors
+        $q7003Fail = [System.Collections.Generic.List[string]]::new()
+        $vcPath107 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnVcLive107 = Get-AstFunctionDefinition -ScriptPath $vcPath107 -FunctionName 'Invoke-VcLiveBugReproOnPackage'
+        if ($null -eq $fnVcLive107) {
+            $q7003Fail.Add('missing-Invoke-VcLiveBugReproOnPackage')
+        }
+        else {
+            $stubLive107 = Join-Path $t107Dir 'stub-live.php'
+            $stubInstall107 = Join-Path $t107Dir 'stub-inst'
+            New-Item -ItemType Directory -Path $stubInstall107 -Force | Out-Null
+            [System.IO.File]::WriteAllText($stubLive107, @'
+<?php
+$mode = getenv('QA_VC_LIVE_STUB_MODE') ?: 'clean';
+if ($mode === 'stderr_fatal') {
+    fwrite(STDERR, "PHP Fatal error: Uncaught Error: boom in x.php:1\n");
+    echo '{"ok":true}';
+} elseif ($mode === 'stderr_startup') {
+    fwrite(STDERR, "PHP Startup: Invalid library (maybe not a PHP library)\n");
+    echo '{"ok":true}';
+} elseif ($mode === 'stderr_warning') {
+    fwrite(STDERR, "PHP Warning: Undefined variable \$x in foo.php on line 1\n");
+    echo '{"ok":true}';
+} elseif ($mode === 'stderr_notice') {
+    fwrite(STDERR, "PHP Notice: Undefined index: foo in bar.php on line 2\n");
+    echo '{"ok":true}';
+} elseif ($mode === 'stderr_deprecated') {
+    fwrite(STDERR, "PHP Deprecated: Creation of dynamic property in baz.php on line 3\n");
+    echo '{"ok":true}';
+} elseif ($mode === 'stdout_prefix') {
+    echo "PHP Warning: noisy prefix\n{\"ok\":true}";
+} elseif ($mode === 'stdout_brace_hijack') {
+    echo "{\"ok\":true}\nPHP Fatal error: Uncaught Error: crash\nStack trace:\n#0 {main}\n";
+} else {
+    echo '{"ok":true,"summary":{"total":1,"fixed":1,"reproduced":0,"errors":0},"results":[]}';
+}
+'@, [System.Text.UTF8Encoding]::new($false))
+            $prevVcStub107 = [Environment]::GetEnvironmentVariable('QA_VC_LIVE_STUB_MODE', 'Process')
+            try {
+                & {
+                    Set-StrictMode -Version Latest
+                    $DbHost = '127.0.0.1'; $DbPort = 3307; $ReproDbName = 'db'; $DbUser = 'root'; $DbPassword = ''
+                    $runDir = $t107Dir
+                    function Reset-QaDatabase { param($Toolchain, $DatabaseName, $DbHost, $DbPort, $DbUser, $DbPassword) }
+                    function Invoke-QaRobocopy { param($SourceDir, $DestinationDir, [switch]$Mirror) New-Item -ItemType Directory -Path $DestinationDir -Force | Out-Null }
+                    function Remove-QaDirectorySafe { param([string]$Path) if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue } }
+                    . ([scriptblock]::Create($fnVcLive107.Extent.Text))
+                    foreach ($vcMode in @('stderr_fatal', 'stderr_startup', 'stderr_warning', 'stderr_notice', 'stderr_deprecated', 'stdout_prefix', 'stdout_brace_hijack')) {
+                        $env:QA_VC_LIVE_STUB_MODE = $vcMode
+                        $threwVc = $false
+                        try {
+                            $null = Invoke-VcLiveBugReproOnPackage -PackageDirPath $stubInstall107 -RefLabel 'test' -BugIds @('BUG-01') -ToolchainObj $toolchain -VerifyLiveScript $stubLive107 -RunTag "t107-$vcMode"
+                        }
+                        catch {
+                            $threwVc = $true
+                        }
+                        if (-not $threwVc) { $q7003Fail.Add("vc-live-accepted-$vcMode") }
+                    }
+                    $env:QA_VC_LIVE_STUB_MODE = 'clean'
+                    $okObj = Invoke-VcLiveBugReproOnPackage -PackageDirPath $stubInstall107 -RefLabel 'test' -BugIds @('BUG-01') -ToolchainObj $toolchain -VerifyLiveScript $stubLive107 -RunTag 't107-clean'
+                    if ($null -eq $okObj -or (-not [bool]$okObj.ok) -or [int]$okObj._exitCode -ne 0) {
+                        $q7003Fail.Add('vc-live-rejected-clean-json')
+                    }
+                }
+            }
+            finally {
+                [Environment]::SetEnvironmentVariable('QA_VC_LIVE_STUB_MODE', $prevVcStub107, 'Process')
+            }
+        }
+        $q7003Ok = ($q7003Fail.Count -eq 0)
+
+        # Q70-04: verify-repro.ps1 Test-QaFixedRunsDeterministic exitCode vs failed/errors/skipped parity
+        $q7004Fail = [System.Collections.Generic.List[string]]::new()
+        $vrPath107 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $fnVrDet107 = Get-AstFunctionDefinition -ScriptPath $vrPath107 -FunctionName 'Test-QaFixedRunsDeterministic'
+        if ($null -eq $fnVrDet107) {
+            $q7004Fail.Add('missing-Test-QaFixedRunsDeterministic')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnVrDet107.Extent.Text))
+                $mkVr107 = {
+                    param([int]$ExitCode, [int]$Passed, [int]$Failed, [int]$Errors, [int]$Skipped, [string]$St)
+                    [PSCustomObject]@{
+                        parseError = $false; signature = "Foo::testA=$St"; exitCode = $ExitCode
+                        total = ($Passed + $Failed + $Errors + $Skipped); passed = $Passed; failed = $Failed; errors = $Errors; skipped = $Skipped
+                        testOutcomes = @([PSCustomObject]@{ test = 'Foo::testA'; status = $St })
+                    }
+                }
+                if (Test-QaFixedRunsDeterministic -FixedRuns @((& $mkVr107 0 0 1 0 0 'F'), (& $mkVr107 0 0 1 0 0 'F'))) { $q7004Fail.Add('accepted-failed-with-exitCode-0') }
+                if (Test-QaFixedRunsDeterministic -FixedRuns @((& $mkVr107 0 0 0 1 0 'E'), (& $mkVr107 0 0 0 1 0 'E'))) { $q7004Fail.Add('accepted-errors-with-exitCode-0') }
+                if (Test-QaFixedRunsDeterministic -FixedRuns @((& $mkVr107 1 1 0 0 0 'P'), (& $mkVr107 1 1 0 0 0 'P'))) { $q7004Fail.Add('accepted-clean-with-exitCode-1') }
+                if (Test-QaFixedRunsDeterministic -FixedRuns @((& $mkVr107 255 0 0 0 1 'S'), (& $mkVr107 255 0 0 0 1 'S'))) { $q7004Fail.Add('accepted-skipped-with-crash-exitCode-255') }
+                if (-not (Test-QaFixedRunsDeterministic -FixedRuns @((& $mkVr107 0 1 0 0 0 'P'), (& $mkVr107 0 1 0 0 0 'P')))) { $q7004Fail.Add('rejected-valid-clean-run') }
+            }
+        }
+        $q7004Ok = ($q7004Fail.Count -eq 0)
+
+        # Q70-05: generate-report.ps1 InstallSmokeJson strict adminUserId/error/elapsedMs/bodyError + docs107
+        $q7005Fail = [System.Collections.Generic.List[string]]::new()
+        $grPath107 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $jPass107 = Join-Path $t107Dir 'pass.xml'
+        [System.IO.File]::WriteAllText($jPass107, '<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="s" tests="1" assertions="1" errors="0" failures="0" skipped="0" time="0.1"><testcase name="testOk" class="OkTest" time="0.1"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        foreach ($sc in @(
+            @{ Name = 'missing_admin';   Json = '{"installed":true,"version":"10.1.4","elapsedMs":100,"httpProbes":[{"name":"r","url":"http://127.0.0.1:8081/","statusCode":200,"expected":"200","ok":true}]}'; ExpectPass = $false },
+            @{ Name = 'blank_admin';     Json = '{"installed":true,"version":"10.1.4","adminUserId":"   ","elapsedMs":100,"httpProbes":[{"name":"r","url":"http://127.0.0.1:8081/","statusCode":200,"expected":"200","ok":true}]}'; ExpectPass = $false },
+            @{ Name = 'int_admin';       Json = '{"installed":true,"version":"10.1.4","adminUserId":123,"elapsedMs":100,"httpProbes":[{"name":"r","url":"http://127.0.0.1:8081/","statusCode":200,"expected":"200","ok":true}]}'; ExpectPass = $false },
+            @{ Name = 'top_error';       Json = '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":100,"error":"boom","httpProbes":[{"name":"r","url":"http://127.0.0.1:8081/","statusCode":200,"expected":"200","ok":true}]}'; ExpectPass = $false },
+            @{ Name = 'neg_elapsed';     Json = '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":-5,"httpProbes":[{"name":"r","url":"http://127.0.0.1:8081/","statusCode":200,"expected":"200","ok":true}]}'; ExpectPass = $false },
+            @{ Name = 'str_elapsed';     Json = '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":"100","httpProbes":[{"name":"r","url":"http://127.0.0.1:8081/","statusCode":200,"expected":"200","ok":true}]}'; ExpectPass = $false },
+            @{ Name = 'arr_bodyError';   Json = '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":100,"httpProbes":[{"name":"r","url":"http://127.0.0.1:8081/","statusCode":200,"expected":"200","ok":true,"bodyError":[]}]}'; ExpectPass = $false },
+            @{ Name = 'valid_ctrl';      Json = '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":100,"error":null,"httpProbes":[{"name":"r","url":"http://127.0.0.1:8081/","statusCode":200,"expected":"200","ok":true,"bodyError":""}]}'; ExpectPass = $true }
+        )) {
+            $sj = Join-Path $t107Dir ("smoke-$($sc.Name).json")
+            $md = Join-Path $t107Dir ("rpt-$($sc.Name).md")
+            [System.IO.File]::WriteAllText($sj, $sc.Json, [System.Text.UTF8Encoding]::new($false))
+            & $grPath107 -JunitFiles @($jPass107) -InstallSmokeJson $sj -OutputPath $md | Out-Null
+            $mdTxt = Get-Content -LiteralPath $md -Raw -Encoding UTF8
+            $isPass = $mdTxt -match 'Overall Status \| \*\*PASS\*\*'
+            if ($sc.ExpectPass -and (-not $isPass)) { $q7005Fail.Add("gr-smoke-$($sc.Name)-expected-PASS") }
+            if ((-not $sc.ExpectPass) -and $isPass) { $q7005Fail.Add("gr-smoke-$($sc.Name)-expected-FAIL") }
+        }
+        $qaDoc107 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        if ($qaDoc107 -notmatch '(?:10[7-9]|1[1-9][0-9])\s*项\s*`?T1\.\.T(?:10[7-9]|1[1-9][0-9])`?') {
+            $q7005Fail.Add('qa-doc-missing-107-count')
+        }
+        $q7005Ok = ($q7005Fail.Count -eq 0)
+
+        $ok107 = $q7001Ok -and $q7002Ok -and $q7003Ok -and $q7004Ok -and $q7005Ok
+        Add-HarnessTestResult `
+            -Id 'T107-AUDIT-7001' `
+            -Name 'AUDIT-7001 Q70-01..Q70-05 (Tester::loadData & DataLoader::hasLoadedFiles clearInstallState; repro-bootstrap strict DENY JSON/empty/prefix validation; verify-change Invoke-VcLiveBugReproOnPackage stderr & stdout noise guard; verify-repro Test-QaFixedRunsDeterministic exitCode parity; generate-report strict InstallSmokeJson adminUserId/error/elapsedMs/bodyError & docs107)' `
+            -Passed $ok107 `
+            -Detail "q7001=$q7001Ok([$($q7001Fail -join ';')]), q7002=$q7002Ok([$($q7002Fail -join ';')]), q7003=$q7003Ok([$($q7003Fail -join ';')]), q7004=$q7004Ok([$($q7004Fail -join ';')]), q7005=$q7005Ok([$($q7005Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t107Dir) { Remove-Item -LiteralPath $t107Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T107-AUDIT-7001' -Name 'AUDIT-7001 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
