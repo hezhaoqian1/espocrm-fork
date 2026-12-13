@@ -29,6 +29,7 @@
 
 namespace tests\unit\Espo\Modules\Crm\Tools\Lead;
 
+use Closure;
 use Espo\Classes\Acl\Email\AccessChecker as EmailAccessChecker;
 use Espo\Classes\Acl\Email\OwnershipChecker as EmailOwnershipChecker;
 use Espo\Classes\FieldSanitizers\Phone as PhoneFieldSanitizer;
@@ -90,6 +91,8 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\RDBRelation;
 use Espo\ORM\Repository\RDBRelationSelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Repository\RDBSelectBuilder;
+use Espo\ORM\TransactionManager;
 use Espo\ORM\Value\GeneralAttributeExtractor;
 use Espo\ORM\Value\GeneralValueFactory;
 use Espo\ORM\Value\ValueAccessor;
@@ -117,6 +120,9 @@ class ConvertServiceTest extends TestCase
         $this->acl = $this->createMock(Acl::class);
         $this->recordServiceContainer = $this->createMock(ServiceContainer::class);
         $this->entityManager = $this->createMock(EntityManager::class);
+        $transactionManager = $this->createMock(TransactionManager::class);
+        $transactionManager->method('run')->willReturnCallback(fn (Closure $fn): mixed => $fn());
+        $this->entityManager->method('getTransactionManager')->willReturn($transactionManager);
         $this->user = $this->createMock(User::class);
         $this->user->method('getId')->willReturn('user-1');
         $this->streamService = $this->createMock(StreamService::class);
@@ -223,9 +229,11 @@ class ConvertServiceTest extends TestCase
                 'relations' => [],
             ], $this->entityManager)
         );
+        $leadRepo = $this->createMock(RDBRepository::class);
+        $this->configureLeadLockMock($leadRepo, $lead);
         $this->entityManager->method('getRDBRepositoryByClass')->willReturnMap([
             [Account::class, $accountRepo],
-            [Lead::class, $this->createMock(RDBRepository::class)],
+            [Lead::class, $leadRepo],
         ]);
 
         $this->metadata->method('get')->willReturnCallback(function (string|array $key, mixed $default = null) {
@@ -836,6 +844,7 @@ class ConvertServiceTest extends TestCase
 
         // Hydrate Email entities via where(['parentType' => 'Lead', 'parentId' => ...]) -> find() without narrow select.
         $leadRepo = $this->createMock(RDBRepository::class);
+        $this->configureLeadLockMock($leadRepo, $lead);
         $leadRepo->method('getRelation')->willReturnCallback(
             function (Entity $entity, string $link) use ($rawRows, $emailDefs, $valueAccessorFactory, $spyLoader): RDBRelation {
                 $rel = $this->createMock(RDBRelation::class);
@@ -969,6 +978,7 @@ class ConvertServiceTest extends TestCase
             ], $this->entityManager)
         );
         $leadRepo = $this->createMock(RDBRepository::class);
+        $this->configureLeadLockMock($leadRepo, $lead);
         $this->entityManager->method('getRDBRepositoryByClass')->willReturnMap([
             [Account::class, $accountRepo],
             [Lead::class, $leadRepo],
@@ -1504,6 +1514,7 @@ class ConvertServiceTest extends TestCase
         ]);
 
         $leadRepo = $this->createMock(RDBRepository::class);
+        $this->configureLeadLockMock($leadRepo, $lead);
         $leadRepo->method('getRelation')->willReturnCallback(
             function (Entity $entity, string $link) use ($meetings, $calls, $emails, $documents, &$queriedLinks, &$selectedColumnsByLink): RDBRelation {
                 $queriedLinks[] = $link;
@@ -1571,6 +1582,19 @@ class ConvertServiceTest extends TestCase
             ->willReturn($meetingRepo);
 
         $this->entityManager->method('getRelation')->willReturnCallback($makeRel);
+    }
+
+    /**
+     * @param RDBRepository<Lead>&MockObject $leadRepo
+     */
+    private function configureLeadLockMock(RDBRepository&MockObject $leadRepo, Lead $lead): void
+    {
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('where')->willReturnSelf();
+        $selectBuilder->method('forUpdate')->willReturnSelf();
+        $selectBuilder->method('findOne')->willReturn($lead);
+
+        $leadRepo->method('select')->willReturn($selectBuilder);
     }
 
     private function createLeadEntity(string $id): Lead
@@ -1725,6 +1749,7 @@ class ConvertServiceTest extends TestCase
         $selectedLinks = [];
 
         $leadRepo = $this->createMock(RDBRepository::class);
+        $this->configureLeadLockMock($leadRepo, $lead);
         $leadRepo->method('getRelation')->willReturnCallback(
             function (Entity $entity, string $link) use ($meeting, $call, $email, &$capturedEmailWhere, &$selectedLinks): RDBRelation {
                 $collection = match ($link) {
@@ -1819,6 +1844,7 @@ class ConvertServiceTest extends TestCase
         );
 
         $leadRepo = $this->createMock(RDBRepository::class);
+        $this->configureLeadLockMock($leadRepo, $lead);
         $this->entityManager->method('getRDBRepositoryByClass')->willReturnMap([
             [Account::class, $accountRepo],
             [Lead::class, $leadRepo],

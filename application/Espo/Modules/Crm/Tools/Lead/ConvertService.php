@@ -95,52 +95,91 @@ class ConvertService
 
         $this->checkCreateAccess($records);
 
+        if ($lead->getStatus() === Lead::STATUS_CONVERTED) {
+            throw new Conflict('Lead is already converted.');
+        }
+
         if (!$params->skipDuplicateCheck()) {
             $this->processDuplicateCheck($records);
         }
 
-        $createdAccount = $this->processAccount(
-            lead: $lead,
-            records: $records,
+        /** @var Lead $convertedLead */
+        $convertedLead = $this->entityManager->getTransactionManager()->run(
+            function () use ($id, $records): Lead {
+                $lockedLead = $this->lockLeadForConvert($id);
+
+                if (!$lockedLead || (bool) $lockedLead->get(Attribute::DELETED)) {
+                    throw new NotFound();
+                }
+
+                if ($lockedLead->get('status') === Lead::STATUS_CONVERTED) {
+                    throw new Conflict('Lead is already converted.');
+                }
+
+                $lead = $this->getLead($id);
+
+                if ($lead->getStatus() === Lead::STATUS_CONVERTED) {
+                    throw new Conflict('Lead is already converted.');
+                }
+
+                $this->checkCreateAccess($records);
+
+                $createdAccount = $this->processAccount(
+                    lead: $lead,
+                    records: $records,
+                );
+
+                $contact = $this->processContact(
+                    lead: $lead,
+                    records: $records,
+                    account: $createdAccount,
+                );
+
+                $selectedAccount = $createdAccount === null
+                    ? $this->getSelectedAccount($contact)
+                    : null;
+
+                $account = $createdAccount ?? $selectedAccount;
+
+                $editableAccount = $createdAccount ?? (
+                    $selectedAccount && $this->acl->checkEntityEdit($selectedAccount)
+                        ? $selectedAccount
+                        : null
+                );
+
+                if ($selectedAccount && $editableAccount && !$selectedAccount->get('originalLeadId')) {
+                    $lead->setCreatedAccount($selectedAccount);
+                }
+
+                $opportunity = $this->processOpportunity(
+                    lead: $lead,
+                    records: $records,
+                    account: $account,
+                    contact: $contact,
+                );
+
+                $lead->setStatus(Lead::STATUS_CONVERTED);
+
+                $this->entityManager->saveEntity($lead);
+
+                $this->processLinks($lead, $account, $editableAccount, $contact, $opportunity);
+                $this->processStream($lead, $account, $contact, $opportunity);
+
+                return $lead;
+            }
         );
 
-        $contact = $this->processContact(
-            lead: $lead,
-            records: $records,
-            account: $createdAccount,
-        );
+        return $convertedLead;
+    }
 
-        $selectedAccount = $createdAccount === null
-            ? $this->getSelectedAccount($contact)
-            : null;
-
-        $account = $createdAccount ?? $selectedAccount;
-
-        $editableAccount = $createdAccount ?? (
-            $selectedAccount && $this->acl->checkEntityEdit($selectedAccount)
-                ? $selectedAccount
-                : null
-        );
-
-        if ($selectedAccount && $editableAccount && !$selectedAccount->get('originalLeadId')) {
-            $lead->setCreatedAccount($selectedAccount);
-        }
-
-        $opportunity = $this->processOpportunity(
-            lead: $lead,
-            records: $records,
-            account: $account,
-            contact: $contact,
-        );
-
-        $lead->setStatus(Lead::STATUS_CONVERTED);
-
-        $this->entityManager->saveEntity($lead);
-
-        $this->processLinks($lead, $account, $editableAccount, $contact, $opportunity);
-        $this->processStream($lead, $account, $contact, $opportunity);
-
-        return $lead;
+    private function lockLeadForConvert(string $id): ?Lead
+    {
+        return $this->entityManager
+            ->getRDBRepositoryByClass(Lead::class)
+            ->select([Attribute::ID, Attribute::DELETED, 'status'])
+            ->where([Attribute::ID => $id])
+            ->forUpdate()
+            ->findOne();
     }
 
     /**
