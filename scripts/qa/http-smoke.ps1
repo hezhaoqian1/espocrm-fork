@@ -16,6 +16,7 @@ param(
     [string]$AdminPassword = 'QaAdmin123!',
     [string]$OutputJson = '',
     [string]$PhpBin = '',
+    [string]$ComposerBin = '',
     [string]$MariaDbBinDir = ''
 )
 
@@ -246,275 +247,11 @@ function Protect-QaSecretText {
         return $Text
     }
 
-    $sanitized = $Text
-    $escapeJsonInner = {
-        param([string]$Val)
-        return $Val.Replace('\', '\\').Replace('"', '\"').Replace("`b", '\b').Replace("`f", '\f').Replace("`r", '\r').Replace("`n", '\n').Replace("`t", '\t')
-    }
-    $escapeJsonAscii = {
-        param([string]$Val)
-        $sb = [System.Text.StringBuilder]::new($Val.Length + 16)
-        foreach ($ch in $Val.ToCharArray()) {
-            $cp = [int]$ch
-            if ($ch -eq '\') { [void]$sb.Append('\\') }
-            elseif ($ch -eq '"') { [void]$sb.Append('\"') }
-            elseif ($cp -eq 0x08) { [void]$sb.Append('\b') }
-            elseif ($cp -eq 0x0C) { [void]$sb.Append('\f') }
-            elseif ($cp -eq 0x0D) { [void]$sb.Append('\r') }
-            elseif ($cp -eq 0x0A) { [void]$sb.Append('\n') }
-            elseif ($cp -eq 0x09) { [void]$sb.Append('\t') }
-            elseif ($cp -lt 0x20 -or $cp -ge 0x80) { [void]$sb.Append(('\u{0:x4}' -f $cp)) }
-            else { [void]$sb.Append($ch) }
-        }
-        return $sb.ToString()
-    }
-    $escapeJsonAsciiUpper = {
-        param([string]$Val)
-        $sb = [System.Text.StringBuilder]::new($Val.Length + 16)
-        foreach ($ch in $Val.ToCharArray()) {
-            $cp = [int]$ch
-            if ($ch -eq '\') { [void]$sb.Append('\\') }
-            elseif ($ch -eq '"') { [void]$sb.Append('\"') }
-            elseif ($cp -eq 0x08) { [void]$sb.Append('\b') }
-            elseif ($cp -eq 0x0C) { [void]$sb.Append('\f') }
-            elseif ($cp -eq 0x0D) { [void]$sb.Append('\r') }
-            elseif ($cp -eq 0x0A) { [void]$sb.Append('\n') }
-            elseif ($cp -eq 0x09) { [void]$sb.Append('\t') }
-            elseif ($cp -lt 0x20 -or $cp -ge 0x80) { [void]$sb.Append(('\u{0:X4}' -f $cp)) }
-            else { [void]$sb.Append($ch) }
-        }
-        return $sb.ToString()
-    }
-    $escapeJsonHtmlHex = {
-        param([string]$Val)
-        $sb = [System.Text.StringBuilder]::new($Val.Length + 16)
-        foreach ($ch in $Val.ToCharArray()) {
-            $cp = [int]$ch
-            if ($ch -eq '\') { [void]$sb.Append('\\') }
-            elseif ($ch -eq '"') { [void]$sb.Append('\u0022') }
-            elseif ($ch -eq "'") { [void]$sb.Append('\u0027') }
-            elseif ($ch -eq '&') { [void]$sb.Append('\u0026') }
-            elseif ($ch -eq '<') { [void]$sb.Append('\u003c') }
-            elseif ($ch -eq '>') { [void]$sb.Append('\u003e') }
-            elseif ($cp -eq 0x08) { [void]$sb.Append('\b') }
-            elseif ($cp -eq 0x0C) { [void]$sb.Append('\f') }
-            elseif ($cp -eq 0x0D) { [void]$sb.Append('\r') }
-            elseif ($cp -eq 0x0A) { [void]$sb.Append('\n') }
-            elseif ($cp -eq 0x09) { [void]$sb.Append('\t') }
-            elseif ($cp -lt 0x20 -or $cp -ge 0x80) { [void]$sb.Append(('\u{0:x4}' -f $cp)) }
-            else { [void]$sb.Append($ch) }
-        }
-        return $sb.ToString()
-    }
-    $addEscapedVariants = {
-        param([System.Collections.Generic.HashSet[string]]$TargetSet, [string]$Val)
-        $null = $TargetSet.Add($Val)
-        $uriEsc = [System.Uri]::EscapeDataString($Val)
-        $urlForms = [System.Collections.Generic.List[string]]::new()
-        if (-not [string]::IsNullOrEmpty($uriEsc) -and (-not [string]::Equals($uriEsc, $Val, [System.StringComparison]::Ordinal))) {
-            $urlForms.Add($uriEsc)
-            if ($Val.Contains(' ')) {
-                $urlForms.Add($uriEsc.Replace('%20', '+'))
-            }
-            # JS encodeURIComponent leaves ! ' ( ) * unencoded (unlike RFC 3986 Uri::EscapeDataString)
-            $jsUriEsc = $uriEsc.Replace('%21', '!').Replace('%27', "'").Replace('%28', '(').Replace('%29', ')').Replace('%2A', '*')
-            if (-not [string]::Equals($jsUriEsc, $uriEsc, [System.StringComparison]::Ordinal) -and (-not [string]::Equals($jsUriEsc, $Val, [System.StringComparison]::Ordinal))) {
-                $urlForms.Add($jsUriEsc)
-            }
-        }
-        # PHP RFC 1738 urlencode() encodes '~' -> '%7E' and ' ' -> '+'
-        if ($Val.Contains('~')) {
-            $rfc1738Esc = $uriEsc.Replace('~', '%7E')
-            $urlForms.Add($rfc1738Esc)
-            if ($Val.Contains(' ')) {
-                $urlForms.Add($rfc1738Esc.Replace('%20', '+'))
-            }
-        }
-        foreach ($uf in $urlForms) {
-            if ([string]::IsNullOrEmpty($uf)) { continue }
-            $null = $TargetSet.Add($uf)
-            $null = $TargetSet.Add([regex]::Replace($uf, '%[0-9A-F]{2}', { param($m) $m.Value.ToLowerInvariant() }))
-        }
-        if ($Val.IndexOfAny([char[]]@('&', '<', '>', '"', "'")) -ge 0) {
-            $htmlNoQuotes = $Val.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;')
-            $htmlCompat = $htmlNoQuotes.Replace('"', '&quot;')
-            $htmlQuotes039 = $htmlCompat.Replace("'", '&#039;')
-            $htmlQuotes39 = $htmlCompat.Replace("'", '&#39;')
-            $htmlQuotesApos = $htmlCompat.Replace("'", '&apos;')
-            foreach ($hv in @($htmlNoQuotes, $htmlCompat, $htmlQuotes039, $htmlQuotes39, $htmlQuotesApos)) {
-                if (-not [string]::IsNullOrEmpty($hv)) {
-                    $null = $TargetSet.Add($hv)
-                    $null = $TargetSet.Add((& $escapeJsonInner $hv))
-                }
-            }
-        }
-        foreach ($v1 in @((& $escapeJsonInner $Val), (& $escapeJsonAscii $Val), (& $escapeJsonAsciiUpper $Val), (& $escapeJsonHtmlHex $Val))) {
-            if ([string]::IsNullOrEmpty($v1)) { continue }
-            $null = $TargetSet.Add($v1)
-            $null = $TargetSet.Add((& $escapeJsonInner $v1))
-            if ($v1.Contains('/')) {
-                $v1Slash = $v1.Replace('/', '\/')
-                $null = $TargetSet.Add($v1Slash)
-                $v1SlashDbl = & $escapeJsonInner $v1Slash
-                $null = $TargetSet.Add($v1SlashDbl)
-                $null = $TargetSet.Add($v1SlashDbl.Replace('/', '\/'))
-            }
-        }
-    }
-    $buildJsonSubsetPattern = {
-        param([string]$Val)
-        $needsPat = $false
-        foreach ($ch in $Val.ToCharArray()) {
-            $cp = [int]$ch
-            if ($ch -eq '"' -or $ch -eq "'" -or $ch -eq '&' -or $ch -eq '<' -or $ch -eq '>' -or $ch -eq '/' -or $ch -eq '\' -or $cp -lt 0x20 -or $cp -ge 0x80) {
-                $needsPat = $true
-                break
-            }
-        }
-        if (-not $needsPat) { return $null }
-        $sb = [System.Text.StringBuilder]::new($Val.Length * 16)
-        foreach ($ch in $Val.ToCharArray()) {
-            $cp = [int]$ch
-            if ($ch -eq '\') { [void]$sb.Append('(?:\\{2,4})') }
-            elseif ($ch -eq '"') { [void]$sb.Append('(?:&quot;|\\{1,3}"|\\{1,3}u0022)') }
-            elseif ($ch -eq "'") { [void]$sb.Append("(?:'|&#0?39;|&apos;|\\{1,2}u0027)") }
-            elseif ($ch -eq '&') { [void]$sb.Append('(?:&amp;|&|\\{1,2}u0026)') }
-            elseif ($ch -eq '<') { [void]$sb.Append('(?:&lt;|<|\\{1,2}u003[cC])') }
-            elseif ($ch -eq '>') { [void]$sb.Append('(?:&gt;|>|\\{1,2}u003[eE])') }
-            elseif ($ch -eq '/') { [void]$sb.Append('(?:/|\\{1,3}/|\\{1,2}u002[fF])') }
-            elseif ($cp -eq 0x08) { [void]$sb.Append('(?:\\{1,2}b|\\{1,2}u0008)') }
-            elseif ($cp -eq 0x0C) { [void]$sb.Append('(?:\\{1,2}f|\\{1,2}u000[cC])') }
-            elseif ($cp -eq 0x0D) { [void]$sb.Append('(?:\\{1,2}r|\\{1,2}u000[dD])') }
-            elseif ($cp -eq 0x0A) { [void]$sb.Append('(?:\\{1,2}n|\\{1,2}u000[aA])') }
-            elseif ($cp -eq 0x09) { [void]$sb.Append('(?:\\{1,2}t|\\{1,2}u0009)') }
-            elseif ($cp -lt 0x20 -or $cp -ge 0x80) {
-                $hex = ('{0:x4}' -f $cp)
-                [void]$sb.Append('(?:' + [regex]::Escape([string]$ch) + '|\\{1,2}u(?i:' + $hex + '))')
-            }
-            else { [void]$sb.Append([regex]::Escape([string]$ch)) }
-        }
-        return $sb.ToString()
-    }
-    $longVariantsSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    foreach ($secret in @($secretValues)) {
-        if ([string]::IsNullOrEmpty($secret)) { continue }
-        & $addEscapedVariants $longVariantsSet $secret
-        try {
-            $cj = ($secret | ConvertTo-Json -Compress)
-            if ($cj.Length -ge 2 -and $cj.StartsWith('"') -and $cj.EndsWith('"')) {
-                $cjInner = $cj.Substring(1, $cj.Length - 2)
-                if (-not [string]::IsNullOrEmpty($cjInner)) {
-                    $null = $longVariantsSet.Add($cjInner)
-                    $null = $longVariantsSet.Add((& $escapeJsonInner $cjInner))
-                    if ($cjInner.Contains('/')) {
-                        $cjSlash = $cjInner.Replace('/', '\/')
-                        $null = $longVariantsSet.Add($cjSlash)
-                        $null = $longVariantsSet.Add((& $escapeJsonInner $cjSlash))
-                    }
-                }
-            }
-        }
-        catch {}
-    }
-    foreach ($secret in @($secretValues | Sort-Object -Property Length -Descending)) {
-        if ([string]::IsNullOrEmpty($secret)) { continue }
-        $jsonSubPat = & $buildJsonSubsetPattern $secret
-        if (-not [string]::IsNullOrEmpty($jsonSubPat)) {
-            $sanitized = [regex]::Replace($sanitized, $jsonSubPat, '[REDACTED]')
-        }
-    }
-    foreach ($secret in @($longVariantsSet | Sort-Object -Property Length -Descending)) {
-        if ([string]::IsNullOrEmpty($secret)) { continue }
-        if ($sanitized.Contains($secret)) {
-            $sanitized = $sanitized.Replace($secret, '[REDACTED]')
-        }
-        if ($secret.Contains('\u') -and [regex]::IsMatch($secret, '\\u[0-9a-fA-F]{4}')) {
-            $hexCiPat = [regex]::Replace([regex]::Escape($secret), '(?<=\\\\u)[0-9a-fA-F]{4}', '(?i:$0)')
-            $sanitized = [regex]::Replace($sanitized, $hexCiPat, '[REDACTED]')
-        }
-        if ($secret.Contains('%') -and [regex]::IsMatch($secret, '%[0-9a-fA-F]{2}')) {
-            $pctCiPat = [regex]::Replace([regex]::Escape($secret), '%[0-9a-fA-F]{2}', { param($m) '(?i:' + $m.Value + ')' })
-            $sanitized = [regex]::Replace($sanitized, $pctCiPat, '[REDACTED]')
-        }
-    }
-    $shortVariantsSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    foreach ($shortSecret in @($shortSecretValues)) {
-        if ([string]::IsNullOrEmpty($shortSecret)) { continue }
-        & $addEscapedVariants $shortVariantsSet $shortSecret
-    }
-    $qWs = '(?:\s|\\{1,4}(?:[rntbf]|u00(?:0[89aAbBcCdD]|20)))*'
-    $qWsPlus = '(?:\s|\\{1,4}(?:[rntbf]|u00(?:0[89aAbBcCdD]|20)))+'
-    $trailBoundary = '(?=\z|[\s,;)\]}&:/#"' + "'" + '?\\<>|!`]|\.(?:\z|[\s,;)\]}' + "'" + '"\\<>|!`]))'
-    $shortRegexPatterns = [System.Collections.Generic.List[string]]::new()
-    foreach ($shortSecret in @($shortVariantsSet | Sort-Object -Property Length -Descending)) {
-        if ([string]::IsNullOrEmpty($shortSecret)) { continue }
-        $shortRegexPatterns.Add([regex]::Escape($shortSecret))
-    }
-    foreach ($shortSecret in @($shortSecretValues | Sort-Object -Property Length -Descending)) {
-        if ([string]::IsNullOrEmpty($shortSecret)) { continue }
-        $shortJsonPat = & $buildJsonSubsetPattern $shortSecret
-        if (-not [string]::IsNullOrEmpty($shortJsonPat)) {
-            $shortRegexPatterns.Add($shortJsonPat)
-        }
-    }
-    foreach ($esc in $shortRegexPatterns) {
-        if ([string]::IsNullOrEmpty($esc)) {
-            continue
-        }
-        $sanitized = [regex]::Replace(
-            $sanitized,
-            '(?i)(?<key>--?(?:admin-password|db-password)|ESPO_QA_(?:ADMIN|DB)_PASSWORD|MYSQL_PWD|(?:\\{0,3}["''])?(?:Espo-Authorization(?:-By-Token)?|X-Api-Key|password|adminPassword|dbPassword|apiKey|secret|token)(?:\\{0,3}["''])?)(?<sep>' + $qWs + '[:=]' + $qWs + ')(?:(?<q>\\{0,3}["''])(?<lead>' + $qWs + ')' + $esc + '(?<trail>' + $qWs + ')\k<q>|' + $esc + $trailBoundary + ')',
-            {
-                param($m)
-                if ($m.Groups['q'].Success) {
-                    $q = $m.Groups['q'].Value
-                    return $m.Groups['key'].Value + $m.Groups['sep'].Value + $q + $m.Groups['lead'].Value + '[REDACTED]' + $m.Groups['trail'].Value + $q
-                }
-                return $m.Groups['key'].Value + $m.Groups['sep'].Value + '[REDACTED]'
-            }
-        )
-        $sanitized = [regex]::Replace(
-            $sanitized,
-            '(?i)(?<flag>(?:--(?:admin-password|db-password)|-(?:AdminPassword|DbPassword))' + $qWsPlus + ')(?:(?<q>\\{0,3}["''])(?<lead>' + $qWs + ')' + $esc + '(?<trail>' + $qWs + ')\k<q>|' + $esc + $trailBoundary + ')',
-            {
-                param($m)
-                if ($m.Groups['q'].Success) {
-                    $q = $m.Groups['q'].Value
-                    return $m.Groups['flag'].Value + $q + $m.Groups['lead'].Value + '[REDACTED]' + $m.Groups['trail'].Value + $q
-                }
-                return $m.Groups['flag'].Value + '[REDACTED]'
-            }
-        )
-        $sanitized = [regex]::Replace(
-            $sanitized,
-            '(?i)(?<prefix>(?:\\{0,3}["''])?Authorization(?:\\{0,3}["''])?' + $qWs + '[:=]' + $qWs + ')(?:(?<q>\\{0,3}["''])(?<schemeQ>' + $qWs + '(?:Bearer|Basic)' + $qWsPlus + ')(?:(?<iq>\\{0,3}["''])(?<leadQ>' + $qWs + ')' + $esc + '(?<trailIQ>' + $qWs + ')\k<iq>(?<trailQ>' + $qWs + ')|' + $esc + '(?<trailQ>' + $qWs + '))\k<q>|(?<schemeU>(?:Bearer|Basic)' + $qWsPlus + ')(?:(?<tq>\\{0,3}["''])(?<leadU>' + $qWs + ')' + $esc + '(?<trailU>' + $qWs + ')\k<tq>|' + $esc + $trailBoundary + '))',
-            {
-                param($m)
-                if ($m.Groups['q'].Success) {
-                    $q = $m.Groups['q'].Value
-                    if ($m.Groups['iq'].Success) {
-                        $iq = $m.Groups['iq'].Value
-                        return $m.Groups['prefix'].Value + $q + $m.Groups['schemeQ'].Value + $iq + $m.Groups['leadQ'].Value + '[REDACTED]' + $m.Groups['trailIQ'].Value + $iq + $m.Groups['trailQ'].Value + $q
-                    }
-                    return $m.Groups['prefix'].Value + $q + $m.Groups['schemeQ'].Value + '[REDACTED]' + $m.Groups['trailQ'].Value + $q
-                }
-                $tq = $m.Groups['tq'].Value
-                $leadU = $m.Groups['leadU'].Value
-                $trailU = $m.Groups['trailU'].Value
-                return $m.Groups['prefix'].Value + $m.Groups['schemeU'].Value + $tq + $leadU + '[REDACTED]' + $trailU + $tq
-            }
-        )
-        $sanitized = [regex]::Replace(
-            $sanitized,
-            '(?i)((?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]*:(?:\\{0,3}/){2}[^/\\\s:@]+:)' + $esc + '(?=@)',
-            {
-                param($m)
-                return $m.Groups[1].Value + '[REDACTED]'
-            }
-        )
-    }
-
-    return $sanitized
+    return Invoke-QaSecretRedaction `
+        -Text $Text `
+        -Secrets @($secretValues) `
+        -ShortSecrets @($shortSecretValues) `
+        -Replacement '[REDACTED]'
 }
 
 
@@ -783,13 +520,7 @@ if ([string]::IsNullOrWhiteSpace($AdminPassword)) {
     throw 'Parameter -AdminPassword must not be empty or whitespace-only.'
 }
 
-$resolvedOutputJson = ''
-if (-not [string]::IsNullOrWhiteSpace($OutputJson)) {
-    $resolvedOutputJson = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputJson)
-    if (Test-Path -LiteralPath $resolvedOutputJson -PathType Container) {
-        throw "Parameter -OutputJson '$OutputJson' refers to an existing directory."
-    }
-}
+$resolvedOutputJson = Resolve-QaOutputFilePath -Path $OutputJson -ParameterName 'OutputJson'
 
 $effectiveBaseUrl = ''
 $effectiveDbHost = $DbHost.Trim()
@@ -1019,7 +750,7 @@ try {
         Write-QaSmokeLog "Starting EspoCRM HTTP smoke suite (mode=self-hosted, baseUrl=$effectiveBaseUrl, db=${effectiveDbHost}:${DbPort}/${InstallDbName})" 'Cyan'
 
         # 1. Resolve toolchain (fail fast if PHP or MariaDB binaries are missing).
-        $toolchain = Resolve-QaToolchain -RepoRoot $repoRoot -PhpBin $PhpBin -MariaDbBinDir $MariaDbBinDir
+        $toolchain = Resolve-QaToolchain -RepoRoot $repoRoot -PhpBin $PhpBin -ComposerBin $ComposerBin -MariaDbBinDir $MariaDbBinDir
         if (-not $toolchain.PhpBin) {
             throw "PHP executable not found ($($toolchain.PhpSource)). Pass -PhpBin or run scripts/qa/check-env.ps1."
         }
@@ -1043,6 +774,7 @@ try {
             -DbPassword $DbPassword `
             -HttpPort $HttpPort `
             -PhpBin $PhpBin `
+            -ComposerBin $ComposerBin `
             -MariaDbBinDir $MariaDbBinDir
         Write-QaSmokeLog "Environment preflight passed (PHP=$($preflight.PhpVersion))." 'Green'
 
@@ -1150,15 +882,7 @@ try {
             Add-Content -LiteralPath $consoleLogPath -Value $installCombined -Encoding UTF8
         }
 
-        $installResult = ConvertFrom-QaInstallAppOutput -StdoutText $installStdout -StderrText $installStderr -ExitCode $installExit -SafeDetailText $installCombined
-        $installedVersion = if ($installResult.PSObject.Properties['version'] -and $installResult.version -is [string]) { ([string]$installResult.version).Trim() } else { '' }
-        if (
-            [string]::IsNullOrWhiteSpace($installedVersion) -or
-            $installedVersion.Contains('@@') -or
-            (-not [string]::IsNullOrWhiteSpace($startupEspoVersion) -and -not [string]::Equals($installedVersion, $startupEspoVersion, [System.StringComparison]::Ordinal))
-        ) {
-            throw "install-app.php reported invalid or mismatched version '$installedVersion' (expected package.json version '$startupEspoVersion')."
-        }
+        $installResult = ConvertFrom-QaInstallAppOutput -StdoutText $installStdout -StderrText $installStderr -ExitCode $installExit -SafeDetailText $installCombined -ExpectedVersion $startupEspoVersion
         $espoVersion = [string]$installResult.version
         $installedAdminId = [string]$installResult.adminUserId
         $installElapsedMs = [long]$installResult.elapsedMs

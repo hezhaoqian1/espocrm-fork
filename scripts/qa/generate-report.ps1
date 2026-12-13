@@ -12,8 +12,8 @@ param(
     [string]$ArtifactDir = '',
     [string[]]$ProofJson = @(),
     [string]$InstallSmokeJson = '',
-    [int]$SlowestCount = 10,
-    [int]$LogTailLines = 40,
+    [ValidateRange(0, 10000)][int]$SlowestCount = 10,
+    [ValidateRange(0, 10000)][int]$LogTailLines = 40,
     [string]$OverallStatusOverride = '',
     [int]$Workers = 0,
     [double]$WallClockSeconds = -1
@@ -22,18 +22,22 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+if (-not [double]::IsFinite($WallClockSeconds)) {
+    throw "Parameter -WallClockSeconds must be a finite number (got '$WallClockSeconds')."
+}
+
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $repoRoot = Get-QaRepoRoot
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
     $dateStamp = Get-Date -Format 'yyyy-MM-dd'
     $OutputPath = Join-Path $repoRoot "docs\qa-report-$dateStamp.md"
+    if (Test-Path -LiteralPath $OutputPath -PathType Container) {
+        throw "Parameter -OutputPath '$OutputPath' refers to an existing directory."
+    }
 }
 else {
-    $OutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
-}
-if (Test-Path -LiteralPath $OutputPath -PathType Container) {
-    throw "Parameter -OutputPath '$OutputPath' refers to an existing directory."
+    $OutputPath = Resolve-QaOutputFilePath -Path $OutputPath -ParameterName 'OutputPath'
 }
 if ([string]::IsNullOrWhiteSpace($LogDir)) {
     $LogDir = Join-Path $repoRoot 'build\test\data\logs'
@@ -58,7 +62,11 @@ function Append-MdCodeBlock {
     )
 
     $normalized = if ($null -eq $Text) { '' } else { ($Text -replace "`r`n", "`n") -replace "`r", "`n" }
-    $fence = if ($normalized -match '```') { '~~~~' } else { '```' }
+    $maxTicks = 0
+    foreach ($m in [regex]::Matches($normalized, '`+')) {
+        if ($m.Length -gt $maxTicks) { $maxTicks = $m.Length }
+    }
+    $fence = '`' * [Math]::Max(3, $maxTicks + 1)
     $null = $Builder.AppendLine("${fence}${Language}")
     foreach ($line in ($normalized -split "`n")) {
         $null = $Builder.AppendLine($line)
@@ -670,7 +678,7 @@ if ($smokeRequested) {
                     ($smokeData.error -isnot [string]) -or (-not [string]::IsNullOrWhiteSpace($smokeData.error))
                 )
                 $smokeAdminValid = $smokeData.PSObject.Properties['adminUserId'] -and ($smokeData.adminUserId -is [string]) -and (-not [string]::IsNullOrWhiteSpace($smokeData.adminUserId))
-                $smokeVersionValid = $smokeData.PSObject.Properties['version'] -and ($smokeData.version -is [string]) -and (-not [string]::IsNullOrWhiteSpace($smokeData.version)) -and ($smokeData.version -notmatch '@@version')
+                $smokeVersionValid = $smokeData.PSObject.Properties['version'] -and ($smokeData.version -is [string]) -and (-not [string]::IsNullOrWhiteSpace($smokeData.version)) -and (-not $smokeData.version.Contains('@@'))
                 $smokeElapsedValid = $smokeData.PSObject.Properties['elapsedMs'] -and (& $isStrictInt $smokeData.elapsedMs) -and ([long]$smokeData.elapsedMs -ge 0L)
 
                 if (-not (& $isStrictTrue $smokeData.installed)) {
@@ -1246,7 +1254,7 @@ if ($smokeRequested) {
     $null = $sb.AppendLine('')
     if ($null -ne $smokeData) {
         try {
-            $sVersionValidRender = $smokeData.PSObject.Properties['version'] -and ($smokeData.version -is [string]) -and (-not [string]::IsNullOrWhiteSpace($smokeData.version)) -and ($smokeData.version -notmatch '@@version')
+            $sVersionValidRender = $smokeData.PSObject.Properties['version'] -and ($smokeData.version -is [string]) -and (-not [string]::IsNullOrWhiteSpace($smokeData.version)) -and (-not $smokeData.version.Contains('@@'))
             $sVersion = if ($sVersionValidRender) { $smokeData.version } else { 'unknown' }
             $sAdminValidRender = $smokeData.PSObject.Properties['adminUserId'] -and ($smokeData.adminUserId -is [string]) -and (-not [string]::IsNullOrWhiteSpace($smokeData.adminUserId))
             $sAdminId = if ($sAdminValidRender) { $smokeData.adminUserId } else { 'unknown' }
@@ -1334,7 +1342,7 @@ if ($parseErrors.Count -gt 0) {
 # Slowest Top-N Cases
 $null = $sb.AppendLine("## Slowest $SlowestCount Test Cases")
 $null = $sb.AppendLine('')
-if ($totalCases -gt 0) {
+if ($SlowestCount -gt 0 -and $totalCases -gt 0) {
     $null = $sb.AppendLine('| # | Test Case | Suite | Status | Time (s) |')
     $null = $sb.AppendLine('| ---: | --- | --- | --- | ---: |')
     $slowest = @($allCases | Sort-Object -Property Time -Descending | Select-Object -First $SlowestCount)
@@ -1346,6 +1354,9 @@ if ($totalCases -gt 0) {
         )
         $rank++
     }
+}
+elseif ($SlowestCount -eq 0) {
+    $null = $sb.AppendLine('_Slowest test list disabled (`-SlowestCount 0`)._')
 }
 else {
     $null = $sb.AppendLine('_No test cases recorded._')
@@ -1451,7 +1462,7 @@ if ($failedCases.Count -gt 0 -or $overallStatus -eq 'FAIL') {
             $logEntries.Add([PSCustomObject]@{ File = $lf; Label = $lf.Name })
         }
     }
-    if ($logEntries.Count -gt 0) {
+    if ($LogTailLines -gt 0 -and $logEntries.Count -gt 0) {
         $null = $sb.AppendLine("### EspoCRM Log Excerpt (tail $LogTailLines lines)")
         $null = $sb.AppendLine('')
         foreach ($entry in $logEntries) {

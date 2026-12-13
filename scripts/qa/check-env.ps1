@@ -237,12 +237,35 @@ else {
             if ($null -eq $Obj -or $Obj -isnot [PSCustomObject]) {
                 return $false
             }
-            return [bool]($Obj.PSObject.Properties['ok'] -and $Obj.PSObject.Properties['checks'])
+            if (-not $Obj.PSObject.Properties['ok'] -or ($Obj.ok -isnot [bool])) {
+                return $false
+            }
+            if (-not $Obj.PSObject.Properties['checks'] -or $null -eq $Obj.checks -or ($Obj.checks -isnot [System.Array])) {
+                return $false
+            }
+            if ($Obj.PSObject.Properties['phpVersion']) {
+                if (($Obj.phpVersion -isnot [string]) -or [string]::IsNullOrWhiteSpace($Obj.phpVersion)) {
+                    return $false
+                }
+            }
+            foreach ($item in $Obj.checks) {
+                if ($null -eq $item -or $item -isnot [PSCustomObject]) {
+                    return $false
+                }
+                if (-not $item.PSObject.Properties['name'] -or ($item.name -isnot [string]) -or [string]::IsNullOrWhiteSpace($item.name)) {
+                    return $false
+                }
+                if (-not $item.PSObject.Properties['status'] -or ($item.status -isnot [string]) -or ($item.status -cnotin @('PASS', 'WARN', 'FAIL'))) {
+                    return $false
+                }
+            }
+            return $true
         }
 
         $effectiveStart = -1
         $effectiveEnd = -1
         $effectiveSlice = ''
+        $reportCount = 0
 
         if (-not [string]::IsNullOrWhiteSpace($StdoutText)) {
             $len = $StdoutText.Length
@@ -302,6 +325,7 @@ else {
                             $lastAnyEnd = $spanEnd
                             $lastAnySlice = $candSpan
                             if (& $isCheckEnvObject $parsedSpan) {
+                                $reportCount++
                                 $lastReportStart = $i
                                 $lastReportEnd = $spanEnd
                                 $lastReportSlice = $candSpan
@@ -322,15 +346,27 @@ else {
                 }
             }
 
-            if ($lastReportStart -ge 0) {
+            if ($reportCount -eq 1 -and $lastReportStart -ge 0) {
                 $effectiveStart = $lastReportStart
                 $effectiveEnd = $lastReportEnd
                 $effectiveSlice = $lastReportSlice
             }
-            elseif ($lastAnyStart -ge 0) {
+            elseif ($reportCount -eq 0 -and $lastAnyStart -ge 0) {
                 $effectiveStart = $lastAnyStart
                 $effectiveEnd = $lastAnyEnd
                 $effectiveSlice = $lastAnySlice
+            }
+        }
+
+        if ($reportCount -gt 1) {
+            $multiMsg = "Multiple check-env JSON report objects detected on stdout ($reportCount); failing closed."
+            $combinedNoise = (@($StderrText, $multiMsg) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' | '
+            return [PSCustomObject]@{
+                JsonSlice     = ''
+                LeadingNoise  = ''
+                TrailingNoise = ''
+                StartupNoise  = $combinedNoise
+                NoiseStatus   = 'FAIL'
             }
         }
 
@@ -381,11 +417,20 @@ else {
         if ($null -eq $phpMeta -or $phpMeta -isnot [PSCustomObject]) {
             throw 'check-env.php returned null or non-object JSON.'
         }
-        $phpChecksArr = if ($phpMeta.PSObject.Properties['checks'] -and $null -ne $phpMeta.checks) { @($phpMeta.checks) } else { @() }
+        if (-not $phpMeta.PSObject.Properties['checks'] -or $null -eq $phpMeta.checks -or ($phpMeta.checks -isnot [System.Array])) {
+            throw 'check-env.php returned missing or non-array checks field.'
+        }
+        $phpChecksArr = @($phpMeta.checks)
         $phpFailCount = 0
         foreach ($c in $phpChecksArr) {
-            $cStatus = [string]$c.status
-            if ($cStatus -eq 'FAIL') { $phpFailCount++ }
+            if ($null -eq $c -or $c -isnot [PSCustomObject]) {
+                throw 'check-env.php returned non-object check entry.'
+            }
+            $cStatus = if ($c.PSObject.Properties['status'] -and $c.status -is [string]) { $c.status } else { '' }
+            if ($cStatus -cnotin @('PASS', 'WARN', 'FAIL')) {
+                throw "check-env.php returned invalid check status '$cStatus'."
+            }
+            if ($cStatus -ceq 'FAIL') { $phpFailCount++ }
             Add-EnvCheck `
                 -Name ([string]$c.name) `
                 -Category ([string]$c.category) `

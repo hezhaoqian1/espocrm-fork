@@ -36,15 +36,11 @@ if ($InstallDbName -cnotmatch '\A[A-Za-z0-9_]+\z') {
     throw "Invalid -InstallDbName '$InstallDbName': only [A-Za-z0-9_] characters are allowed."
 }
 
-if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
-    $resolvedEarlyReportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
-    if (Test-Path -LiteralPath $resolvedEarlyReportPath -PathType Container) {
-        throw "Parameter -ReportPath '$resolvedEarlyReportPath' refers to an existing directory."
-    }
-    $ReportPath = $resolvedEarlyReportPath
-}
-
 . (Join-Path $PSScriptRoot 'common.ps1')
+
+if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
+    $ReportPath = Resolve-QaOutputFilePath -Path $ReportPath -ParameterName 'ReportPath'
+}
 
 $DbHost = Resolve-QaManagedDbHost -DbHost $DbHost -UseExistingDb:$UseExistingDb
 
@@ -1038,14 +1034,9 @@ function Clear-QaSingleWorkerNonDbEnv {
         $installStderr = (@($installRaw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
         $installOutRaw = (@($installStdout, $installStderr) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
         $installOutSafe = Protect-QaSecretText -Text $installOutRaw -Secrets @($script:qaRedactionSecrets)
-        foreach ($litSecret in @($DbPassword, $smokeAdminPass)) {
-            if (-not [string]::IsNullOrEmpty($litSecret)) {
-                $installOutSafe = $installOutSafe.Replace($litSecret, '<REDACTED>')
-            }
-        }
         Add-Content -LiteralPath $consoleLogPath -Value $installOutSafe -Encoding UTF8
 
-        $installResult = ConvertFrom-QaInstallAppOutput -StdoutText $installStdout -StderrText $installStderr -ExitCode $installExit -SafeDetailText $installOutSafe
+        $installResult = ConvertFrom-QaInstallAppOutput -StdoutText $installStdout -StderrText $installStderr -ExitCode $installExit -SafeDetailText $installOutSafe -ExpectedVersion $espoVersion
 
         Write-QaLog "Fresh install succeeded (version=$($installResult.version), adminUserId=$($installResult.adminUserId), elapsed=$($installResult.elapsedMs)ms)." 'Green'
 

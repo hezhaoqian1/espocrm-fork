@@ -124,15 +124,9 @@ if ($Only.Count -gt 0 -and $requestedIds.Count -eq 0) {
     throw "Empty -Only filter. Available: $($knownBugIds -join ', ')"
 }
 
-$resolvedOutputJson = ''
-if (-not [string]::IsNullOrWhiteSpace($OutputJson)) {
-    $resolvedOutputJson = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputJson)
-    if (Test-Path -LiteralPath $resolvedOutputJson -PathType Container) {
-        throw "Parameter -OutputJson '$resolvedOutputJson' refers to an existing directory."
-    }
-}
-
 . (Join-Path $PSScriptRoot 'common.ps1')
+
+$resolvedOutputJson = Resolve-QaOutputFilePath -Path $OutputJson -ParameterName 'OutputJson'
 
 $DbHost = Resolve-QaManagedDbHost -DbHost $DbHost -UseExistingDb:$UseExistingDb
 
@@ -201,24 +195,37 @@ function Test-LiveReproStdoutNoise {
     $effectiveEnd = -1
     $effectiveSlice = ''
 
-    $isReportObject = {
+    $isPrimaryReportObject = {
         param([object]$Obj)
         if ($null -eq $Obj -or $Obj -isnot [PSCustomObject]) {
             return $false
         }
-        $hasResultsAndSummary = $Obj.PSObject.Properties['results'] -and $Obj.PSObject.Properties['summary']
-        $hasOkAndError = $Obj.PSObject.Properties['ok'] -and $Obj.PSObject.Properties['error']
-        return [bool]($hasResultsAndSummary -or $hasOkAndError)
+        return [bool](
+            $Obj.PSObject.Properties['ok'] -and ($Obj.ok -is [bool]) `
+            -and $Obj.PSObject.Properties['results'] -and ($Obj.results -is [System.Array]) `
+            -and $Obj.PSObject.Properties['summary'] -and ($Obj.summary -is [PSCustomObject])
+        )
+    }
+    $isErrorOnlyReportObject = {
+        param([object]$Obj)
+        if ($null -eq $Obj -or $Obj -isnot [PSCustomObject]) {
+            return $false
+        }
+        return [bool](
+            $Obj.PSObject.Properties['ok'] -and ($Obj.ok -is [bool]) -and (-not $Obj.ok) `
+            -and $Obj.PSObject.Properties['error'] -and ($Obj.error -is [string]) -and (-not [string]::IsNullOrWhiteSpace($Obj.error))
+        )
     }
 
-    # Validate caller-supplied span first; if invalid or non-report-shaped (e.g. PHP stack trace `#0 {main}` or
-    # leading `{"debug":1}` warning hijacked naive IndexOf('{')/LastIndexOf('}')), scan all balanced
-    # JSON-string-aware top-level `{...}` spans and prefer the last report-shaped JSON object.
+    # Validate caller-supplied span first; if invalid or non-primary-report-shaped (e.g. PHP stack trace `#0 {main}`,
+    # leading `{"debug":1}` warning, or trailing `{"ok":false,"error":"..."}` noise), scan all balanced
+    # JSON-string-aware top-level `{...}` spans with 3-tier priority:
+    # Tier 1 primary (ok:bool + results:array + summary:object) > Tier 2 error-only (ok:false + error:string) > Tier 3 fallback object.
     if ($JsonStart -ge 0 -and $JsonEnd -ge $JsonStart -and $JsonEnd -lt $StdoutText.Length) {
         $cand = $StdoutText.Substring($JsonStart, $JsonEnd - $JsonStart + 1)
         try {
             $parsedCand = $cand | ConvertFrom-Json -ErrorAction Stop
-            if (& $isReportObject $parsedCand) {
+            if (& $isPrimaryReportObject $parsedCand) {
                 $effectiveStart = $JsonStart
                 $effectiveEnd = $JsonEnd
                 $effectiveSlice = $cand
@@ -232,9 +239,12 @@ function Test-LiveReproStdoutNoise {
     if ($effectiveStart -lt 0 -and -not [string]::IsNullOrWhiteSpace($StdoutText)) {
         $len = $StdoutText.Length
         $i = 0
-        $lastReportStart = -1
-        $lastReportEnd = -1
-        $lastReportSlice = ''
+        $lastPrimaryStart = -1
+        $lastPrimaryEnd = -1
+        $lastPrimarySlice = ''
+        $lastErrorStart = -1
+        $lastErrorEnd = -1
+        $lastErrorSlice = ''
         $lastAnyStart = -1
         $lastAnyEnd = -1
         $lastAnySlice = ''
@@ -285,10 +295,15 @@ function Test-LiveReproStdoutNoise {
                         $lastAnyStart = $i
                         $lastAnyEnd = $spanEnd
                         $lastAnySlice = $candSpan
-                        if (& $isReportObject $parsedSpan) {
-                            $lastReportStart = $i
-                            $lastReportEnd = $spanEnd
-                            $lastReportSlice = $candSpan
+                        if (& $isPrimaryReportObject $parsedSpan) {
+                            $lastPrimaryStart = $i
+                            $lastPrimaryEnd = $spanEnd
+                            $lastPrimarySlice = $candSpan
+                        }
+                        elseif (& $isErrorOnlyReportObject $parsedSpan) {
+                            $lastErrorStart = $i
+                            $lastErrorEnd = $spanEnd
+                            $lastErrorSlice = $candSpan
                         }
                     }
                 }
@@ -305,10 +320,15 @@ function Test-LiveReproStdoutNoise {
                 $i++
             }
         }
-        if ($lastReportStart -ge 0) {
-            $effectiveStart = $lastReportStart
-            $effectiveEnd = $lastReportEnd
-            $effectiveSlice = $lastReportSlice
+        if ($lastPrimaryStart -ge 0) {
+            $effectiveStart = $lastPrimaryStart
+            $effectiveEnd = $lastPrimaryEnd
+            $effectiveSlice = $lastPrimarySlice
+        }
+        elseif ($lastErrorStart -ge 0) {
+            $effectiveStart = $lastErrorStart
+            $effectiveEnd = $lastErrorEnd
+            $effectiveSlice = $lastErrorSlice
         }
         elseif ($lastAnyStart -ge 0) {
             $effectiveStart = $lastAnyStart

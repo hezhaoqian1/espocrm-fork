@@ -141,28 +141,16 @@ foreach ($rawId in @($ReproBugIds)) {
     }
 }
 
-$resolvedReportPath = ''
-if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
-    $resolvedReportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
-    if (Test-Path -LiteralPath $resolvedReportPath -PathType Container) {
-        throw "Parameter -ReportPath '$resolvedReportPath' refers to an existing directory."
-    }
-}
-$resolvedOutputJson = ''
-if (-not [string]::IsNullOrWhiteSpace($OutputJson)) {
-    $resolvedOutputJson = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputJson)
-    if (Test-Path -LiteralPath $resolvedOutputJson -PathType Container) {
-        throw "Parameter -OutputJson '$resolvedOutputJson' refers to an existing directory."
-    }
-}
+. (Join-Path $PSScriptRoot 'common.ps1')
+
+$resolvedReportPath = Resolve-QaOutputFilePath -Path $ReportPath -ParameterName 'ReportPath'
+$resolvedOutputJson = Resolve-QaOutputFilePath -Path $OutputJson -ParameterName 'OutputJson'
 if (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) {
-    $reproTrimmedEarly = $ReproTestPath.Trim()
-    if ([System.IO.Path]::IsPathRooted($reproTrimmedEarly) -and (-not [System.IO.Path]::IsPathFullyQualified($reproTrimmedEarly))) {
+    $ReproTestPath = $ReproTestPath.Trim()
+    if ([System.IO.Path]::IsPathRooted($ReproTestPath) -and (-not [System.IO.Path]::IsPathFullyQualified($ReproTestPath))) {
         throw "Parameter -ReproTestPath '$ReproTestPath' must be a repository-relative or fully qualified path (drive-relative paths are not allowed)."
     }
 }
-
-. (Join-Path $PSScriptRoot 'common.ps1')
 
 $DbHost = Resolve-QaManagedDbHost -DbHost $DbHost -UseExistingDb:$UseExistingDb
 
@@ -1216,10 +1204,10 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Tools/UserSecurity/Password/(Jobs/SendAccessInfo|Service|RecoveryService)\.php$|Formula/Functions/ExtGroup/UserGroup/SendAccessInfoType\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-26-send-access-info-overwrites-inactive-or-api-password')
         }
-        if ($norm -match 'Tools/UserSecurity/(Password/Service|RevokeAuthenticationTokensService)\.php$|Services/User\.php$|Classes/RecordHooks/User/AfterUpdate\.php$|Hooks/User/.*\.php$|Tools/OAuthServer/(AuthorizationService|Login/OAuthLogin|League/Repositories/RefreshTokenRepository)\.php$') {
+        if ($norm -match 'Tools/UserSecurity/(Password/Service|RevokeAuthenticationTokensService)\.php$|Services/User\.php$|Classes/RecordHooks/User/AfterUpdate\.php$|Hooks/User/.*\.php$|Tools/OAuthServer/(AuthorizationService|UserValidation|Revoke/TokenRevokeService|Login/OAuthLogin|League/Repositories/[^/]+Repository)\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-27-password-change-leaves-oauth-tokens-active')
         }
-        if ($norm -match 'Tools/OAuthServer/(AuthorizationService|League/Repositories/(RefreshToken|AuthCode|AccessToken)Repository|Scope/UserAvailableScopesFilter|Login/OAuthLogin|Record/RevokeService)\.php$|Tools/UserSecurity/RevokeAuthenticationTokensService\.php$|Classes/RecordHooks/User/AfterUpdate\.php$|Hooks/User/.*\.php$|Repositories/User\.php$|Services/User\.php$') {
+        if ($norm -match 'Tools/OAuthServer/(AuthorizationService|UserValidation|Revoke/TokenRevokeService|League/Repositories/[^/]+Repository|Scope/UserAvailableScopesFilter|Login/OAuthLogin|Record/RevokeService)\.php$|Tools/UserSecurity/RevokeAuthenticationTokensService\.php$|Classes/RecordHooks/User/AfterUpdate\.php$|Hooks/User/.*\.php$|Repositories/User\.php$|Services/User\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-28-oauth-refresh-and-deactivation-token-retention')
         }
         if ($norm -match 'Tools/UserSecurity/Password/(RecoveryService|Service)\.php$|entityDefs/PasswordChangeRequest\.json$|Entities/PasswordChangeRequest\.php$') {
@@ -1258,7 +1246,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Core/(Portal/)?AclManager\.php$|EntryPoints/Avatar\.php$|Modules/Crm/Tools/Calendar/(Api/GetBusyRanges|Service)\.php$|Core/Console/Commands/AclCheck\.php$|Hooks/Note/WebSocketSubmit\.php$|Tools/Email/(Api/PostSendTest|SendService)\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-40-batch-spa-portal-acl-avatar-busyranges-ws-sendtest')
         }
-        if ($norm -match 'Tools/Notification/(RecordService|GroupAllService|GroupService|AccessChecker)\.php$|Classes/Acl(Portal)?/Notification/AccessChecker\.php$|Classes/AclPortal/Attachment/AccessChecker\.php$|EntryPoints/Download\.php$') {
+        if ($norm -match 'Tools/Notification/(RecordService|Service|GroupAllService|GroupService|AccessChecker)\.php$|Classes/Acl(Portal)?/Notification/(AccessChecker|OwnershipChecker)\.php$|Classes/AclPortal/Attachment/AccessChecker\.php$|EntryPoints/Download\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-41-portal-notification-live-note-and-attachment-acl-bypass')
         }
         if ($norm -match 'Classes/Jobs/SendScheduledEmails\.php$|Classes/RecordHooks/Email/CheckFromAddress\.php$|Tools/Email/SendService\.php$') {
@@ -1312,7 +1300,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match '(Repositories|Entities)/ArrayValue\.php$|Resources/metadata/entityDefs/ArrayValue\.json$|Core/FieldProcessing/MultiEnum/Saver\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-58-arrayvalue-numeric-string-coercion-and-truncation-loss')
         }
-        if ($norm -match 'Tools/Notification/(RecordService|GroupService|AccessChecker)\.php$|Classes/Acl(Portal)?/Notification/AccessChecker\.php$|Tools/Stream/(RecordService|NoteAccessControl)\.php$') {
+        if ($norm -match 'Tools/Notification/(RecordService|Service|GroupAllService|GroupService|AccessChecker)\.php$|Classes/Acl(Portal)?/Notification/(AccessChecker|OwnershipChecker)\.php$|Tools/Stream/(RecordService|NoteAccessControl)\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-59-notification-nonnote-stream-oracles-and-preparenote-related-leak')
         }
         if ($norm -match 'Tools/Pipeline/MoveService\.php$|Tools/OAuth/(TokensProvider|TokenSetter)\.php$|Entities/Email\.php$') {
@@ -1327,7 +1315,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Modules/Crm/Tools/Opportunity/Report/(ByLeadSource|ByStage|SalesByMonth|SalesPipeline|Util|DateRange)\.php$|Modules/Crm/Controllers/Opportunity\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-63-opportunity-reports-field-read-and-team-acl-bypass')
         }
-        if ($norm -match 'Modules/Crm/Tools/TargetList/RecordService\.php$|Modules/Crm/Controllers/TargetList\.php$|Modules/Crm/Resources/metadata/(scopes|recordDefs)/TargetList\.json$') {
+        if ($norm -match 'Modules/Crm/Tools/TargetList/(RecordService|MetadataProvider)\.php$|Modules/Crm/Controllers/TargetList\.php$|Modules/Crm/Resources/metadata/(scopes|recordDefs)/TargetList\.json$') {
             [void]$autoDetectedBugIds.Add('BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass')
         }
 
@@ -4315,7 +4303,7 @@ try {
                 $reproRelPath
             }
             else {
-                $ReproTestPath
+                $effectiveReproTestTarget
             }
             $reproTargetArgs = [System.Collections.Generic.List[string]]::new()
             $reproTargetArgs.Add('-c')
@@ -4553,7 +4541,7 @@ try {
                             $reproRelPath
                         }
                         else {
-                            $ReproTestPath
+                            $effectiveReproTestTarget
                         }
                         $reproBaseArgs = [System.Collections.Generic.List[string]]::new()
                         $reproBaseArgs.Add('-c')

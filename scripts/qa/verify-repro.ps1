@@ -898,12 +898,13 @@ function Test-QaReproIntegrationTestPath {
     if ([string]::IsNullOrWhiteSpace($TestPath)) {
         return $false
     }
-    if ([System.IO.Path]::IsPathRooted($TestPath) -and -not [System.IO.Path]::IsPathFullyQualified($TestPath)) {
+    $trimmedPath = $TestPath.Trim()
+    if ([System.IO.Path]::IsPathRooted($trimmedPath) -and -not [System.IO.Path]::IsPathFullyQualified($trimmedPath)) {
         return $false
     }
     $sep = [System.IO.Path]::DirectorySeparatorChar
     $integRoot = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot 'tests\integration')).TrimEnd('\', '/')
-    $candidateRaw = if ([System.IO.Path]::IsPathFullyQualified($TestPath)) { $TestPath } else { Join-Path $RepoRoot $TestPath }
+    $candidateRaw = if ([System.IO.Path]::IsPathFullyQualified($trimmedPath)) { $trimmedPath } else { Join-Path $RepoRoot $trimmedPath }
     $resolvedFull = [System.IO.Path]::GetFullPath($candidateRaw).TrimEnd('\', '/')
     if ([string]::Equals($resolvedFull, $integRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
         return $true
@@ -912,6 +913,7 @@ function Test-QaReproIntegrationTestPath {
 }
 
 # Validate TestPath is an integration test strictly under tests/integration/ (swapping build/EspoCRM-<version> does not affect tests/unit).
+$TestPath = $TestPath.Trim()
 if (-not (Test-QaReproIntegrationTestPath -RepoRoot $repoRoot -TestPath $TestPath)) {
     throw "verify-repro.ps1 swaps build/EspoCRM-<version> without modifying repo application/ and therefore applies strictly to integration tests under tests/integration/. Got: '$TestPath'."
 }
@@ -922,16 +924,10 @@ if (-not (Test-Path -LiteralPath $resolvedTestFull)) {
 $canonicalTestPath = [System.IO.Path]::GetRelativePath($repoRoot, $resolvedTestFull).Replace('\', '/')
 
 if (-not [string]::IsNullOrWhiteSpace($OutputJson)) {
-    $resolvedOutCheck = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputJson)
-    if (Test-Path -LiteralPath $resolvedOutCheck -PathType Container) {
-        throw "Parameter -OutputJson '$OutputJson' refers to an existing directory."
-    }
+    $OutputJson = Resolve-QaOutputFilePath -Path $OutputJson -ParameterName 'OutputJson'
 }
 if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
-    $ReportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
-    if (Test-Path -LiteralPath $ReportPath -PathType Container) {
-        throw "Parameter -ReportPath '$ReportPath' refers to an existing directory."
-    }
+    $ReportPath = Resolve-QaOutputFilePath -Path $ReportPath -ParameterName 'ReportPath'
 }
 
 # Resolve fix commit metadata & touched overlay files (application/, install/, bootstrap.php)

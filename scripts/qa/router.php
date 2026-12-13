@@ -204,6 +204,26 @@ $isClientRoute = $isWindowsFs
     ? (stripos($decodedNormPath, '/client/') === 0)
     : str_starts_with($decodedNormPath, '/client/');
 if ($isClientRoute) {
+    $clientRelPath = ltrim(substr($decodedNormPath, strlen('/client/')), '/');
+    $clientSegments = $clientRelPath === '' ? [] : explode('/', $clientRelPath);
+    foreach ($clientSegments as $seg) {
+        if (str_starts_with($seg, '.')) {
+            http_response_code(403);
+            echo 'Forbidden';
+
+            return true;
+        }
+    }
+    $clientLeafRaw = $clientSegments !== [] ? $clientSegments[count($clientSegments) - 1] : '';
+    $clientLeafSanitized = rtrim(explode(':', strtolower($clientLeafRaw), 2)[0], ". \t\r\n");
+    $clientLeafExt = strtolower((string) pathinfo($clientLeafSanitized, PATHINFO_EXTENSION));
+    if (in_array($clientLeafExt, ['php', 'phtml', 'phar', 'inc'], true)) {
+        http_response_code(403);
+        echo 'Forbidden';
+
+        return true;
+    }
+
     $clientBase = realpath($appRoot . DIRECTORY_SEPARATOR . 'client');
     $candidate = realpath($appRoot . str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $decodedNormPath));
     $clientPrefix = $clientBase !== false ? rtrim($clientBase, '\\/') . DIRECTORY_SEPARATOR : null;
@@ -216,13 +236,19 @@ if ($isClientRoute) {
         && is_file($candidate)
     ) {
         $candBase = strtolower(basename($candidate));
-        if ($candBase === 'web.config' || $candBase === '.htaccess') {
+        $candExt = strtolower(pathinfo($candidate, PATHINFO_EXTENSION));
+        if (
+            $candBase === 'web.config'
+            || $candBase === '.htaccess'
+            || str_starts_with($candBase, '.')
+            || in_array($candExt, ['php', 'phtml', 'phar', 'inc'], true)
+        ) {
             http_response_code(403);
             echo 'Forbidden';
 
             return true;
         }
-        $ext = strtolower(pathinfo($candidate, PATHINFO_EXTENSION));
+        $ext = $candExt;
         $mimeMap = [
             'js' => 'application/javascript; charset=utf-8',
             'css' => 'text/css; charset=utf-8',
@@ -246,7 +272,13 @@ if ($isClientRoute) {
             'wav' => 'audio/wav',
         ];
         header('Content-Type: ' . ($mimeMap[$ext] ?? 'application/octet-stream'));
-        readfile($candidate);
+        $size = filesize($candidate);
+        if (is_int($size)) {
+            header('Content-Length: ' . $size);
+        }
+        if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) !== 'HEAD') {
+            readfile($candidate);
+        }
 
         return true;
     }

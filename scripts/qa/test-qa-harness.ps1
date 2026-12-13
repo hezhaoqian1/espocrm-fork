@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -8253,7 +8253,7 @@ try {
             $rlrHashRtOk44 = [bool]$rlrEval44.Supported -and [bool]$rlrEval44.All
         }
         $rlrPassesRepoRoot44 = ($rlrSrc44 -match 'Test-LiveReproSkipBuildPackageValid[^\r\n]*-RepoRootPath\s+\$repoRoot') `
-            -and (([regex]::Matches($rlrSrc44, '\$resolvedOutputJson\s*=\s*''''')).Count -eq 1)
+            -and (([regex]::Matches($rlrSrc44, '\$resolvedOutputJson\s*=\s*(?:''''|Resolve-QaOutputFilePath\b)')).Count -eq 1)
         $rlrSaveCalls44 = @($rlrAst44.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Save-QaFailureArtifacts' }, $true))
         $rlrStopDbCalls44 = @($rlrAst44.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Stop-QaMariaDb' }, $true))
         $rlrArtBeforeStop44 = ($rlrSaveCalls44.Count -ge 1) -and ($rlrStopDbCalls44.Count -ge 1) `
@@ -27955,29 +27955,56 @@ if ($b61V1V2Eval !== '') {
 $proxyHelperOk = false;
 if ($proxySnapFn !== '' && $proxyRestFn !== '') {
     eval("namespace QaT110Proxy;\n" . $proxySnapFn . "\n" . $proxyRestFn . "\n");
-    // Simulate Windows mixed-case Http_Proxy & Https_Proxy in process env + $_SERVER + $_ENV
+    // Clear any pre-existing host proxy vars (case-insensitive) so Windows _putenv creates fresh exact-case synthetic keys
+    foreach (array_keys(getenv()) as $ek) {
+        if (in_array(strtolower((string) $ek), ['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'], true)) {
+            putenv((string) $ek);
+        }
+    }
+    foreach (array_keys($_SERVER) as $sk) {
+        if (in_array(strtolower((string) $sk), ['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'], true)) {
+            unset($_SERVER[$sk]);
+        }
+    }
+    foreach (array_keys($_ENV) as $vk) {
+        if (in_array(strtolower((string) $vk), ['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'], true)) {
+            unset($_ENV[$vk]);
+        }
+    }
+    // Simulate Windows mixed-case Http_Proxy & Https_Proxy plus pre-existing host NO_PROXY
+    $origNoProxy = '10.0.0.1';
     putenv('Http_Proxy=http://127.0.0.1:9991');
     putenv('Https_Proxy=http://127.0.0.1:9992');
+    putenv('NO_PROXY=' . $origNoProxy);
     $_SERVER['Http_Proxy'] = 'http://127.0.0.1:9991';
     $_SERVER['Https_Proxy'] = 'http://127.0.0.1:9992';
+    $_SERVER['NO_PROXY'] = $origNoProxy;
     $_ENV['Http_Proxy'] = 'http://127.0.0.1:9991';
     $_ENV['Https_Proxy'] = 'http://127.0.0.1:9992';
+    $_ENV['NO_PROXY'] = $origNoProxy;
     $snap = \QaT110Proxy\reproSnapshotAndIsolateLoopbackProxyEnv();
+    $envDuring = getenv();
     $clearedDuring = !isset($_SERVER['Http_Proxy']) && !isset($_SERVER['Https_Proxy'])
         && !isset($_ENV['Http_Proxy']) && !isset($_ENV['Https_Proxy'])
+        && !array_key_exists('Http_Proxy', $envDuring) && !array_key_exists('Https_Proxy', $envDuring)
         && getenv('Http_Proxy') === false && getenv('Https_Proxy') === false
         && getenv('HTTPS_PROXY') === false && getenv('HTTP_PROXY') === false
         && ($_SERVER['NO_PROXY'] ?? '') === '127.0.0.1,localhost';
     \QaT110Proxy\reproRestoreLoopbackProxyEnv($snap);
+    $envAfter = getenv();
     $restoredAfter = ($_SERVER['Http_Proxy'] ?? '') === 'http://127.0.0.1:9991'
         && ($_SERVER['Https_Proxy'] ?? '') === 'http://127.0.0.1:9992'
         && ($_ENV['Http_Proxy'] ?? '') === 'http://127.0.0.1:9991'
         && ($_ENV['Https_Proxy'] ?? '') === 'http://127.0.0.1:9992'
+        && array_key_exists('Http_Proxy', $envAfter) && $envAfter['Http_Proxy'] === 'http://127.0.0.1:9991'
         && getenv('Http_Proxy') === 'http://127.0.0.1:9991'
-        && getenv('Https_Proxy') === 'http://127.0.0.1:9992';
+        && getenv('Https_Proxy') === 'http://127.0.0.1:9992'
+        && ($_SERVER['NO_PROXY'] ?? '') === $origNoProxy
+        && ($_ENV['NO_PROXY'] ?? '') === $origNoProxy
+        && getenv('NO_PROXY') === $origNoProxy;
     // Clean up our synthetic test env keys
-    putenv('Http_Proxy'); putenv('Https_Proxy');
-    unset($_SERVER['Http_Proxy'], $_SERVER['Https_Proxy'], $_ENV['Http_Proxy'], $_ENV['Https_Proxy']);
+    putenv('Http_Proxy'); putenv('Https_Proxy'); putenv('NO_PROXY');
+    unset($_SERVER['Http_Proxy'], $_SERVER['Https_Proxy'], $_SERVER['NO_PROXY'], $_ENV['Http_Proxy'], $_ENV['Https_Proxy'], $_ENV['NO_PROXY']);
     $proxyHelperOk = $clearedDuring && $restoredAfter;
 }
 
@@ -28598,7 +28625,7 @@ if ($b61V4Eval !== '' && str_contains($b61V4Eval, '$allowZeroErrors')) {
         && $rUniform2['outcomeOk'] === true && $rUniform2['repro'] === false);
 }
 echo json_encode([
-    'b61PassesAllowZeroFalse' => str_contains($b61, 'allowZeroErrors: false') || preg_match('/reproEvaluateBug61V4Outcome\([^;]*,\s*false\s*,?\s*\)/s', $b61) === 1,
+    'b61PassesAllowZeroFalse' => preg_match('/\$v4cEval\s*=\s*reproEvaluateBug61V4Outcome\([^;]*(?:allowZeroErrors\s*:\s*false|,\s*false),?\s*\)/s', $b61) === 1,
     'v4cEvalOk' => $v4cEvalOk,
     'b56ActualHasV2abc' => str_contains($b56, 'V2a_') && str_contains($b56, 'V2b_') && str_contains($b56, 'V2c_'),
 ]);
@@ -28665,10 +28692,37 @@ $extractFn = static function (string $code, string $fnName): string {
     }
     return '';
 };
+$hasAuthNullInFinally = static function (string $fnCode): bool {
+    $toks = token_get_all("<?php\n" . $fnCode);
+    $n = count($toks);
+    for ($i = 0; $i < $n; $i++) {
+        if (is_array($toks[$i]) && $toks[$i][0] === T_FINALLY) {
+            $j = $i + 1;
+            while ($j < $n && (is_array($toks[$j]) ? $toks[$j][0] === T_WHITESPACE : $toks[$j] !== '{')) {
+                $j++;
+            }
+            if ($j < $n && $toks[$j] === '{') {
+                $block = '';
+                $depth = 0;
+                for ($k = $j; $k < $n; $k++) {
+                    $t = $toks[$k];
+                    $txt = is_array($t) ? $t[1] : $t;
+                    $block .= $txt;
+                    if ($txt === '{' || (is_array($t) && ($t[0] === T_CURLY_OPEN || $t[0] === T_DOLLAR_OPEN_CURLY_BRACES))) { $depth++; }
+                    elseif ($txt === '}') { $depth--; if ($depth === 0) { break; } }
+                }
+                if (preg_match('/\$this->authenticate\(\s*null\s*\)/', $block) === 1) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+};
 $fnTz1 = $extractFn($tzClean, 'testTodayFilterRespectsUserPreferencesTimeZoneMidnightBoundaries');
 $fnTz2 = $extractFn($tzClean, 'testDstFallBack25HourDayAndAuthenticatedDateFilterBoundaries');
-$tz1Fin = str_contains($fnTz1, 'finally') && str_contains($fnTz1, '$this->authenticate(null)');
-$tz2Fin = str_contains($fnTz2, 'finally') && str_contains($fnTz2, '$this->authenticate(null)');
+$tz1Fin = $fnTz1 !== '' && $hasAuthNullInFinally($fnTz1);
+$tz2Fin = $fnTz2 !== '' && $hasAuthNullInFinally($fnTz2);
 echo json_encode(['missingNoTx' => $missingNoTx, 'tz1Fin' => $tz1Fin, 'tz2Fin' => $tz2Fin]);
 '@, [System.Text.UTF8Encoding]::new($false))
         $prevN7604 = $PSNativeCommandUseErrorActionPreference
@@ -28958,6 +29012,470 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T113-COMMIT-E' -Name 'Commit E BUG-62..64 live radar expansion' -Passed $false -Detail $_.Exception.Message
+}
+
+# T114-AUDIT-7801:
+#   Q78-01: common.ps1 Resolve-QaOutputFilePath (rejects drive-relative, non-FileSystem provider, existing dir; resolves $PWD-relative & trims) wired across all 6 output-writing scripts; unified Invoke-QaSecretRedaction engine backing both common.ps1 Protect-QaSecretText (<REDACTED> + generic + \/ + space/colon CLI + Espo-Authorization-By-Token + JSON secret/tokens + context-aware short secrets) and http-smoke.ps1 Protect-QaSecretText ([REDACTED] registered-only); run-regression.ps1 removes raw .Replace($litSecret); http-smoke.ps1 exposes & forwards -ComposerBin.
+#   Q78-02: router.php /client/ rejects dot-prefixed segments & .php/.phtml/.phar/.inc (incl. trailing dots/ADS) with 403 before is_file(), emits Content-Length, and serves empty body on HEAD; install-app.php validates --site-url/--db-platform/--admin-user/--language up front with Invalid --<opt> messages and registers a $jsonEmitted-guarded shutdown JSON fallback.
+#   Q78-03: check-env.ps1 ConvertFrom-QaCheckEnvOutput validates strict ok/checks/item/optional-phpVersion schema, fails closed on multiple valid reports, and consumer loop enforces strict [System.Array] & case-sensitive PASS/WARN/FAIL; run-live-repros.ps1 Test-LiveReproStdoutNoise uses 3-tier selection (primary > error-only > fallback).
+#   Q78-04: ConvertFrom-QaInstallAppOutput supports -ExpectedVersion & rejects any @@ placeholder (wired in http-smoke.ps1 & run-regression.ps1); generate-report.ps1 adds [ValidateRange(0,10000)] on SlowestCount/LogTailLines, [double]::IsFinite on WallClockSeconds, @@ placeholder guard, and dynamic backtick/tilde fence in Append-MdCodeBlock; verify-change.ps1 expands AutoDetectedBugIds (OAuthServer/Notification/TargetList) & trims -ReproTestPath cleanly; verify-repro.ps1 trims -TestPath.
+#   Q78-05: T110 Q73-03 checks array_key_exists('Http_Proxy', getenv()) & host NO_PROXY restore; T112 Q76-03/04 scope V4c allowZeroErrors & token-verify try/finally authenticate(null); docs/QA.md fixes toolchain script scope, documents https_proxy & 114 count; docs/WINDOWS.md documents https_proxy & syncs Core DEV_ENV 713d6d4ebf (#209 84916d5226 & 4 #207-#209 pitfalls).
+try {
+    $t114Dir = Join-Path $defaults.TmpRoot ("qa-harness-t114-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t114Dir -Force | Out-Null
+    try {
+        # Q78-01: Resolve-QaOutputFilePath + Invoke-QaSecretRedaction unification + run-regression raw .Replace removal + http-smoke -ComposerBin
+        $q7801Fail = [System.Collections.Generic.List[string]]::new()
+        $drv114 = $repoRoot.Substring(0, 2)
+        if ($null -eq (Get-Command -Name 'Resolve-QaOutputFilePath' -ErrorAction SilentlyContinue)) {
+            $q7801Fail.Add('common-missing-Resolve-QaOutputFilePath')
+        }
+        else {
+            foreach ($drIn in @("${drv114}out114.md", " ${drv114}out114.md")) {
+                $drThrew = $false
+                try { $null = Resolve-QaOutputFilePath -Path $drIn -ParameterName 'ReportPath' }
+                catch { if ($_.Exception.Message -match 'drive-relative|fully qualified') { $drThrew = $true } }
+                if (-not $drThrew) { $q7801Fail.Add("resolve-out-accepted-drive-relative($drIn)") }
+            }
+            $nonFsThrew = $false
+            try { $null = Resolve-QaOutputFilePath -Path 'Env:\QA_NONEXISTENT_OUT_114' -ParameterName 'OutputJson' }
+            catch { if ($_.Exception.Message -match 'FileSystem|provider') { $nonFsThrew = $true } }
+            if (-not $nonFsThrew) { $q7801Fail.Add('resolve-out-accepted-non-filesystem-provider') }
+
+            $dirThrew114 = $false
+            try { $null = Resolve-QaOutputFilePath -Path $t114Dir -ParameterName 'OutputPath' }
+            catch { if ($_.Exception.Message -match 'existing directory') { $dirThrew114 = $true } }
+            if (-not $dirThrew114) { $q7801Fail.Add('resolve-out-accepted-existing-dir') }
+
+            $pwdSub114 = Join-Path $t114Dir 'pwd114'
+            New-Item -ItemType Directory -Path $pwdSub114 -Force | Out-Null
+            Push-Location $pwdSub114
+            try {
+                $relRes = Resolve-QaOutputFilePath -Path '  sub114\rep.json  ' -ParameterName 'OutputJson'
+                $wantRel = Join-Path $pwdSub114 'sub114\rep.json'
+                if (-not [string]::Equals($relRes, $wantRel, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $q7801Fail.Add("resolve-out-pwd-mismatch(got=$relRes,want=$wantRel)")
+                }
+            }
+            finally { Pop-Location }
+        }
+
+        if ($null -eq (Get-Command -Name 'Invoke-QaSecretRedaction' -ErrorAction SilentlyContinue)) {
+            $q7801Fail.Add('common-missing-Invoke-QaSecretRedaction')
+        }
+        else {
+            $secIn114 = 'cli1 --db-password SpacePw123 cli2 -DbPassword:ColonPw456 hdr Espo-Authorization-By-Token: TokBy789 json {"secret":"Sec11","accessToken":"At22","refreshToken":"Rt33","clientSecret":"Cs44","esc":"foo\/bar123"} kv1 password=x1 kv2 token=a keep1 password=a-other-longer-pw safe=a-other-longer-pw'
+            $secOut114 = Protect-QaSecretText -Text $secIn114 -Secrets @('foo/bar123', 'x1', 'a')
+            if ($secOut114 -match 'SpacePw123|ColonPw456|TokBy789|Sec11|At22|Rt33|Cs44|foo\\/bar123|foo/bar123|password=x1\b|token=a\b') {
+                $q7801Fail.Add("common-redaction-leaked($secOut114)")
+            }
+            if ($secOut114 -notmatch 'keep1 password=a-other-longer-pw' -or $secOut114 -notmatch 'safe=a-other-longer-pw') {
+                $q7801Fail.Add("common-redaction-corrupted-benign($secOut114)")
+            }
+            # Direct $ShortSecrets check without -RedactGenericPatterns to prove $shortList path & boundary safety independently
+            $shortOnly114 = Invoke-QaSecretRedaction -Text 'password=x1 token=a password=a-other-longer-pw prose a x1' -Secrets @() -ShortSecrets @('x1', 'a') -Replacement '[REDACTED]'
+            if ($shortOnly114 -cne 'password=[REDACTED] token=[REDACTED] password=a-other-longer-pw prose a x1') {
+                $q7801Fail.Add("short-only-redaction-mismatch($shortOnly114)")
+            }
+        }
+
+        $hsPath114 = Join-Path $PSScriptRoot 'http-smoke.ps1'
+        $hsAst114 = Parse-PowerShellAst -ScriptPath $hsPath114
+        $hsProt114 = Get-AstFunctionDefinition -ScriptPath $hsPath114 -FunctionName 'Protect-QaSecretText'
+        if ($null -eq $hsProt114 -or $hsProt114.Extent.Text -notmatch 'Invoke-QaSecretRedaction') {
+            $q7801Fail.Add('http-smoke-Protect-QaSecretText-not-delegating-to-Invoke-QaSecretRedaction')
+        }
+        $hsHasComposerParam = @($hsAst114.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'ComposerBin' }).Count -gt 0
+        $hsSrc114 = Get-Content -LiteralPath $hsPath114 -Raw -Encoding UTF8
+        $hsToolCall114 = @($hsAst114.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Resolve-QaToolchain' }, $true) | Where-Object { $_.Extent.Text -match '-ComposerBin\s+\$ComposerBin' })
+        $hsPreCall114  = @($hsAst114.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Assert-QaEnvironmentPreflight' }, $true) | Where-Object { $_.Extent.Text -match '-ComposerBin\s+\$ComposerBin' })
+        if (-not $hsHasComposerParam -or $hsToolCall114.Count -eq 0 -or $hsPreCall114.Count -eq 0) {
+            $q7801Fail.Add("http-smoke-missing-ComposerBin-param-or-forwarding(param=$hsHasComposerParam,tool=$($hsToolCall114.Count),pre=$($hsPreCall114.Count))")
+        }
+        $rrSrc114 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8
+        if ($rrSrc114 -match '\$installOutSafe\.Replace\(\$litSecret') {
+            $q7801Fail.Add('run-regression-still-has-raw-litSecret-Replace')
+        }
+        # Drive-relative output path rejection up front across all 6 output-writing scripts (anchored inside $t114Dir so repo root can never be dirtied)
+        Push-Location $t114Dir
+        try {
+            foreach ($drOutCase in @(
+                @{ Tag = 'vc-rep';   Path = (Join-Path $PSScriptRoot 'verify-change.ps1');   Args = @{ BaseRef = 'HEAD~1'; TargetRef = 'HEAD'; ReportPath = "${drv114}out114.md"; DbHost = 'invalid host!' } },
+                @{ Tag = 'vc-json';  Path = (Join-Path $PSScriptRoot 'verify-change.ps1');   Args = @{ BaseRef = 'HEAD~1'; TargetRef = 'HEAD'; OutputJson = "${drv114}out114.json"; DbHost = 'invalid host!' } },
+                @{ Tag = 'rlr-json'; Path = (Join-Path $PSScriptRoot 'run-live-repros.ps1'); Args = @{ OutputJson = "${drv114}out114.json"; DbHost = 'invalid host!' } },
+                @{ Tag = 'rr-rep';   Path = (Join-Path $PSScriptRoot 'run-regression.ps1');  Args = @{ ReportPath = "${drv114}out114.md"; DbHost = 'invalid host!' } },
+                @{ Tag = 'hs-json';  Path = $hsPath114;                                      Args = @{ OutputJson = "${drv114}out114.json"; DbHost = 'invalid host!' } },
+                @{ Tag = 'gr-out';   Path = (Join-Path $PSScriptRoot 'generate-report.ps1'); Args = @{ OutputPath = "${drv114}out114.md" } },
+                @{ Tag = 'vr-json';  Path = (Join-Path $PSScriptRoot 'verify-repro.ps1');    Args = @{ FixCommit = 'INVALID_NOT_A_COMMIT_114'; TestPath = 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php'; OutputJson = "${drv114}out114.json" } },
+                @{ Tag = 'vr-rep';   Path = (Join-Path $PSScriptRoot 'verify-repro.ps1');    Args = @{ FixCommit = 'INVALID_NOT_A_COMMIT_114'; TestPath = 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php'; ReportPath = "${drv114}out114.md" } }
+            )) {
+                $drOutThrew = $false
+                try {
+                    $sp114 = $drOutCase.Args
+                    & $drOutCase.Path @sp114 *>&1 | Out-Null
+                }
+                catch {
+                    if ($_.Exception.Message -match 'drive-relative|fully qualified') { $drOutThrew = $true }
+                }
+                if (-not $drOutThrew) { $q7801Fail.Add("script-accepted-drive-relative-$($drOutCase.Tag)") }
+            }
+        }
+        finally { Pop-Location }
+        $q7801Ok = ($q7801Fail.Count -eq 0)
+
+        # Q78-02: router.php /client/ dotfile & PHP/ADS 403 + Content-Length + HEAD empty body; install-app.php CLI validation & shutdown JSON fallback
+        $q7802Fail = [System.Collections.Generic.List[string]]::new()
+        $rtrApp114 = Join-Path $t114Dir 'rtr-app'
+        $rtrPub114 = Join-Path $rtrApp114 'public'
+        $rtrCli114 = Join-Path $rtrApp114 'client'
+        New-Item -ItemType Directory -Path $rtrPub114, (Join-Path $rtrCli114 '.hidden') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $rtrPub114 'index.php'), '<?php echo "ROOT_OK";', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rtrCli114 '.env'), 'SECRET=1', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rtrCli114 '.hidden\a.js'), 'console.log(1);', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rtrCli114 'evil.php'), '<?php echo "LEAK";', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rtrCli114 'evil.phtml'), '<?php echo "LEAK2";', [System.Text.UTF8Encoding]::new($false))
+        $okJsBody114 = 'console.log("router-t114-ok");'
+        [System.IO.File]::WriteAllText((Join-Path $rtrCli114 'ok.js'), $okJsBody114, [System.Text.UTF8Encoding]::new($false))
+
+        $rtrPort114 = 0
+        $tcpProbe114 = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+        try { $tcpProbe114.Start(); $rtrPort114 = $tcpProbe114.LocalEndpoint.Port } finally { $tcpProbe114.Stop() }
+        $rtrProc114 = $null
+        try {
+            $rtrScript114 = Join-Path $PSScriptRoot 'router.php'
+            $rtrArgs114 = Format-QaProcessArgumentList -Arguments @('-d', 'opcache.enable=0', '-d', 'opcache.restrict_api=', '-S', "127.0.0.1:$rtrPort114", '-t', $rtrPub114, $rtrScript114)
+            $rtrProc114 = Start-Process -FilePath $toolchain.PhpBin -ArgumentList $rtrArgs114 -WorkingDirectory $rtrApp114 -PassThru -WindowStyle Hidden
+            $rtrReady114 = $false
+            for ($w = 0; $w -lt 40; $w++) {
+                if (Test-TcpPortOpen -HostName '127.0.0.1' -Port $rtrPort114 -TimeoutMs 150) { $rtrReady114 = $true; break }
+                Start-Sleep -Milliseconds 100
+            }
+            if (-not $rtrReady114) {
+                $q7802Fail.Add('router-server-did-not-start')
+            }
+            else {
+                $hcHandler114 = [System.Net.Http.HttpClientHandler]::new()
+                $hcHandler114.UseProxy = $false
+                $hcHandler114.AllowAutoRedirect = $false
+                $hc114 = [System.Net.Http.HttpClient]::new($hcHandler114)
+                $hc114.Timeout = [TimeSpan]::FromSeconds(5)
+                try {
+                    foreach ($rCase in @(
+                        @{ Method = 'GET';  Path = '/client/.env';             Want = 403; Tag = 'dot-env' },
+                        @{ Method = 'GET';  Path = '/client/.missing-dotfile'; Want = 403; Tag = 'dot-missing' },
+                        @{ Method = 'GET';  Path = '/client/.hidden/a.js';     Want = 403; Tag = 'dot-dir' },
+                        @{ Method = 'GET';  Path = '/client/evil.php';         Want = 403; Tag = 'client-php' },
+                        @{ Method = 'GET';  Path = '/client/evil.php.';        Want = 403; Tag = 'client-php-dot' },
+                        @{ Method = 'GET';  Path = '/client/evil.phtml';       Want = 403; Tag = 'client-phtml' },
+                        @{ Method = 'GET';  Path = '/client/does-not-exist.js'; Want = 404; Tag = 'client-404' }
+                    )) {
+                        $req114 = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::new($rCase.Method), "http://127.0.0.1:$rtrPort114$($rCase.Path)")
+                        $resp114 = $hc114.SendAsync($req114).GetAwaiter().GetResult()
+                        $code114 = [int]$resp114.StatusCode
+                        $resp114.Dispose()
+                        $req114.Dispose()
+                        if ($code114 -ne $rCase.Want) {
+                            $q7802Fail.Add("router-$($rCase.Tag)(got=$code114,want=$($rCase.Want))")
+                        }
+                    }
+                    # GET /client/ok.js -> 200 + Content-Length + exact body
+                    $reqGet = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, "http://127.0.0.1:$rtrPort114/client/ok.js")
+                    $respGet = $hc114.SendAsync($reqGet).GetAwaiter().GetResult()
+                    $getBody = $respGet.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                    $getCL = $respGet.Content.Headers.ContentLength
+                    if ([int]$respGet.StatusCode -ne 200 -or $getBody -cne $okJsBody114 -or $getCL -ne $okJsBody114.Length) {
+                        $q7802Fail.Add("router-get-okjs(code=$([int]$respGet.StatusCode),cl=$getCL,len=$($getBody.Length))")
+                    }
+                    $respGet.Dispose(); $reqGet.Dispose()
+
+                    # HEAD /client/ok.js -> 200 + Content-Length == file length + 0-byte body
+                    $reqHead = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Head, "http://127.0.0.1:$rtrPort114/client/ok.js")
+                    $respHead = $hc114.SendAsync($reqHead).GetAwaiter().GetResult()
+                    $headBytes = $respHead.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+                    $headCL = $respHead.Content.Headers.ContentLength
+                    if ([int]$respHead.StatusCode -ne 200 -or $headBytes.Length -ne 0 -or $headCL -ne $okJsBody114.Length) {
+                        $q7802Fail.Add("router-head-okjs(code=$([int]$respHead.StatusCode),cl=$headCL,bodyBytes=$($headBytes.Length))")
+                    }
+                    $respHead.Dispose(); $reqHead.Dispose()
+                }
+                finally {
+                    $hc114.Dispose()
+                    $hcHandler114.Dispose()
+                }
+            }
+        }
+        finally {
+            if ($null -ne $rtrProc114) {
+                try { if (-not $rtrProc114.HasExited) { Stop-Process -Id $rtrProc114.Id -Force -ErrorAction SilentlyContinue } } catch {}
+                try { $rtrProc114.Dispose() } catch {}
+            }
+        }
+
+        # install-app.php strict CLI option validation & $jsonEmitted-guarded shutdown fallback (no double JSON on normal error)
+        $instPath114 = Join-Path $PSScriptRoot 'install-app.php'
+        $prevN114 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            foreach ($iCase in @(
+                @{ Tag = 'site-url-ftp';  Args = @("--target-dir=$t114Dir", '--site-url=ftp://bad.example');  Pat = 'Invalid --site-url' },
+                @{ Tag = 'site-url-raw';  Args = @("--target-dir=$t114Dir", '--site-url=not-a-url');          Pat = 'Invalid --site-url' },
+                @{ Tag = 'db-platform';   Args = @("--target-dir=$t114Dir", '--db-platform=Sqlite');          Pat = 'Invalid --db-platform' },
+                @{ Tag = 'admin-user-ws'; Args = @("--target-dir=$t114Dir", '--admin-user=bad user');         Pat = 'Invalid --admin-user' },
+                @{ Tag = 'language-ws';   Args = @("--target-dir=$t114Dir", '--language=en US');              Pat = 'Invalid --language' }
+            )) {
+                $iArgs = $iCase.Args
+                $rawI = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $instPath114 @iArgs 2>&1)
+                $ecI = $LASTEXITCODE
+                $outI = (@($rawI | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+                $parsedI = try { $outI | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+                if ($ecI -ne 1 -or $null -eq $parsedI -or $parsedI.installed -ne $false -or ([string]$parsedI.error -notmatch $iCase.Pat)) {
+                    $q7802Fail.Add("install-app-$($iCase.Tag)(ec=$ecI,err=$($parsedI.error))")
+                }
+            }
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN114 }
+        $instSrc114 = Get-Content -LiteralPath $instPath114 -Raw -Encoding UTF8
+        if ($instSrc114 -notmatch 'register_shutdown_function' -or $instSrc114 -notmatch '\$jsonEmitted') {
+            $q7802Fail.Add('install-app-missing-jsonEmitted-shutdown-handler')
+        }
+        # Behavioral fatal-shutdown JSON fallback probe (bootstrap.php triggers fatal E_COMPILE_ERROR bypassing catch(Throwable))
+        $fatalApp114 = Join-Path $t114Dir 'fatal-inst-app'
+        New-Item -ItemType Directory -Path (Join-Path $fatalApp114 'install\core') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $fatalApp114 'bootstrap.php'), "<?php`nfunction qaT114FatalDup() {}`nfunction qaT114FatalDup() {}`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fatalApp114 'install\core\Installer.php'), "<?php`n", [System.Text.UTF8Encoding]::new($false))
+        $prevNf114 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $rawFatI = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 $instPath114 "--target-dir=$fatalApp114" 2>&1)
+            $ecFatI = $LASTEXITCODE
+            $outFatI = (@($rawFatI | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNf114 }
+        $parsedFatI = try { $outFatI | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+        if ($ecFatI -eq 0 -or $null -eq $parsedFatI -or $parsedFatI.installed -ne $false -or ([string]$parsedFatI.error -notmatch 'Fatal shutdown error')) {
+            $q7802Fail.Add("install-app-shutdown-fallback-failed(ec=$ecFatI,out=$outFatI)")
+        }
+        $q7802Ok = ($q7802Fail.Count -eq 0)
+
+        # Q78-03: check-env.ps1 strict schema + multi-report fail-closed + consumer loop; run-live-repros.ps1 3-tier Test-LiveReproStdoutNoise
+        $q7803Fail = [System.Collections.Generic.List[string]]::new()
+        $cePath114 = Join-Path $PSScriptRoot 'check-env.ps1'
+        $fnCe114 = Get-AstFunctionDefinition -ScriptPath $cePath114 -FunctionName 'ConvertFrom-QaCheckEnvOutput'
+        if ($null -eq $fnCe114) {
+            $q7803Fail.Add('missing-ConvertFrom-QaCheckEnvOutput')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnCe114.Extent.Text))
+                $validRep1 = '{"ok":true,"checks":[{"name":"a","status":"PASS"}]}'
+                $validRep2 = '{"ok":true,"phpVersion":"8.4.28","checks":[{"name":"b","status":"PASS"}]}'
+                # Fake trailing object with string ok / non-array checks / invalid item status must NOT override valid report
+                $fakeOkStr = '{"ok":"true","checks":[]}'
+                $fakeChkObj = '{"ok":true,"checks":{}}'
+                $fakeItemBad = '{"ok":true,"checks":[{"name":"","status":"BOGUS"}]}'
+                $fakePhpVer = '{"ok":true,"phpVersion":123,"checks":[]}'
+                foreach ($fk in @(
+                    @{ Tag = 'ok-str'; Txt = "$validRep1`n$fakeOkStr" },
+                    @{ Tag = 'chk-obj'; Txt = "$validRep1`n$fakeChkObj" },
+                    @{ Tag = 'item-bad'; Txt = "$validRep1`n$fakeItemBad" },
+                    @{ Tag = 'phpver-int'; Txt = "$validRep1`n$fakePhpVer" }
+                )) {
+                    $rf = ConvertFrom-QaCheckEnvOutput -StdoutText $fk.Txt -StderrText ''
+                    if ($rf.JsonSlice -cne $validRep1) {
+                        $q7803Fail.Add("ce-fake-report-hijacked-$($fk.Tag)(slice=$($rf.JsonSlice))")
+                    }
+                }
+                # Multiple valid reports must FAIL CLOSED (NoiseStatus=FAIL and empty JsonSlice)
+                $rmul = ConvertFrom-QaCheckEnvOutput -StdoutText "$validRep1`n$validRep2" -StderrText ''
+                if ($rmul.NoiseStatus -cne 'FAIL' -or (-not [string]::IsNullOrWhiteSpace($rmul.JsonSlice))) {
+                    $q7803Fail.Add("ce-multi-report-not-fail-closed(status=$($rmul.NoiseStatus),slice=$($rmul.JsonSlice))")
+                }
+            }
+        }
+        $ceSrc114 = Get-Content -LiteralPath $cePath114 -Raw -Encoding UTF8
+        if ($ceSrc114 -notmatch '\$phpMeta\.checks\s+-isnot\s+\[System\.Array\]' -or $ceSrc114 -notmatch '-cnotin\s+@\(\s*''PASS''\s*,\s*''WARN''\s*,\s*''FAIL''\s*\)') {
+            $q7803Fail.Add('check-env-consumer-loop-missing-strict-array-or-status-guard')
+        }
+
+        $fnNoise114 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'run-live-repros.ps1') -FunctionName 'Test-LiveReproStdoutNoise'
+        if ($null -eq $fnNoise114) {
+            $q7803Fail.Add('missing-Test-LiveReproStdoutNoise')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnNoise114.Extent.Text))
+                $primary114 = '{"ok":true,"results":[],"summary":{"total":0}}'
+                $errOnly114 = '{"ok":false,"error":"db connect failed"}'
+                # Primary report beats trailing fake error-only object!
+                $t1 = "$primary114`nPHP Notice: trailing {`"ok`":false,`"error`":`"fake`"}"
+                $rT1 = Test-LiveReproStdoutNoise -StdoutText $t1 -JsonStart $t1.IndexOf('{') -JsonEnd $t1.LastIndexOf('}') -StderrText ''
+                if ($rT1.JsonSlice -cne $primary114) {
+                    $q7803Fail.Add("rlr-tier1-beaten-by-trailing-error-obj(slice=$($rT1.JsonSlice))")
+                }
+                # Real error-only report beats malformed results/summary object!
+                $t2 = "PHP Warning: {`"results`":`"bad`",`"summary`":123}`n$errOnly114"
+                $rT2 = Test-LiveReproStdoutNoise -StdoutText $t2 -JsonStart $t2.IndexOf('{') -JsonEnd $t2.LastIndexOf('}') -StderrText ''
+                if ($rT2.JsonSlice -cne $errOnly114) {
+                    $q7803Fail.Add("rlr-tier2-beaten-by-malformed-results(slice=$($rT2.JsonSlice))")
+                }
+                # Tier 3 backward-compat fallback still accepts {"ok":true} cleanly
+                $rT3 = Test-LiveReproStdoutNoise -StdoutText '{"ok":true}' -JsonStart 0 -JsonEnd 10 -StderrText ''
+                if ($rT3.HasNoise -or $rT3.JsonSlice -cne '{"ok":true}') {
+                    $q7803Fail.Add("rlr-tier3-compat-broken(noise=$($rT3.HasNoise))")
+                }
+            }
+        }
+        $q7803Ok = ($q7803Fail.Count -eq 0)
+
+        # Q78-04: ConvertFrom-QaInstallAppOutput -ExpectedVersion & @@ guard; generate-report ValidateRange/IsFinite/@@/dynamic fence; verify-change auto-detect & verify-repro trim
+        $q7804Fail = [System.Collections.Generic.List[string]]::new()
+        $phThrew = $false
+        try {
+            $null = ConvertFrom-QaInstallAppOutput -StdoutText '{"installed":true,"version":"@@custom","adminUserId":"a1","elapsedMs":10}' -StderrText '' -ExitCode 0
+        }
+        catch { if ($_.Exception.Message -match 'version|placeholder') { $phThrew = $true } }
+        if (-not $phThrew) { $q7804Fail.Add('install-output-accepted-@@custom-placeholder') }
+
+        $mmThrew = $false
+        try {
+            $null = ConvertFrom-QaInstallAppOutput -StdoutText '{"installed":true,"version":"10.1.3","adminUserId":"a1","elapsedMs":10}' -StderrText '' -ExitCode 0 -ExpectedVersion '10.1.4'
+        }
+        catch { if ($_.Exception.Message -match '10\.1\.4|mismatch') { $mmThrew = $true } }
+        if (-not $mmThrew) { $q7804Fail.Add('install-output-accepted-ExpectedVersion-mismatch') }
+
+        $okVerObj = try { ConvertFrom-QaInstallAppOutput -StdoutText '{"installed":true,"version":"10.1.4","adminUserId":"a1","elapsedMs":10}' -StderrText '' -ExitCode 0 -ExpectedVersion '10.1.4' } catch { $null }
+        if ($null -eq $okVerObj -or $okVerObj.version -cne '10.1.4') { $q7804Fail.Add('install-output-rejected-matching-ExpectedVersion') }
+
+        if ($hsSrc114 -notmatch 'ConvertFrom-QaInstallAppOutput[^\r\n]*-ExpectedVersion' -or $rrSrc114 -notmatch 'ConvertFrom-QaInstallAppOutput[^\r\n]*-ExpectedVersion') {
+            $q7804Fail.Add('callers-missing-ExpectedVersion-on-ConvertFrom-QaInstallAppOutput')
+        }
+
+        $grPath114 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $junit114 = Join-Path $t114Dir 'j114.xml'
+        [System.IO.File]::WriteAllText($junit114, '<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="s" tests="1" assertions="1" errors="0" failures="0" skipped="0" time="0.01"><testcase name="t" class="C" time="0.01"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        foreach ($badGr in @(
+            @{ Tag = 'neg-slowest'; Args = @{ JunitFiles = @($junit114); SlowestCount = -1; OutputPath = (Join-Path $t114Dir 'g1.md') } },
+            @{ Tag = 'neg-logtail'; Args = @{ JunitFiles = @($junit114); LogTailLines = -2; OutputPath = (Join-Path $t114Dir 'g2.md') } },
+            @{ Tag = 'nan-wall';    Args = @{ JunitFiles = @($junit114); WallClockSeconds = [double]::NaN; OutputPath = (Join-Path $t114Dir 'g3.md') } },
+            @{ Tag = 'inf-wall';    Args = @{ JunitFiles = @($junit114); WallClockSeconds = [double]::PositiveInfinity; OutputPath = (Join-Path $t114Dir 'g4.md') } }
+        )) {
+            $bThrew = $false
+            try { $spB = $badGr.Args; & $grPath114 @spB *>&1 | Out-Null } catch { $bThrew = $true }
+            if (-not $bThrew) { $q7804Fail.Add("generate-report-accepted-$($badGr.Tag)") }
+        }
+        # SlowestCount=0 & LogTailLines=0 succeed cleanly
+        $gZeroOut = Join-Path $t114Dir 'g-zero.md'
+        try { & $grPath114 -JunitFiles @($junit114) -SlowestCount 0 -LogTailLines 0 -OutputPath $gZeroOut *>&1 | Out-Null }
+        catch { $q7804Fail.Add("generate-report-zero-counts-threw($($_.Exception.Message))") }
+        # @@custom placeholder in $smokeData.version fails report
+        $sj114 = Join-Path $t114Dir 'smoke114.json'
+        $gp114 = Join-Path $t114Dir 'rpt114.md'
+        [System.IO.File]::WriteAllText($sj114, (@{ installed = $true; adminUserId = 'a1'; version = '@@custom_tag'; elapsedMs = 20; error = $null; httpProbes = @(@{ name = 'app'; url = '/api/v1/App/user'; statusCode = 200; expected = '200'; ok = $true; bodyError = '' }) } | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+        & $grPath114 -JunitFiles @($junit114) -InstallSmokeJson $sj114 -OutputPath $gp114 *>&1 | Out-Null
+        $md114 = Get-Content -LiteralPath $gp114 -Raw -Encoding UTF8
+        if ($md114 -notmatch 'Overall Status\s*\|\s*\*\*FAIL\*\*') { $q7804Fail.Add('generate-report-accepted-@@custom-smoke-version') }
+
+        $fnFence114 = Get-AstFunctionDefinition -ScriptPath $grPath114 -FunctionName 'Append-MdCodeBlock'
+        if ($null -eq $fnFence114) { $q7804Fail.Add('missing-Append-MdCodeBlock') }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnFence114.Extent.Text))
+                $sb114 = [System.Text.StringBuilder]::new()
+                $fenceBody114 = @'
+line1
+````
+~~~~
+```
+end
+'@
+                Append-MdCodeBlock -Builder $sb114 -Language 'text' -Text $fenceBody114
+                $fenced = $sb114.ToString()
+                $fLines = @($fenced -split "`r?`n" | Where-Object { $_ -ne '' })
+                $openFence = $fLines[0]
+                $closeFence = $fLines[$fLines.Count - 1]
+                # Must use a fence strictly longer than any run in body (at least 5 backticks or 5 tildes) and match open/close char
+                if ($openFence -notmatch '^(`{5,}|~{5,})text$' -or $closeFence -ne ($openFence -replace 'text$', '')) {
+                    $q7804Fail.Add("Append-MdCodeBlock-weak-fence(open=$openFence,close=$closeFence)")
+                }
+            }
+        }
+
+        $vcPath114 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnMap114 = Get-AstFunctionDefinition -ScriptPath $vcPath114 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnMap114) {
+            $q7804Fail.Add('missing-Resolve-VcImpactMapping')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnMap114.Extent.Text))
+                foreach ($adCase in @(
+                    @{ File = 'application/Espo/Tools/OAuthServer/Revoke/TokenRevokeService.php'; Expect = @('BUG-27-password-change-leaves-oauth-tokens-active', 'BUG-28-oauth-refresh-and-deactivation-token-retention') },
+                    @{ File = 'application/Espo/Tools/OAuthServer/UserValidation.php'; Expect = @('BUG-27-password-change-leaves-oauth-tokens-active', 'BUG-28-oauth-refresh-and-deactivation-token-retention') },
+                    @{ File = 'application/Espo/Tools/Notification/Service.php'; Expect = @('BUG-41-portal-notification-live-note-and-attachment-acl-bypass', 'BUG-59-notification-nonnote-stream-oracles-and-preparenote-related-leak') },
+                    @{ File = 'application/Espo/Tools/Notification/GroupAllService.php'; Expect = @('BUG-41-portal-notification-live-note-and-attachment-acl-bypass', 'BUG-59-notification-nonnote-stream-oracles-and-preparenote-related-leak') },
+                    @{ File = 'application/Espo/Classes/Acl/Notification/OwnershipChecker.php'; Expect = @('BUG-41-portal-notification-live-note-and-attachment-acl-bypass', 'BUG-59-notification-nonnote-stream-oracles-and-preparenote-related-leak') },
+                    @{ File = 'application/Espo/Modules/Crm/Tools/TargetList/MetadataProvider.php'; Expect = @('BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass') }
+                )) {
+                    $m114 = Resolve-VcImpactMapping -ChangedAppFiles @($adCase.File) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                    foreach ($eb in $adCase.Expect) {
+                        if (@($m114.AutoDetectedBugIds) -notcontains $eb) { $q7804Fail.Add("vc-missing-autodetect-$eb-for-$($adCase.File)") }
+                    }
+                }
+            }
+        }
+        $fnVrPath114 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -FunctionName 'Test-QaReproIntegrationTestPath'
+        if ($null -eq $fnVrPath114) {
+            $q7804Fail.Add('missing-Test-QaReproIntegrationTestPath')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnVrPath114.Extent.Text))
+                if (-not (Test-QaReproIntegrationTestPath -RepoRoot $repoRoot -TestPath '  tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php  ')) {
+                    $q7804Fail.Add('verify-repro-Test-QaReproIntegrationTestPath-failed-trimmed-whitespace')
+                }
+            }
+        }
+        $q7804Ok = ($q7804Fail.Count -eq 0)
+
+        # Q78-05: T110/T112 harness upgrades + docs/QA.md & docs/WINDOWS.md https_proxy + Core DEV_ENV 713d6d4ebf sync + docs114
+        $q7805Fail = [System.Collections.Generic.List[string]]::new()
+        $hSrc114 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-qa-harness.ps1') -Raw -Encoding UTF8
+        $t110Sl114 = ([regex]::Match($hSrc114, '(?s)# T110-AUDIT-7301:.*?# T111-')).Value
+        if ([string]::IsNullOrEmpty($t110Sl114) -or $t110Sl114 -notmatch '=\s*getenv\(\);' -or $t110Sl114 -notmatch "array_key_exists\('Http_Proxy'" -or $t110Sl114 -notmatch 'origNoProxy') {
+            $q7805Fail.Add('t110-q7303-missing-getenv-casing-or-host-NO_PROXY-restore-check')
+        }
+        $t112Sl114 = ([regex]::Match($hSrc114, '(?s)# T112-AUDIT-7601:.*?# T113-')).Value
+        if ([string]::IsNullOrEmpty($t112Sl114) -or $t112Sl114 -notmatch '\$v4cEval' -or $t112Sl114 -notmatch 'T_FINALLY') {
+            $q7805Fail.Add('t112-q7603-q7604-missing-scoped-v4c-or-token-finally-check')
+        }
+        $qaDoc114 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc114 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        if ($qaDoc114 -match '所有脚本均按以下优先级自动定位') { $q7805Fail.Add('qa-doc-still-claims-all-scripts-discover-toolchain') }
+        if ($qaDoc114 -cnotmatch 'https_proxy' -or $winDoc114 -cnotmatch 'https_proxy') { $q7805Fail.Add('docs-missing-https_proxy') }
+        if ($qaDoc114 -notmatch '(?:11[4-9]|1[2-9][0-9])\s*项\s*`?T1\.\.T(?:11[4-9]|1[2-9][0-9])`?') { $q7805Fail.Add('qa-doc-missing-114-count') }
+        foreach ($dTok in @('713d6d4ebf', '84916d5226', '669\.2s', 'ESPO_DB_TEST_NAME', 'Set-Content -NoNewline', 'parseUpdateByLookupValue', 'BaseQueryComposer')) {
+            if ($winDoc114 -notmatch $dTok) { $q7805Fail.Add("win-doc-missing-713d6d4ebf-$dTok") }
+        }
+        $q7805Ok = ($q7805Fail.Count -eq 0)
+
+        $ok114 = $q7801Ok -and $q7802Ok -and $q7803Ok -and $q7804Ok -and $q7805Ok
+        Add-HarnessTestResult `
+            -Id 'T114-AUDIT-7801' `
+            -Name 'AUDIT-7801..8101 Scripts & Docs Hardening (Resolve-QaOutputFilePath, unified Invoke-QaSecretRedaction, http-smoke -ComposerBin, router.php /client/ 403/Content-Length/HEAD, install-app.php CLI validation & shutdown fallback, check-env strict schema/multi-report fail-closed, run-live-repros 3-tier noise, ConvertFrom-QaInstallAppOutput -ExpectedVersion, generate-report ValidateRange/IsFinite/dynamic fence, verify-change auto-detect & verify-repro trim, T110/T112 upgrades & DEV_ENV 713d6d4ebf sync)' `
+            -Passed $ok114 `
+            -Detail "q7801=$q7801Ok([$($q7801Fail -join ';')]), q7802=$q7802Ok([$($q7802Fail -join ';')]), q7803=$q7803Ok([$($q7803Fail -join ';')]), q7804=$q7804Ok([$($q7804Fail -join ';')]), q7805=$q7805Ok([$($q7805Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t114Dir) { Remove-Item -LiteralPath $t114Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T114-AUDIT-7801' -Name 'AUDIT-7801..8101 Scripts & Docs Hardening' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

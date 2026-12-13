@@ -257,7 +257,8 @@ if (isset($options['admin-password']) && is_string($options['admin-password']) &
     }
 }
 
-$emitJsonAndExit = static function (array $payload, int $exitCode) use ($startedAt): never {
+$jsonEmitted = false;
+$emitJsonAndExit = static function (array $payload, int $exitCode) use ($startedAt, &$jsonEmitted): never {
     while (ob_get_level() > 0) {
         ob_end_clean();
     }
@@ -269,11 +270,41 @@ $emitJsonAndExit = static function (array $payload, int $exitCode) use ($started
             'installed' => false,
             'error' => 'Failed to encode install-app.php JSON payload.',
             'elapsedMs' => $payload['elapsedMs'],
-        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     }
+    $jsonEmitted = true;
     echo (is_string($encoded) ? $encoded : '{"installed":false,"error":"JSON encoding failure"}') . PHP_EOL;
     exit($exitCode);
 };
+
+register_shutdown_function(static function () use ($startedAt, &$jsonEmitted): void {
+    if ($jsonEmitted) {
+        return;
+    }
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    $lastErr = error_get_last();
+    $errMsg = is_array($lastErr)
+        ? sprintf(
+            'Fatal shutdown error (%d): %s (%s:%d)',
+            $lastErr['type'],
+            $lastErr['message'],
+            $lastErr['file'],
+            $lastErr['line']
+        )
+        : 'install-app.php terminated unexpectedly before emitting JSON.';
+    $payload = [
+        'installed' => false,
+        'version' => null,
+        'adminUserId' => null,
+        'error' => $errMsg,
+        'elapsedMs' => (int) round((hrtime(true) - $startedAt) / 1_000_000),
+    ];
+    $encoded = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    $jsonEmitted = true;
+    echo (is_string($encoded) ? $encoded : '{"installed":false,"error":"Fatal shutdown error"}') . PHP_EOL;
+});
 
 try {
     if ($cliArgError !== null) {
@@ -336,6 +367,30 @@ try {
     }
     if (!$dbHostValid) {
         throw new InvalidArgumentException("Invalid --db-host value '{$dbHost}': must be a valid RFC 1123 hostname, IPv4, or IPv6 address (without port).");
+    }
+
+    if (!in_array($dbPlatform, ['Mysql', 'Postgresql'], true)) {
+        throw new InvalidArgumentException("Invalid --db-platform value '{$dbPlatform}': must be 'Mysql' or 'Postgresql'.");
+    }
+
+    $parsedSiteUrl = preg_match('/[\x00-\x1F\x7F\s]/', $siteUrl) === 1 ? false : parse_url($siteUrl);
+    $siteScheme = is_array($parsedSiteUrl) && isset($parsedSiteUrl['scheme']) ? strtolower((string) $parsedSiteUrl['scheme']) : '';
+    $siteHost = is_array($parsedSiteUrl) && isset($parsedSiteUrl['host']) ? (string) $parsedSiteUrl['host'] : '';
+    if (
+        !is_array($parsedSiteUrl)
+        || !in_array($siteScheme, ['http', 'https'], true)
+        || $siteHost === ''
+        || filter_var($siteUrl, FILTER_VALIDATE_URL) === false
+    ) {
+        throw new InvalidArgumentException("Invalid --site-url value '{$siteUrl}': must be a valid absolute http:// or https:// URL without whitespace or control characters.");
+    }
+
+    if (preg_match('/[\x00-\x20\x7F:]/', $adminUser) === 1) {
+        throw new InvalidArgumentException("Invalid --admin-user value '{$adminUser}': must not contain whitespace, control characters, or ':'.");
+    }
+
+    if (preg_match('/\A[A-Za-z0-9_-]+\z/', $language) !== 1) {
+        throw new InvalidArgumentException("Invalid --language value '{$language}': must match [A-Za-z0-9_-]+ without whitespace or control characters.");
     }
 
     $realTargetDir = realpath($targetDir);
