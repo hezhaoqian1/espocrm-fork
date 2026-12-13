@@ -90,6 +90,7 @@ class NotificationService
         $parent = null;
         $canReadParentName = false;
         $canReadActorName = false;
+        $canReadActorRecord = false;
 
         try {
             if (!$this->accessChecker->checkNote($recipient, $note)) {
@@ -137,6 +138,11 @@ class NotificationService
                 $recipient,
                 $this->user->getId(),
             );
+            $canReadActorRecord = $canReadActorName ||
+                $this->accessChecker->checkActorUserRecordRead(
+                    $recipient,
+                    $this->user->getId(),
+                );
         } finally {
             $this->accessChecker->clearCache();
         }
@@ -145,11 +151,14 @@ class NotificationService
 
         $data = [
             'type' => $type,
-            'userId' => $this->user->getId(),
         ];
 
-        if ($canReadActorName) {
-            $data['userName'] = $this->user->getName();
+        if ($canReadActorRecord) {
+            $data['userId'] = $this->user->getId();
+
+            if ($canReadActorName) {
+                $data['userName'] = $this->user->getName();
+            }
         }
 
         $notification
