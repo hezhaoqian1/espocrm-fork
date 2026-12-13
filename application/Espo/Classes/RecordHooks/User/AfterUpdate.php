@@ -30,6 +30,8 @@
 namespace Espo\Classes\RecordHooks\User;
 
 use Espo\Core\Acl\Cache\Clearer;
+use Espo\Core\DataManager;
+use Espo\Core\Di\DataManagerAware;
 use Espo\Core\Record\Hook\SaveHook;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\ORM\Entity;
@@ -40,12 +42,19 @@ use Espo\ORM\EntityManager;
  * @implements SaveHook<User>
  * @noinspection PhpUnused
  */
-class AfterUpdate implements SaveHook
+class AfterUpdate implements SaveHook, DataManagerAware
 {
+    private ?DataManager $dataManager = null;
+
     public function __construct(
         private EntityManager $entityManager,
         private Clearer $clearer,
     ) {}
+
+    public function setDataManager(DataManager $dataManager): void
+    {
+        $this->dataManager = $dataManager;
+    }
 
     public function process(Entity $entity): void
     {
@@ -78,6 +87,8 @@ class AfterUpdate implements SaveHook
                     $previousScopeUser->set(User::FIELD_TYPE, $previousType);
                     $this->clearer->clearForUser($previousScopeUser);
                 }
+
+                $this->dataManager?->updateCacheTimestamp();
             };
 
             $txManager = $this->entityManager->getTransactionManager();

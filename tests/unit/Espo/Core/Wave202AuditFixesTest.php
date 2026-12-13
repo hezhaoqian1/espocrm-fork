@@ -628,10 +628,18 @@ class Wave202AuditFixesTest extends TestCase
 
             return $stageSb;
         });
-        $stageSb->method('find')->willReturnCallback(static function () use (&$events, $siblingStage): EntityCollection {
+        $lockedTargetStage = $this->createMock(PipelineStage::class);
+        $lockedTargetStage->method('getId')->willReturn('stage-1');
+        $lockedTargetStage->method('get')->willReturnCallback(static fn (string $attr): mixed => match ($attr) {
+            PipelineStage::FIELD_ORDER => 1,
+            Attribute::DELETED => true,
+            default => null,
+        });
+
+        $stageSb->method('find')->willReturnCallback(static function () use (&$events, $lockedTargetStage, $siblingStage): EntityCollection {
             $events[] = 'lock_siblings';
 
-            return new EntityCollection([$siblingStage]);
+            return new EntityCollection([$lockedTargetStage, $siblingStage]);
         });
 
         $stageRepo = $this->createMock(RDBRepository::class);

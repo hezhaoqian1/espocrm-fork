@@ -1600,6 +1600,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             ? ($user->isEffectiveAdmin() && !$user->isPortal() && $acl->checkAdmin())
             : (!$isPortalAcl && $acl->checkAdmin());
         $isSuperAdmin = $user !== null && $user->isSuperAdmin() && $isAdmin;
+        $allFilterKey = $isPortalAcl ? 'portalAll' : 'all';
         $resolverKey = $isPortalAcl
             ? 'portalAccessControlFilterResolverClassName'
             : 'accessControlFilterResolverClassName';
@@ -1637,13 +1638,14 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
             $hasSelectFilterMap = !empty($this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap']));
             $hasSelectMandatory = !empty($this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap', 'mandatory']));
+            $hasSelectAll = !empty($this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap', $allFilterKey]));
             $hasSelectResolver = !empty($this->metadata->get(['selectDefs', $scope, $resolverKey]));
             $hasCustomAccessChecker = !empty($this->metadata->get(['aclDefs', $scope, $checkerKey]));
 
             if ($level === Table::LEVEL_ALL) {
                 if (
                     ($scope === User::ENTITY_TYPE && !$isSuperAdmin) ||
-                    (!$isSuperAdmin && ($hasSelectMandatory || $hasSelectResolver || $hasCustomAccessChecker))
+                    (!$isSuperAdmin && ($hasSelectMandatory || $hasSelectAll || $hasSelectResolver || $hasCustomAccessChecker))
                 ) {
                     $restricted[] = $scope;
                 }

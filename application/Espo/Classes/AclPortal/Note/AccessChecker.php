@@ -274,7 +274,9 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return true;
         }
 
-        return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']));
+        return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory'])) ||
+            !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'portalAll'])) ||
+            !empty($this->metadata->get(['selectDefs', $entityType, 'portalAccessControlFilterResolverClassName']));
     }
 
     private function hasCustomPortalAccessChecker(string $entityType): bool

@@ -48,6 +48,7 @@ use Espo\ORM\Repository\Option\RelateOptions;
 use Espo\ORM\Repository\Option\RemoveOptions;
 use Espo\ORM\Repository\Option\SaveOptions;
 use Espo\ORM\Repository\Option\UnrelateOptions;
+use WeakReference;
 
 /**
  * @implements AfterSave<User>
@@ -120,50 +121,85 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
         UnrelateOptions $options
     ): void {
         if ($relationName === 'teams' && $this->entityManager !== null) {
-            $hasDefaultTeam = $entity->has('defaultTeamId');
-            $defaultTeamId = $hasDefaultTeam ? $entity->get('defaultTeamId') : null;
+            $teamId = $relatedEntity->getId();
+            $update = $this->entityManager
+                ->getQueryBuilder()
+                ->update()
+                ->in(User::ENTITY_TYPE)
+                ->set(['defaultTeamId' => null])
+                ->where([
+                    Attribute::ID => $entity->getId(),
+                    'defaultTeamId' => $teamId,
+                ])
+                ->build();
 
-            if (!$hasDefaultTeam || (is_string($defaultTeamId) && $defaultTeamId === $relatedEntity->getId())) {
-                $update = $this->entityManager
-                    ->getQueryBuilder()
-                    ->update()
-                    ->in(User::ENTITY_TYPE)
-                    ->set(['defaultTeamId' => null])
-                    ->where([
-                        Attribute::ID => $entity->getId(),
-                        'defaultTeamId' => $relatedEntity->getId(),
-                    ])
-                    ->build();
+            $sth = $this->entityManager->getQueryExecutor()->execute($update);
 
-                $this->entityManager->getQueryExecutor()->execute($update);
+            if ($sth->rowCount() > 0) {
+                $hasDefaultTeam = $entity->has('defaultTeamId');
+                $currentDefaultTeamId = $hasDefaultTeam ? $entity->get('defaultTeamId') : null;
+                $fetchedDefaultTeamId = $entity->getFetched('defaultTeamId');
+                $matchesCurrent = $hasDefaultTeam && is_string($currentDefaultTeamId) && $currentDefaultTeamId === $teamId;
+                $matchesFetched = is_string($fetchedDefaultTeamId) && $fetchedDefaultTeamId === $teamId;
 
-                if ($hasDefaultTeam) {
-                    $prevDefaultTeamId = $defaultTeamId;
+                if ($matchesCurrent || $matchesFetched) {
                     $hasDefaultTeamName = $entity->has('defaultTeamName');
                     $prevDefaultTeamName = $hasDefaultTeamName ? $entity->get('defaultTeamName') : null;
+                    $prevFetchedDefaultTeamName = $entity->getFetched('defaultTeamName');
                     $txManager = $this->entityManager->getTransactionManager();
 
                     if ($txManager->getLevel() > 0) {
+                        $userRef = WeakReference::create($entity);
                         $txManager->addAfterRollbackCallback(
                             static function () use (
-                                $entity,
-                                $prevDefaultTeamId,
+                                $userRef,
+                                $matchesCurrent,
+                                $currentDefaultTeamId,
+                                $matchesFetched,
+                                $fetchedDefaultTeamId,
                                 $hasDefaultTeamName,
-                                $prevDefaultTeamName
+                                $prevDefaultTeamName,
+                                $prevFetchedDefaultTeamName
                             ): void {
-                                $entity->set('defaultTeamId', $prevDefaultTeamId);
+                                $u = $userRef->get();
 
-                                if ($hasDefaultTeamName) {
-                                    $entity->set('defaultTeamName', $prevDefaultTeamName);
+                                if ($u === null) {
+                                    return;
+                                }
+
+                                if ($matchesCurrent) {
+                                    $u->set('defaultTeamId', $currentDefaultTeamId);
+
+                                    if ($hasDefaultTeamName) {
+                                        $u->set('defaultTeamName', $prevDefaultTeamName);
+                                    }
+                                }
+
+                                if ($matchesFetched) {
+                                    $u->setFetched('defaultTeamId', $fetchedDefaultTeamId);
+
+                                    if ($prevFetchedDefaultTeamName !== null) {
+                                        $u->setFetched('defaultTeamName', $prevFetchedDefaultTeamName);
+                                    }
                                 }
                             }
                         );
                     }
 
-                    $entity->set('defaultTeamId', null);
+                    if ($matchesCurrent) {
+                        $entity->set('defaultTeamId', null);
 
-                    if ($hasDefaultTeamName) {
-                        $entity->set('defaultTeamName', null);
+                        if ($hasDefaultTeamName) {
+                            $entity->set('defaultTeamName', null);
+                        }
+                    }
+
+                    if ($matchesFetched) {
+                        $entity->setFetched('defaultTeamId', null);
+
+                        if ($prevFetchedDefaultTeamName !== null) {
+                            $entity->setFetched('defaultTeamName', null);
+                        }
                     }
                 }
             }

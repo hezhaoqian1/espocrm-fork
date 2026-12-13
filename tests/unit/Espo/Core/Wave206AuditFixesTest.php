@@ -763,11 +763,13 @@ class Wave206AuditFixesTest extends TestCase
 
         // 3. QA MEDIUM-2 / Auditor F2: Hooks\Team\ClearAclCache::afterUnrelate('users') must clear user.defaultTeamId.
         $executedUpdates = [];
+        $matchedStmt = $this->createMock(\PDOStatement::class);
+        $matchedStmt->method('rowCount')->willReturn(1);
         $queryExecutor = $this->createMock(QueryExecutor::class);
-        $queryExecutor->method('execute')->willReturnCallback(static function (mixed $q) use (&$executedUpdates): \PDOStatement {
+        $queryExecutor->method('execute')->willReturnCallback(static function (mixed $q) use (&$executedUpdates, $matchedStmt): \PDOStatement {
             $executedUpdates[] = $q;
 
-            return new \PDOStatement();
+            return $matchedStmt;
         });
 
         $txZero = $this->createMock(TransactionManager::class);

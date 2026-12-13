@@ -51,6 +51,7 @@ use Espo\ORM\Repository\RDBRepository;
 
 use DateTime;
 use Exception;
+use PDO;
 
 /**
  * @implements AccessEntityCREDChecker<Note>
@@ -188,7 +189,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             }
 
             if ($targetType === Note::TARGET_USERS) {
-                $targetUserIds = $entity->getLinkMultipleIdList('users');
+                $targetUserIds = $this->getAllTargetUserIds($entity);
 
                 if (in_array($user->getId(), $targetUserIds, true)) {
                     return true;
@@ -223,11 +224,15 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                 return $entity->isGlobal();
             }
 
-            return in_array(
-                $targetType,
-                [Note::TARGET_TEAMS, Note::TARGET_PORTALS],
-                true
-            );
+            if ($targetType === Note::TARGET_TEAMS) {
+                return $entity->getLinkMultipleIdList(Field::TEAMS) !== [];
+            }
+
+            if ($targetType === Note::TARGET_PORTALS) {
+                return $entity->getLinkMultipleIdList('portals') !== [];
+            }
+
+            return false;
         }
 
         if ($entity->getTargetType() === Note::TARGET_ALL) {
@@ -396,7 +401,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                 return true;
             }
 
-            return $this->checkEntityRead($user, $entity, $data);
+            return $this->canRegularAdminModifyNote($user, $entity, $data);
         }
 
         if (!$this->defaultAccessChecker->checkEntityEdit($user, $entity, $data)) {
@@ -445,7 +450,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                 return true;
             }
 
-            return $this->checkEntityRead($user, $entity, $data);
+            return $this->canRegularAdminModifyNote($user, $entity, $data);
         }
 
         if (!$this->defaultAccessChecker->checkEntityDelete($user, $entity, $data)) {
@@ -482,6 +487,101 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         }
 
         return true;
+    }
+
+    private function canRegularAdminModifyNote(User $user, Note $entity, ScopeData $data): bool
+    {
+        if (!$this->checkEntityRead($user, $entity, $data)) {
+            return false;
+        }
+
+        $parentId = $entity->getParentId();
+        $parentType = $entity->getParentType();
+        $hasParent = is_string($parentId) && $parentId !== '' && is_string($parentType) && $parentType !== '';
+        $creatorId = $entity->getCreatedById();
+
+        if (is_string($creatorId) && $creatorId !== '' && $creatorId !== $user->getId()) {
+            $creator = $this->entityManager->getEntityById(User::ENTITY_TYPE, $creatorId);
+
+            if ($creator === null) {
+                return false;
+            }
+
+            if ($creator->isSystem()) {
+                if (!$hasParent || $entity->getType() === Note::TYPE_POST) {
+                    return false;
+                }
+            } elseif (!$this->aclManager->tryCheck($user, $creator, Table::ACTION_READ)) {
+                return false;
+            }
+        }
+
+        if (
+            !$hasParent &&
+            $entity->getType() === Note::TYPE_POST &&
+            $entity->getTargetType() === Note::TARGET_USERS
+        ) {
+            $targetUserIds = $this->getAllTargetUserIds($entity);
+
+            if ($targetUserIds === []) {
+                return false;
+            }
+
+            foreach ($targetUserIds as $targetUserId) {
+                if ($targetUserId === $user->getId()) {
+                    continue;
+                }
+
+                $targetUser = $this->entityManager->getEntityById(User::ENTITY_TYPE, $targetUserId);
+
+                if ($targetUser === null || !$this->aclManager->tryCheck($user, $targetUser, Table::ACTION_READ)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Collect all non-deleted recipient user IDs including soft-deleted User rows
+     * (which getLinkMultipleIdList('users') omits via user.deleted = 0).
+     *
+     * @return string[]
+     */
+    private function getAllTargetUserIds(Note $entity): array
+    {
+        /** @var array<string, true> $idMap */
+        $idMap = [];
+
+        foreach ($entity->getLinkMultipleIdList('users') as $uid) {
+            if ($uid !== '') {
+                $idMap[$uid] = true;
+            }
+        }
+
+        if ($entity->hasId() && $entity->getId() !== '') {
+            $select = SelectBuilder::create()
+                ->from('NoteUser')
+                ->select(['userId'])
+                ->where([
+                    'noteId' => $entity->getId(),
+                    Attribute::DELETED => false,
+                ])
+                ->build();
+
+            $sth = $this->entityManager->getQueryExecutor()->execute($select);
+
+            while (is_array($row = $sth->fetch(PDO::FETCH_NUM))) {
+                $uid = $row[0] ?? null;
+
+                if (is_string($uid) && $uid !== '') {
+                    $idMap[$uid] = true;
+                }
+            }
+        }
+
+        return array_map('strval', array_keys($idMap));
     }
 
     private function isValidRdbParentType(string $parentType): bool

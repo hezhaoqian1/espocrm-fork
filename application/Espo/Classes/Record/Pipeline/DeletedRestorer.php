@@ -30,6 +30,7 @@
 namespace Espo\Classes\Record\Pipeline;
 
 use Espo\Core\Di\EntityManagerAware;
+use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Record\Deleted\DefaultRestorer;
 use Espo\Core\Record\Deleted\Restorer;
 use Espo\Entities\Pipeline;
@@ -129,7 +130,11 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                 }
             }
 
-            if ($targetFound && $alreadyActive) {
+            if (!$targetFound) {
+                throw new Conflict('Cannot restore a pipeline that does not exist.');
+            }
+
+            if ($alreadyActive) {
                 return;
             }
 

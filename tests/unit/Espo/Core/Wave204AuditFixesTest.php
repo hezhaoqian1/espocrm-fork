@@ -1088,9 +1088,17 @@ class Wave204AuditFixesTest extends TestCase
         $refreshedPipe = $this->createMock(Pipeline::class);
         $refreshedPipe->method('get')->with(Pipeline::FIELD_ORDER)->willReturn(1);
 
+        $lockedDeletedPipe = $this->createMock(Pipeline::class);
+        $lockedDeletedPipe->method('getId')->willReturn('pipe-1');
+        $lockedDeletedPipe->method('get')->willReturnCallback(static fn (string $a): mixed => match ($a) {
+            Attribute::DELETED => true,
+            Pipeline::FIELD_ORDER => null,
+            default => null,
+        });
+
         $capturedCloneQuery = null;
         $cloneSb = $this->createMock(RDBSelectBuilder::class);
-        $cloneSb->method('find')->willReturn(new EntityCollection([]));
+        $cloneSb->method('find')->willReturn(new EntityCollection([$lockedDeletedPipe]));
 
         $refreshSb = $this->createMock(RDBSelectBuilder::class);
         $refreshSb->method('select')->willReturnSelf();

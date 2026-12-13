@@ -219,4 +219,68 @@ class ContactPrimaryAccountHardeningTest extends BaseTestCase
             'Wave #206 R2 Blocker: Unrelating last primary Account on hydrated Contact must persist account_id = NULL in DB.'
         );
     }
+
+    public function testRollbackAfterPrimaryAccountUnrelatePreservesContactInMemoryAndDbState(): void
+    {
+        $em = $this->getEntityManager();
+
+        $acc1 = $em->createEntity(Account::ENTITY_TYPE, [Field::NAME => 'Wave208 Rollback Acc 1']);
+        $acc2 = $em->createEntity(Account::ENTITY_TYPE, [Field::NAME => 'Wave208 Rollback Acc 2']);
+
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'Wave208RollbackContact',
+            Contact::ATTR_ACCOUNT_ID => $acc1->getId(),
+        ]);
+        $em->getRelation($contact, Contact::FIELD_ACCOUNTS)->relate($acc2);
+
+        $hydrated = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertInstanceOf(Contact::class, $hydrated);
+        $hydrated->loadLinkMultipleField(Contact::FIELD_ACCOUNTS);
+        $this->assertSame($acc1->getId(), $hydrated->get(Contact::ATTR_ACCOUNT_ID));
+        $this->assertContains($acc1->getId(), $hydrated->get('accountsIds'));
+
+        // Unrelate primary acc1 inside a transaction that rolls back!
+        $rolledBack = false;
+        try {
+            $em->getTransactionManager()->run(static function () use ($em, $hydrated, $acc1): void {
+                $em->getRelation($hydrated, Contact::FIELD_ACCOUNTS)->unrelate($acc1);
+                throw new \RuntimeException('Simulated outer transaction rollback');
+            });
+        } catch (\RuntimeException) {
+            $rolledBack = true;
+        }
+        $this->assertTrue($rolledBack);
+
+        // QA #206 MEDIUM-1/MEDIUM-2: After rollback, in-memory $hydrated must be restored intact,
+        // so a subsequent unrelated save (e.g. changing firstName) MUST NOT wipe account_id or unrelate acc1 in DB!
+        $this->assertSame($acc1->getId(), $hydrated->get(Contact::ATTR_ACCOUNT_ID));
+        $this->assertSame($acc1->getId(), $hydrated->getFetched(Contact::ATTR_ACCOUNT_ID));
+        $this->assertContains($acc1->getId(), $hydrated->get('accountsIds'));
+        $this->assertContains($acc1->getId(), $hydrated->getFetched('accountsIds'));
+
+        $hydrated->set('firstName', 'UpdatedAfterRollback');
+        $em->saveEntity($hydrated);
+
+        $reloaded = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertNotNull($reloaded);
+        $this->assertSame(
+            $acc1->getId(),
+            $reloaded->get(Contact::ATTR_ACCOUNT_ID),
+            'Wave #208: Unrelated save after rolled-back unrelate must NOT silently clear account_id in DB.'
+        );
+        $this->assertSame('UpdatedAfterRollback', $reloaded->get('firstName'));
+
+        $relCountA1 = $em->getRDBRepository(Contact::RELATIONSHIP_ACCOUNT_CONTACT)
+            ->where([
+                'contactId' => $contact->getId(),
+                'accountId' => $acc1->getId(),
+                Attribute::DELETED => false,
+            ])
+            ->count();
+        $this->assertSame(
+            1,
+            $relCountA1,
+            'Wave #208: Unrelated save after rolled-back unrelate must NOT silently delete account_contact row for A1.'
+        );
+    }
 }

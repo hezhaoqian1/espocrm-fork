@@ -151,7 +151,11 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                 }
             }
 
-            if ($targetFound && $alreadyActive) {
+            if (!$targetFound) {
+                throw new Conflict('Cannot restore a pipeline stage that does not exist under the locked parent pipeline.');
+            }
+
+            if ($alreadyActive) {
                 return;
             }
 
