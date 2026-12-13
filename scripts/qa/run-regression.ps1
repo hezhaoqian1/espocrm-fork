@@ -416,7 +416,12 @@ function Test-QaRepeatOutcomesDeterministic {
         if ($rTotal -le 0L -or $rPassed -lt 0L -or $rFailed -lt 0L -or $rErrors -lt 0L -or $rSkipped -lt 0L) {
             return $null
         }
-        if ($null -eq $runObj.Signature -or ($runObj.Signature -isnot [string])) {
+        if (
+            $null -eq $runObj.Signature -or
+            ($runObj.Signature -isnot [string]) -or
+            [string]::IsNullOrWhiteSpace([string]$runObj.Signature) -or
+            [string]::Equals([string]$runObj.Signature, 'parse-error', [System.StringComparison]::Ordinal)
+        ) {
             return $null
         }
         $rawOutcomes = $runObj.TestOutcomes
@@ -432,6 +437,7 @@ function Test-QaRepeatOutcomesDeterministic {
         $ocFailed = 0L
         $ocErrors = 0L
         $ocSkipped = 0L
+        $sigParts = [System.Collections.Generic.List[string]]::new()
         foreach ($oc in $outcomesArr) {
             if ($null -eq $oc) {
                 return $null
@@ -440,8 +446,8 @@ function Test-QaRepeatOutcomesDeterministic {
             $nProp = $oc.PSObject.Properties['name']
             $sProp = $oc.PSObject.Properties['status']
             if (
-                $null -eq $cProp -or ($cProp.Value -isnot [string]) -or
-                $null -eq $nProp -or ($nProp.Value -isnot [string]) -or
+                $null -eq $cProp -or ($cProp.Value -isnot [string]) -or [string]::IsNullOrWhiteSpace($cProp.Value) -or
+                $null -eq $nProp -or ($nProp.Value -isnot [string]) -or [string]::IsNullOrWhiteSpace($nProp.Value) -or
                 $null -eq $sProp -or ($sProp.Value -isnot [string])
             ) {
                 return $null
@@ -454,8 +460,14 @@ function Test-QaRepeatOutcomesDeterministic {
                 'S'  { $ocSkipped++ }
                 default { return $null }
             }
+            $sigParts.Add("$($cProp.Value)::$($nProp.Value)=$($sProp.Value)")
         }
         if ($ocPassed -ne $rPassed -or $ocFailed -ne $rFailed -or $ocErrors -ne $rErrors -or $ocSkipped -ne $rSkipped) {
+            return $null
+        }
+        $sigParts.Sort([System.StringComparer]::Ordinal)
+        $expectedSig = ($sigParts -join ';')
+        if (-not [string]::Equals([string]$runObj.Signature, $expectedSig, [System.StringComparison]::Ordinal)) {
             return $null
         }
 
@@ -470,10 +482,17 @@ function Test-QaRepeatOutcomesDeterministic {
             if ($wecArr.Count -eq 0) {
                 return $null
             }
+            $anyWorkerNonZero = $false
             foreach ($code in $wecArr) {
                 if (-not (& $isStrictInt $code)) {
                     return $null
                 }
+                if ([long]$code -ne 0L) {
+                    $anyWorkerNonZero = $true
+                }
+            }
+            if (([long]$runObj.ExitCode -eq 0L) -eq $anyWorkerNonZero) {
+                return $null
             }
         }
 
@@ -1573,6 +1592,10 @@ try {
                     }
                     $env:TEST_INSTALL_PATH = $singleInstallRel
                     $env:TEST_CONFIG_PATH = $singleConfigPath
+                }
+                else {
+                    Remove-Item Env:TEST_INSTALL_PATH -ErrorAction SilentlyContinue
+                    Remove-Item Env:TEST_CONFIG_PATH -ErrorAction SilentlyContinue
                 }
 
                 $singleTmpDir = Join-Path $runDir "php-tmp-$runLabel"

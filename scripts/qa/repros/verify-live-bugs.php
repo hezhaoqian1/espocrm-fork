@@ -4943,6 +4943,9 @@ function runBug07ImportServiceRevertDeleteAcl(
     $userBRevertRemainingAny = (int) $em->getSqlExecutor()
         ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userBRevertContactId}'")
         ->fetchColumn();
+    $userBRevertImportRemainingActive = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM import WHERE id = '{$userBRevertImportId}' AND deleted = 0")
+        ->fetchColumn();
 
     // User B Sub-check 2: Import\Service::removeDuplicates() (record-level Contact delete=own on Admin-reassigned Contact).
     $userBExistingContact = $em->createEntity(Contact::ENTITY_TYPE, [
@@ -5057,8 +5060,12 @@ function runBug07ImportServiceRevertDeleteAcl(
     $userBOwnRevertRemainingActive = (int) $em->getSqlExecutor()
         ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userBOwnRevertContactId}' AND deleted = 0")
         ->fetchColumn();
+    $userBOwnRevertImportRemainingActive = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM import WHERE id = '{$userBOwnRevertImportId}' AND deleted = 0")
+        ->fetchColumn();
     $userBOwnRevertPositivePassed = $userBOwnRevertException === ''
-        && $userBOwnRevertRemainingActive === 0;
+        && $userBOwnRevertRemainingActive === 0
+        && $userBOwnRevertImportRemainingActive === 0;
 
     // User B Own-Record Positive Control 2: removeDuplicates() MUST still remove User B's OWN duplicate
     // while leaving Admin's original Contact intact.
@@ -5139,7 +5146,10 @@ function runBug07ImportServiceRevertDeleteAcl(
         && $userARevertThrewForbidden
         && $userADupThrewForbidden;
     $userBBlocked = $userBRevertRemainingActive === 1
-        && $userBDupRemainingActive === 1;
+        && $userBDupRemainingActive === 1
+        && $userBRevertThrewForbidden
+        && $userBDupThrewForbidden
+        && $userBRevertImportRemainingActive === 1;
 
     if (!$positiveControlsPassed) {
         $status = 'ERROR';
@@ -5212,6 +5222,7 @@ function runBug07ImportServiceRevertDeleteAcl(
                     'contactId' => $userBOwnRevertContactId,
                     'exception' => $userBOwnRevertException,
                     'remainingActiveRows' => $userBOwnRevertRemainingActive,
+                    'importRemainingActiveRows' => $userBOwnRevertImportRemainingActive,
                 ],
                 'removeDuplicates' => [
                     'passed' => $userBOwnRemoveDupPositivePassed,
@@ -5255,6 +5266,7 @@ function runBug07ImportServiceRevertDeleteAcl(
                     'exception' => $userBRevertException,
                     'remainingActiveRows' => $userBRevertRemainingActive,
                     'remainingAnyRows' => $userBRevertRemainingAny,
+                    'importRemainingActiveRows' => $userBRevertImportRemainingActive,
                 ],
                 'removeDuplicates' => [
                     'importId' => $userBDupImportId,

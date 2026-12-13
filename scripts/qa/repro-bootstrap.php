@@ -34,15 +34,15 @@ use Composer\Autoload\ClassLoader;
 if (defined('ESPO_QA_REPRO_BOOTSTRAPPED')) {
     return;
 }
-define('ESPO_QA_REPRO_BOOTSTRAPPED', true);
 
 /**
- * PHPUnit bootstrap wrapper for scripts/qa/verify-repro.ps1.
+ * PHPUnit bootstrap wrapper for scripts/qa/verify-repro.ps1 and scripts/qa/verify-change.ps1.
  *
- * Redirects Composer's PSR-4 `Espo\` mapping to the swapped build package's
- * `application/Espo` directory (via ESPO_QA_OVERRIDE_APP_DIR) so integration
- * tests load PHP classes from the isolated unfixed/fixed build package instead
- * of the repository working tree, without ever modifying repo `application/`.
+ * Redirects Composer's PSR-4 `Espo\`, `Espo\Custom\`, and `Espo\Modules\` mappings to the
+ * swapped build package's `application/Espo` (and sibling `custom/Espo/*` when present) via
+ * ESPO_QA_OVERRIDE_APP_DIR so tests load PHP classes from the isolated unfixed/fixed build
+ * package instead of the repository working tree, without ever modifying repo `application/`.
+ * Also supports ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR and ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS.
  */
 
 $repoRoot = dirname(__DIR__, 2);
@@ -53,6 +53,8 @@ if (!is_file($autoloadPath)) {
 }
 
 $realOverrideDir = null;
+$overrideCustomDir = null;
+$overrideModulesDir = null;
 $overrideAppDir = getenv('ESPO_QA_OVERRIDE_APP_DIR');
 if ($overrideAppDir !== false && trim($overrideAppDir) !== '') {
     $resolvedApp = realpath($overrideAppDir);
@@ -62,6 +64,77 @@ if ($overrideAppDir !== false && trim($overrideAppDir) !== '') {
         );
     }
     $realOverrideDir = $resolvedApp;
+
+    $normCompare = static function (string $path): string {
+        $norm = rtrim(str_replace('\\', '/', $path), '/');
+        return DIRECTORY_SEPARATOR === '\\' ? strtolower($norm) : $norm;
+    };
+
+    $repoAppEspoRaw = realpath($repoRoot . DIRECTORY_SEPARATOR . 'application' . DIRECTORY_SEPARATOR . 'Espo');
+    $repoCustomEspoRaw = realpath($repoRoot . DIRECTORY_SEPARATOR . 'custom' . DIRECTORY_SEPARATOR . 'Espo');
+    if ($repoAppEspoRaw !== false && $normCompare($realOverrideDir) !== $normCompare($repoAppEspoRaw)) {
+        $repoPreloadPrefixes = [$normCompare($repoAppEspoRaw) . '/'];
+        if ($repoCustomEspoRaw !== false) {
+            $repoPreloadPrefixes[] = $normCompare($repoCustomEspoRaw) . '/';
+        }
+        $preloadedRepoEspo = [];
+        $declaredSymbols = array_merge(
+            get_declared_classes(),
+            get_declared_interfaces(),
+            get_declared_traits(),
+        );
+        foreach ($declaredSymbols as $symbol) {
+            if (!str_starts_with($symbol, 'Espo\\')) {
+                continue;
+            }
+            try {
+                $rc = new ReflectionClass($symbol);
+                $symFile = $rc->getFileName();
+            } catch (ReflectionException) {
+                continue;
+            }
+            if (!is_string($symFile) || $symFile === '') {
+                continue;
+            }
+            $symRealNorm = $normCompare(realpath($symFile) ?: $symFile);
+            $matchesRepoPrefix = false;
+            foreach ($repoPreloadPrefixes as $rp) {
+                if (str_starts_with($symRealNorm, $rp)) {
+                    $matchesRepoPrefix = true;
+                    break;
+                }
+            }
+            if ($matchesRepoPrefix) {
+                $preloadedRepoEspo[] = $symbol;
+                if (count($preloadedRepoEspo) >= 5) {
+                    break;
+                }
+            }
+        }
+        if ($preloadedRepoEspo !== []) {
+            throw new RuntimeException(
+                'repro-bootstrap.php cannot safely apply ESPO_QA_OVERRIDE_APP_DIR because Espo\\ symbol(s) '
+                . 'were already loaded from repository application/Espo or custom/Espo ('
+                . implode(', ', $preloadedRepoEspo)
+                . '). Invoke PHP with -d auto_prepend_file=scripts/qa/repro-bootstrap.php so overrides apply before vendor/autoload.php.'
+            );
+        }
+    }
+
+    if (
+        strtolower(basename($realOverrideDir)) === 'espo'
+        && strtolower(basename(dirname($realOverrideDir))) === 'application'
+    ) {
+        $overridePkgRoot = dirname($realOverrideDir, 2);
+        $candCustom = realpath($overridePkgRoot . DIRECTORY_SEPARATOR . 'custom' . DIRECTORY_SEPARATOR . 'Espo' . DIRECTORY_SEPARATOR . 'Custom');
+        if ($candCustom !== false && is_dir($candCustom)) {
+            $overrideCustomDir = $candCustom;
+        }
+        $candModules = realpath($overridePkgRoot . DIRECTORY_SEPARATOR . 'custom' . DIRECTORY_SEPARATOR . 'Espo' . DIRECTORY_SEPARATOR . 'Modules');
+        if ($candModules !== false && is_dir($candModules)) {
+            $overrideModulesDir = $candModules;
+        }
+    }
 }
 
 $realOverrideIntegDir = null;
@@ -76,15 +149,88 @@ if ($overrideIntegDir !== false && trim($overrideIntegDir) !== '') {
     $realOverrideIntegDir = $resolvedInteg;
 }
 
-// Register a prepended PSR-4 autoloader BEFORE requiring vendor/autoload.php, preload any
-// Espo\ classes referenced by class-aliases.php from ESPO_QA_OVERRIDE_APP_DIR before Composer's
-// autoload_files.php runs, and re-prepend AFTER require $autoloadPath (since Composer itself calls
-// $loader->register(true)) so optimized Composer classmaps (-o / --classmap-authoritative) can
-// never bypass the override directory.
+/** @var array<string, string> $deniedIntegRelMap lowercase relPath (under tests/integration/) => original relPath */
+$deniedIntegRelMap = [];
+$rawDeniedInteg = getenv('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS');
+if ($rawDeniedInteg !== false && trim($rawDeniedInteg) !== '') {
+    $trimmedDeny = trim($rawDeniedInteg);
+    $denyItems = [];
+    if (str_starts_with($trimmedDeny, '[')) {
+        $decodedDeny = json_decode($trimmedDeny, true);
+        if (!is_array($decodedDeny)) {
+            throw new RuntimeException('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS contains invalid JSON array.');
+        }
+        $denyItems = $decodedDeny;
+    } else {
+        $denyItems = preg_split('/[;\r\n]+/', $trimmedDeny) ?: [];
+    }
+    foreach ($denyItems as $rawEntry) {
+        if (!is_string($rawEntry)) {
+            continue;
+        }
+        $normEntry = ltrim(str_replace('\\', '/', trim($rawEntry)), '/');
+        while (str_starts_with($normEntry, './')) {
+            $normEntry = substr($normEntry, 2);
+        }
+        if (str_starts_with(strtolower($normEntry), 'tests/integration/')) {
+            $normEntry = substr($normEntry, 18);
+        }
+        if ($normEntry === '') {
+            continue;
+        }
+        $deniedIntegRelMap[strtolower($normEntry)] = $normEntry;
+    }
+}
+
+/** @var list<ClassLoader> $registeredLoadersRef */
+$registeredLoadersRef = [];
+/** @var ?ReflectionProperty $missingClassesProp */
+$missingClassesProp = null;
+
+// Register a prepended PSR-4 autoloader BEFORE requiring vendor/autoload.php, suppress Composer's
+// eager require of repository class-aliases.php until PSR-4 & classMap are rewritten, and re-prepend
+// AFTER require $autoloadPath (since Composer itself calls $loader->register(true)) so optimized
+// Composer classmaps (-o / --classmap-authoritative) can never bypass the override directory.
 $overrideAutoloader = null;
-if ($realOverrideDir !== null || $realOverrideIntegDir !== null) {
-    $overrideAutoloader = static function (string $class) use ($realOverrideDir, $realOverrideIntegDir): void {
+if ($realOverrideDir !== null || $realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
+    $overrideAutoloader = static function (string $class) use (
+        $realOverrideDir,
+        $overrideCustomDir,
+        $overrideModulesDir,
+        $realOverrideIntegDir,
+        $deniedIntegRelMap,
+        &$registeredLoadersRef,
+        &$missingClassesProp,
+    ): void {
         if ($realOverrideDir !== null && str_starts_with($class, 'Espo\\')) {
+            if (str_starts_with($class, 'Espo\\Custom\\')) {
+                if ($overrideCustomDir !== null) {
+                    $relCustom = substr($class, 12);
+                    $candidateCustom = $overrideCustomDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $relCustom) . '.php';
+                    if (is_file($candidateCustom)) {
+                        require_once $candidateCustom;
+                    }
+                }
+
+                return;
+            }
+            if (str_starts_with($class, 'Espo\\Modules\\')) {
+                $relMod = substr($class, 13);
+                if ($overrideModulesDir !== null) {
+                    $candidateCustomMod = $overrideModulesDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $relMod) . '.php';
+                    if (is_file($candidateCustomMod)) {
+                        require_once $candidateCustomMod;
+
+                        return;
+                    }
+                }
+                $candidateCoreMod = $realOverrideDir . DIRECTORY_SEPARATOR . 'Modules' . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $relMod) . '.php';
+                if (is_file($candidateCoreMod)) {
+                    require_once $candidateCoreMod;
+                }
+
+                return;
+            }
             $rel = substr($class, 5);
             $candidate = $realOverrideDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $rel) . '.php';
             if (is_file($candidate)) {
@@ -94,11 +240,26 @@ if ($realOverrideDir !== null || $realOverrideIntegDir !== null) {
             return;
         }
 
-        if ($realOverrideIntegDir !== null && str_starts_with($class, 'tests\\integration\\')) {
+        if (str_starts_with($class, 'tests\\integration\\')) {
             $rel = substr($class, 18);
-            $candidate = $realOverrideIntegDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $rel) . '.php';
-            if (is_file($candidate)) {
-                require_once $candidate;
+            $relSlash = str_replace('\\', '/', $rel) . '.php';
+            if ($realOverrideIntegDir !== null) {
+                $candidate = $realOverrideIntegDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $rel) . '.php';
+                if (is_file($candidate)) {
+                    require_once $candidate;
+
+                    return;
+                }
+            }
+            if ($deniedIntegRelMap !== [] && $missingClassesProp !== null && isset($deniedIntegRelMap[strtolower($relSlash)])) {
+                foreach ($registeredLoadersRef as $ldr) {
+                    /** @var array<string, bool> $mc */
+                    $mc = $missingClassesProp->getValue($ldr);
+                    if (!isset($mc[$class])) {
+                        $mc[$class] = true;
+                        $missingClassesProp->setValue($ldr, $mc);
+                    }
+                }
             }
         }
     };
@@ -178,6 +339,15 @@ foreach (ClassLoader::getRegisteredLoaders() as $loader) {
         $loaders[] = $loader;
     }
 }
+$registeredLoadersRef = $loaders;
+$missingClassesProp = new ReflectionProperty(ClassLoader::class, 'missingClasses');
+
+if ($realOverrideDir !== null || $realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
+    foreach ($loaders as $loader) {
+        $missingClassesProp->setValue($loader, []);
+        $loader->setApcuPrefix(null);
+    }
+}
 
 if ($realOverrideDir !== null) {
     if ($loaders === []) {
@@ -186,6 +356,8 @@ if ($realOverrideDir !== null) {
 
     foreach ($loaders as $loader) {
         $loader->setPsr4('Espo\\', [$realOverrideDir]);
+        $loader->setPsr4('Espo\\Custom\\', $overrideCustomDir !== null ? [$overrideCustomDir] : []);
+        $loader->setPsr4('Espo\\Modules\\', $overrideModulesDir !== null ? [$overrideModulesDir] : []);
         if ($loader->isClassMapAuthoritative()) {
             $loader->setClassMapAuthoritative(false);
         }
@@ -194,7 +366,32 @@ if ($realOverrideDir !== null) {
             $updatedClassMap = $classMap;
             $classMapChanged = false;
             foreach ($classMap as $cls => $_path) {
-                if (str_starts_with($cls, 'Espo\\')) {
+                if (str_starts_with($cls, 'Espo\\Custom\\')) {
+                    $relCustom = substr($cls, 12);
+                    $mappedCustom = $overrideCustomDir !== null
+                        ? $overrideCustomDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $relCustom) . '.php'
+                        : null;
+                    if ($mappedCustom !== null && is_file($mappedCustom)) {
+                        $updatedClassMap[$cls] = $mappedCustom;
+                    } else {
+                        unset($updatedClassMap[$cls]);
+                    }
+                    $classMapChanged = true;
+                } elseif (str_starts_with($cls, 'Espo\\Modules\\')) {
+                    $relMod = substr($cls, 13);
+                    $mappedCustomMod = $overrideModulesDir !== null
+                        ? $overrideModulesDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $relMod) . '.php'
+                        : null;
+                    $mappedCoreMod = $realOverrideDir . DIRECTORY_SEPARATOR . 'Modules' . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $relMod) . '.php';
+                    if ($mappedCustomMod !== null && is_file($mappedCustomMod)) {
+                        $updatedClassMap[$cls] = $mappedCustomMod;
+                    } elseif (is_file($mappedCoreMod)) {
+                        $updatedClassMap[$cls] = $mappedCoreMod;
+                    } else {
+                        unset($updatedClassMap[$cls]);
+                    }
+                    $classMapChanged = true;
+                } elseif (str_starts_with($cls, 'Espo\\')) {
                     $rel = substr($cls, 5);
                     $mappedPath = $realOverrideDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $rel) . '.php';
                     if (is_file($mappedPath)) {
@@ -219,7 +416,7 @@ if ($realOverrideDir !== null) {
     }
 }
 
-if ($realOverrideIntegDir !== null) {
+if ($realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
     if ($loaders === []) {
         throw new RuntimeException(
             'Failed to locate any registered Composer ClassLoader to override tests\\integration\\ PSR-4.'
@@ -227,17 +424,18 @@ if ($realOverrideIntegDir !== null) {
     }
 
     $repoIntegDir = $repoRoot . DIRECTORY_SEPARATOR . 'tests' . DIRECTORY_SEPARATOR . 'integration';
-    $overrideIntegEspoDir = $realOverrideIntegDir . DIRECTORY_SEPARATOR . 'Espo';
     $repoIntegEspoDir = $repoIntegDir . DIRECTORY_SEPARATOR . 'Espo';
-
-    $integPaths = [$realOverrideIntegDir, $repoIntegDir];
-    $integEspoPaths = is_dir($overrideIntegEspoDir)
+    $integPaths = $realOverrideIntegDir !== null ? [$realOverrideIntegDir, $repoIntegDir] : [$repoIntegDir];
+    $overrideIntegEspoDir = $realOverrideIntegDir !== null ? $realOverrideIntegDir . DIRECTORY_SEPARATOR . 'Espo' : null;
+    $integEspoPaths = ($overrideIntegEspoDir !== null && is_dir($overrideIntegEspoDir))
         ? [$overrideIntegEspoDir, $repoIntegEspoDir]
         : [$repoIntegEspoDir];
 
     foreach ($loaders as $loader) {
-        $loader->setPsr4('tests\\integration\\', $integPaths);
-        $loader->setPsr4('tests\\integration\\Espo\\', $integEspoPaths);
+        if ($realOverrideIntegDir !== null) {
+            $loader->setPsr4('tests\\integration\\', $integPaths);
+            $loader->setPsr4('tests\\integration\\Espo\\', $integEspoPaths);
+        }
         if ($loader->isClassMapAuthoritative()) {
             $loader->setClassMapAuthoritative(false);
         }
@@ -248,13 +446,17 @@ if ($realOverrideIntegDir !== null) {
             foreach ($classMap as $cls => $_path) {
                 if (str_starts_with($cls, 'tests\\integration\\')) {
                     $rel = substr($cls, 18);
-                    $mappedPath = $realOverrideIntegDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $rel) . '.php';
-                    if (is_file($mappedPath)) {
+                    $relSlashLower = strtolower(str_replace('\\', '/', $rel) . '.php');
+                    $mappedPath = $realOverrideIntegDir !== null
+                        ? $realOverrideIntegDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $rel) . '.php'
+                        : null;
+                    if ($mappedPath !== null && is_file($mappedPath)) {
                         $updatedClassMap[$cls] = $mappedPath;
-                    } else {
+                        $classMapChanged = true;
+                    } elseif ($realOverrideIntegDir !== null || isset($deniedIntegRelMap[$relSlashLower])) {
                         unset($updatedClassMap[$cls]);
+                        $classMapChanged = true;
                     }
-                    $classMapChanged = true;
                 }
             }
             if ($classMapChanged) {
@@ -262,5 +464,23 @@ if ($realOverrideIntegDir !== null) {
                 $classMapProp->setValue($loader, $updatedClassMap);
             }
         }
+        if ($deniedIntegRelMap !== []) {
+            /** @var array<string, bool> $mc */
+            $mc = $missingClassesProp->getValue($loader);
+            foreach ($deniedIntegRelMap as $origRel) {
+                if (str_ends_with(strtolower($origRel), '.php')) {
+                    $deniedClass = 'tests\\integration\\' . str_replace('/', '\\', substr($origRel, 0, -4));
+                    $overrideCand = $realOverrideIntegDir !== null
+                        ? $realOverrideIntegDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $origRel)
+                        : null;
+                    if ($overrideCand === null || !is_file($overrideCand)) {
+                        $mc[$deniedClass] = true;
+                    }
+                }
+            }
+            $missingClassesProp->setValue($loader, $mc);
+        }
     }
 }
+
+define('ESPO_QA_REPRO_BOOTSTRAPPED', true);

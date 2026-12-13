@@ -2302,6 +2302,13 @@ set_error_handler(static function (int $severity, string $message) use (&$warnin
 });
 
 // Pre-seed Composer's ClassLoader with an authoritative optimized classmap BEFORE requiring repro-bootstrap.php
+// (suppressing eager class-aliases.php so repo Espo\* classes are not leaked prior to override).
+$afMap22 = require dirname($vendorAutoload) . '/composer/autoload_files.php';
+foreach ($afMap22 as $fid22 => $fpath22) {
+    if (is_string($fpath22) && str_ends_with(str_replace('\\', '/', $fpath22), '/application/Espo/Resources/defaults/class-aliases.php')) {
+        $GLOBALS['__composer_autoload_files'][$fid22] = true;
+    }
+}
 $loader = require $vendorAutoload;
 $loader->addClassMap([
     'Espo\\QaProbeW9\\ClassMapTarget' => $decoyTarget,
@@ -5352,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -25196,6 +25203,530 @@ echo json_encode(['tempKeys' => $tempKeys, 'pathPreserved' => ($out['PATH'] ?? '
 }
 catch {
     Add-HarnessTestResult -Id 'T102-AUDIT-6201' -Name 'AUDIT-6201 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T103-AUDIT-6501:
+#   Q65-01: verify-change.ps1 impact mapping fixes case-insensitive Currency hijack of ConcurrencyControl, adds EntryPoints dir (AvatarAccessTest), Tools/UserReaction -> Stream/Notification/ACL, Core/Utils/Acl -> Core/Acl/Role/User/Portal/ACL, Tools/Kanban -> Pipeline/ACL/ConcurrentWrite.
+#   Q65-02: verify-change.ps1 rejects orphan -ExpectedErrorPattern without -AllowUnfixedError, enforces ExitCode consistency & BaseFaultTestIds->TargetPassedTestIds FaultParity in BaseProof, and preserves local dirty integration -ReproTestPath when TargetRef==HEAD.
+#   Q65-03: repro-bootstrap.php moves ESPO_QA_REPRO_BOOTSTRAPPED to end, fails closed if repo Espo\* classes were preloaded before override, resets missingClasses & apcuPrefix, redirects Espo\Custom\ & Espo\Modules\, and enforces ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS (wired from verify-change.ps1).
+#   Q65-04: run-regression.ps1 Test-QaRepeatOutcomesDeterministic rejects blank/'parse-error'/mismatched Signature, blank class/name, and ExitCode vs WorkerExitCodes mismatch, clears TEST_INSTALL_PATH/TEST_CONFIG_PATH on non-DB single-worker runs; generate-report.ps1 rejects whitespace-only expectedErrorPattern when allowUnfixedError=false.
+#   Q65-05: BUG-07 requires Forbidden + preserved import row on User B unauthorized revert/removeDuplicates and deleted import row on User B own-record positive revert; docs/WINDOWS.md syncs DEV_ENV.md 63a72b0653 (#187-#189 pitfalls); docs/QA.md updated to 103 checks.
+try {
+    $t103Dir = Join-Path $tmpRoot ("qa-harness-t103-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t103Dir -Force | Out-Null
+    try {
+        $vcPath103 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $vcSrc103 = Get-Content -LiteralPath $vcPath103 -Raw -Encoding UTF8
+
+        # Q65-01: verify-change.ps1 impact mapping precision & coverage
+        $q6501Fail = [System.Collections.Generic.List[string]]::new()
+        $fnImp103 = Get-AstFunctionDefinition -ScriptPath $vcPath103 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnImp103) {
+            $q6501Fail.Add('missing-Resolve-VcImpactMapping')
+        }
+        else {
+            & {
+                . ([scriptblock]::Create($fnImp103.Extent.Text))
+                $toRel103 = {
+                    param($impObj)
+                    return @($impObj.Files | ForEach-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_).Replace('\', '/') })
+                }
+
+                # ConcurrencyControl MUST NOT be hijacked by Currency; MUST map Record + ConcurrentWrite
+                $impOcc = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Record/ConcurrencyControl/OptimisticProcessor.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                $relOcc = & $toRel103 $impOcc
+                if (@($relOcc | Where-Object { $_ -like 'tests/integration/Espo/Currency/*' }).Count -gt 0) {
+                    $q6501Fail.Add('occ-hijacked-by-Currency')
+                }
+                if (@($relOcc | Where-Object { $_ -like 'tests/integration/Espo/Record/*' }).Count -eq 0) {
+                    $q6501Fail.Add('occ-missing-Record')
+                }
+                if ($relOcc -notcontains 'tests/integration/Espo/QaRegression/ConcurrentWriteRegressionTest.php') {
+                    $q6501Fail.Add('occ-missing-ConcurrentWriteRegressionTest')
+                }
+
+                # Lowercase currency metadata json AND CamelCase ConvertCurrency/SyncCurrency MUST STILL map Currency
+                foreach ($curSample in @('application/Espo/Resources/metadata/fields/currency.json', 'application/Espo/Core/Action/Actions/ConvertCurrency.php', 'application/Espo/Classes/Jobs/SyncCurrencyRates.php')) {
+                    $impCurS = Resolve-VcImpactMapping -ChangedAppFiles @($curSample) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                    $relCurS = & $toRel103 $impCurS
+                    if (@($relCurS | Where-Object { $_ -like 'tests/integration/Espo/Currency/*' }).Count -eq 0) {
+                        $q6501Fail.Add("lost-Currency-mapping($curSample)")
+                    }
+                }
+
+                # EntryPoints/*.php MUST include EntryPoints/AvatarAccessTest.php (incl. TargetRef-only)
+                $impEp = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/EntryPoints/Avatar.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot -TargetIntegrationRelPaths @('tests/integration/Espo/EntryPoints/AvatarAccessTest.php')
+                $relEp = & $toRel103 $impEp
+                if ($relEp -notcontains 'tests/integration/Espo/EntryPoints/AvatarAccessTest.php') {
+                    $q6501Fail.Add('entrypoints-missing-AvatarAccessTest')
+                }
+
+                # Tools/UserReaction/ MUST include Stream, Tools/Notification, StreamPortalAndEmailFolderRegressionTest, AclPermissionRegressionTest
+                $impUr = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Tools/UserReaction/Service.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                $relUr = & $toRel103 $impUr
+                if (@($relUr | Where-Object { $_ -like 'tests/integration/Espo/Stream/*' }).Count -eq 0) { $q6501Fail.Add('userreaction-missing-Stream') }
+                if (@($relUr | Where-Object { $_ -like 'tests/integration/Espo/Tools/Notification/*' }).Count -eq 0) { $q6501Fail.Add('userreaction-missing-ToolsNotification') }
+                if ($relUr -notcontains 'tests/integration/Espo/QaRegression/StreamPortalAndEmailFolderRegressionTest.php') { $q6501Fail.Add('userreaction-missing-StreamPortalReg') }
+                if ($relUr -notcontains 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php') { $q6501Fail.Add('userreaction-missing-AclReg') }
+
+                # Core/Utils/Acl/ MUST include Core/Acl, Role, User, Portal, AclPermissionRegressionTest
+                $impUa = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Utils/Acl/Util.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                $relUa = & $toRel103 $impUa
+                if (@($relUa | Where-Object { $_ -like 'tests/integration/Espo/Core/Acl/*' }).Count -eq 0) { $q6501Fail.Add('core-utils-acl-missing-CoreAcl') }
+                if (@($relUa | Where-Object { $_ -like 'tests/integration/Espo/Role/*' }).Count -eq 0) { $q6501Fail.Add('core-utils-acl-missing-Role') }
+                if (@($relUa | Where-Object { $_ -like 'tests/integration/Espo/User/*' }).Count -eq 0) { $q6501Fail.Add('core-utils-acl-missing-User') }
+                if (@($relUa | Where-Object { $_ -like 'tests/integration/Espo/Portal/*' }).Count -eq 0) { $q6501Fail.Add('core-utils-acl-missing-Portal') }
+                if ($relUa -notcontains 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php') { $q6501Fail.Add('core-utils-acl-missing-AclReg') }
+
+                # Tools/Kanban/ MUST include Tools/Pipeline, AclPermissionRegressionTest, ConcurrentWriteRegressionTest
+                $impKb = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Tools/Kanban/OrderService.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                $relKb = & $toRel103 $impKb
+                if (@($relKb | Where-Object { $_ -like 'tests/integration/Espo/Tools/Pipeline/*' }).Count -eq 0) { $q6501Fail.Add('kanban-missing-ToolsPipeline') }
+                if ($relKb -notcontains 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php') { $q6501Fail.Add('kanban-missing-AclReg') }
+                if ($relKb -notcontains 'tests/integration/Espo/QaRegression/ConcurrentWriteRegressionTest.php') { $q6501Fail.Add('kanban-missing-ConcurrentWriteReg') }
+            }
+        }
+        $q6501Ok = ($q6501Fail.Count -eq 0)
+
+        # Q65-02: verify-change.ps1 orphan -ExpectedErrorPattern, BaseProof ExitCode/FaultParity, dirty integration -ReproTestPath
+        $q6502Fail = [System.Collections.Generic.List[string]]::new()
+        $vcOrphanThrew103 = $false
+        $vcOrphanMsg103 = ''
+        try {
+            & $vcPath103 -BaseRef 'nonexistent-ref-t103' -TargetRef 'HEAD' -ExpectedErrorPattern 'SomeException' *>&1 | Out-Null
+        }
+        catch {
+            $vcOrphanThrew103 = $true
+            $vcOrphanMsg103 = $_.Exception.Message
+        }
+        if (-not $vcOrphanThrew103 -or $vcOrphanMsg103 -notmatch 'ExpectedErrorPattern.*AllowUnfixedError|AllowUnfixedError.*ExpectedErrorPattern') {
+            $q6502Fail.Add("vc-did-not-reject-orphan-ExpectedErrorPattern(threw=$vcOrphanThrew103,msg=$vcOrphanMsg103)")
+        }
+        $vcWsOrphanThrew103 = $false
+        try {
+            & $vcPath103 -BaseRef 'nonexistent-ref-t103' -TargetRef 'HEAD' -ExpectedErrorPattern '   ' *>&1 | Out-Null
+        }
+        catch {
+            $vcWsOrphanThrew103 = ($_.Exception.Message -match 'ExpectedErrorPattern.*AllowUnfixedError|AllowUnfixedError.*ExpectedErrorPattern')
+        }
+        if (-not $vcWsOrphanThrew103) {
+            $q6502Fail.Add('vc-did-not-reject-whitespace-orphan-ExpectedErrorPattern')
+        }
+
+        $fnParseVc103 = Get-AstFunctionDefinition -ScriptPath $vcPath103 -FunctionName 'Parse-VcJunitXml'
+        $fnGateVc103 = Get-AstFunctionDefinition -ScriptPath $vcPath103 -FunctionName 'Test-VcNewTestsBaseProofGate'
+        $fnReproExp103 = Get-AstFunctionDefinition -ScriptPath $vcPath103 -FunctionName 'Test-VcShouldExportReproFromTarget'
+        if ($null -eq $fnParseVc103 -or $null -eq $fnGateVc103) {
+            $q6502Fail.Add('missing-Parse-VcJunitXml-or-Test-VcNewTestsBaseProofGate')
+        }
+        else {
+            & {
+                . ([scriptblock]::Create($fnParseVc103.Extent.Text))
+                . ([scriptblock]::Create($fnGateVc103.Extent.Text))
+                $xml103 = Join-Path $t103Dir 'junit103.xml'
+                [System.IO.File]::WriteAllText($xml103, '<?xml version="1.0"?><testsuites><testsuite name="S" tests="2" failures="1" errors="0" skipped="0" time="0.2"><testcase classname="App\T" name="testPass" time="0.1"/><testcase classname="App\T" name="testFail" time="0.1"><failure type="Fail">nope</failure></testcase></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+                $p103 = Parse-VcJunitXml -Path $xml103
+                if ($null -eq $p103.PSObject.Properties['PassedTestIds'] -or (@($p103.PassedTestIds) -notcontains 'App\T::testPass')) {
+                    $q6502Fail.Add('Parse-VcJunitXml-missing-PassedTestIds')
+                }
+                if ($null -eq $p103.PSObject.Properties['FaultTestIds'] -or (@($p103.FaultTestIds) -notcontains 'App\T::testFail')) {
+                    $q6502Fail.Add('Parse-VcJunitXml-missing-FaultTestIds')
+                }
+
+                # ExitCode=0 on failing file MUST fail gate
+                $gZeroExitFail = Test-VcNewTestsBaseProofGate -BaseResults @([PSCustomObject]@{
+                    File = 'tests/unit/A.php'; FailedOnBase = $true; ParseError = $false; ErrorsOnlyOnBase = $false
+                    HasUnexpectedErrors = $false; ErrorPatternMatched = $false; Skipped = 0; CountParity = $true
+                    Total = 2; TargetTotal = 2; Failed = 1; Errors = 0; ExitCode = 0; FaultParity = $true; BaseFaultTestIds = @('A::t1')
+                }) -AllowUnfixedError $false
+                if ($gZeroExitFail.Passed) { $q6502Fail.Add('gate-accepted-failing-file-with-ExitCode-0') }
+
+                # ExitCode=1 on non-failing file (alongside a valid failing file) MUST fail gate
+                $gNonZeroClean = Test-VcNewTestsBaseProofGate -BaseResults @(
+                    [PSCustomObject]@{
+                        File = 'tests/unit/A.php'; FailedOnBase = $true; ParseError = $false; ErrorsOnlyOnBase = $false
+                        HasUnexpectedErrors = $false; ErrorPatternMatched = $false; Skipped = 0; CountParity = $true
+                        Total = 2; TargetTotal = 2; Failed = 1; Errors = 0; ExitCode = 1; FaultParity = $true; BaseFaultTestIds = @('A::t1')
+                    },
+                    [PSCustomObject]@{
+                        File = 'tests/unit/B.php'; FailedOnBase = $false; ParseError = $false; ErrorsOnlyOnBase = $false
+                        HasUnexpectedErrors = $false; ErrorPatternMatched = $false; Skipped = 0; CountParity = $true
+                        Total = 2; TargetTotal = 2; Failed = 0; Errors = 0; ExitCode = 2; FaultParity = $true; BaseFaultTestIds = @()
+                    }
+                ) -AllowUnfixedError $false
+                if ($gNonZeroClean.Passed) { $q6502Fail.Add('gate-accepted-nonfailing-file-with-nonzero-ExitCode') }
+
+                # FaultParity=$false MUST fail gate
+                $gBadFaultPar = Test-VcNewTestsBaseProofGate -BaseResults @([PSCustomObject]@{
+                    File = 'tests/unit/A.php'; FailedOnBase = $true; ParseError = $false; ErrorsOnlyOnBase = $false
+                    HasUnexpectedErrors = $false; ErrorPatternMatched = $false; Skipped = 0; CountParity = $true
+                    Total = 2; TargetTotal = 2; Failed = 1; Errors = 0; ExitCode = 1; FaultParity = $false; BaseFaultTestIds = @('A::t1')
+                }) -AllowUnfixedError $false
+                if ($gBadFaultPar.Passed) { $q6502Fail.Add('gate-accepted-FaultParity-false') }
+
+                # Consistent ExitCode + FaultParity=$true MUST pass gate
+                $gGood103 = Test-VcNewTestsBaseProofGate -BaseResults @([PSCustomObject]@{
+                    File = 'tests/unit/A.php'; FailedOnBase = $true; ParseError = $false; ErrorsOnlyOnBase = $false
+                    HasUnexpectedErrors = $false; ErrorPatternMatched = $false; Skipped = 0; CountParity = $true
+                    Total = 2; TargetTotal = 2; Failed = 1; Errors = 0; ExitCode = 1; FaultParity = $true; BaseFaultTestIds = @('A::t1')
+                }) -AllowUnfixedError $false
+                if (-not $gGood103.Passed) { $q6502Fail.Add("gate-rejected-valid-run($($gGood103.Reasons -join ';'))") }
+            }
+        }
+        if ($null -eq $fnReproExp103) {
+            $q6502Fail.Add('missing-Test-VcShouldExportReproFromTarget')
+        }
+        else {
+            & {
+                . ([scriptblock]::Create($fnReproExp103.Extent.Text))
+                if (Test-VcShouldExportReproFromTarget -TargetSha 'aaa111' -HeadSha 'aaa111' -NeedsTargetOverlay $true -ReproRelPath 'tests/integration/Espo/FooTest.php') {
+                    $q6502Fail.Add('dirty-head-repro-overwritten-by-target-export')
+                }
+                if (-not (Test-VcShouldExportReproFromTarget -TargetSha 'bbb222' -HeadSha 'aaa111' -NeedsTargetOverlay $true -ReproRelPath 'tests/integration/Espo/FooTest.php')) {
+                    $q6502Fail.Add('different-target-repro-not-exported')
+                }
+            }
+        }
+        $q6502Ok = ($q6502Fail.Count -eq 0)
+
+        # Q65-03: repro-bootstrap.php deferred define, fail-closed preloaded repo Espo\*, missingClasses/apcuPrefix reset, Espo\Custom\/Espo\Modules\ redirect, ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS
+        $q6503Fail = [System.Collections.Generic.List[string]]::new()
+        $boot103 = Join-Path $PSScriptRoot 'repro-bootstrap.php'
+        $prevApp103 = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', 'Process')
+        $prevInteg103 = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', 'Process')
+        $prevDeny103 = [Environment]::GetEnvironmentVariable('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS', 'Process')
+        $prevNat103 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            # 3a: Validation failure MUST NOT define ESPO_QA_REPRO_BOOTSTRAPPED
+            $p3a = Join-Path $t103Dir 'probe103-3a.php'
+            [System.IO.File]::WriteAllText($p3a, @'
+<?php
+declare(strict_types=1);
+$caught = false;
+try {
+    require $argv[1];
+} catch (RuntimeException $e) {
+    $caught = true;
+}
+echo json_encode(['caught' => $caught, 'defined' => defined('ESPO_QA_REPRO_BOOTSTRAPPED')]);
+'@, [System.Text.UTF8Encoding]::new($false))
+            $env:ESPO_QA_OVERRIDE_APP_DIR = Join-Path $t103Dir 'nonexistent-app-dir'
+            Remove-Item Env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR -ErrorAction SilentlyContinue
+            Remove-Item Env:ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS -ErrorAction SilentlyContinue
+            $raw3a = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $p3a $boot103 2>&1) -join "`n").Trim()
+            $ec3a = $LASTEXITCODE
+            $obj3a = try { if ($ec3a -eq 0 -and $raw3a.IndexOf('{') -ge 0) { $raw3a.Substring($raw3a.IndexOf('{')) | ConvertFrom-Json } else { $null } } catch { $null }
+            if ($null -eq $obj3a -or (-not [bool]$obj3a.caught) -or [bool]$obj3a.defined) {
+                $q6503Fail.Add("3a-bootstrap-defined-before-validation(ec=$ec3a,$raw3a)")
+            }
+
+            # 3b: Preloaded repo Espo\* class (via vendor/autoload.php -> class-aliases.php) MUST throw RuntimeException directing to auto_prepend_file and NOT define constant
+            $ovPkg103 = Join-Path $t103Dir 'ov-pkg'
+            $ovApp103 = Join-Path $ovPkg103 'application\Espo'
+            $ovCustom103 = Join-Path $ovPkg103 'custom\Espo\Custom'
+            $ovCustomMod103 = Join-Path $ovPkg103 'custom\Espo\Modules\QaMod103'
+            $ovModCrm103 = Join-Path $ovApp103 'Modules\Crm'
+            New-Item -ItemType Directory -Path $ovApp103, $ovCustom103, $ovCustomMod103, $ovModCrm103 -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $ovCustom103 'QaCustomProbe103.php'), "<?php namespace Espo\Custom; final class QaCustomProbe103 { public static function src(): string { return 'OV_CUSTOM'; } }`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $ovCustomMod103 'QaCustomModProbe103.php'), "<?php namespace Espo\Modules\QaMod103; final class QaCustomModProbe103 { public static function src(): string { return 'OV_CUSTOM_MOD'; } }`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $ovModCrm103 'QaCrmProbe103.php'), "<?php namespace Espo\Modules\Crm; final class QaCrmProbe103 { public static function src(): string { return 'OV_CRM'; } }`n", [System.Text.UTF8Encoding]::new($false))
+
+            $p3b = Join-Path $t103Dir 'probe103-3b.php'
+            [System.IO.File]::WriteAllText($p3b, @'
+<?php
+declare(strict_types=1);
+require $argv[1] . '/vendor/autoload.php';
+$caught = false;
+$msg = '';
+try {
+    require $argv[2];
+} catch (RuntimeException $e) {
+    $caught = true;
+    $msg = $e->getMessage();
+}
+echo json_encode(['caught' => $caught, 'msg' => $msg, 'defined' => defined('ESPO_QA_REPRO_BOOTSTRAPPED')]);
+'@, [System.Text.UTF8Encoding]::new($false))
+            $env:ESPO_QA_OVERRIDE_APP_DIR = $ovApp103
+            $raw3b = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $p3b $repoRoot $boot103 2>&1) -join "`n").Trim()
+            $ec3b = $LASTEXITCODE
+            $obj3b = try { if ($ec3b -eq 0 -and $raw3b.IndexOf('{') -ge 0) { $raw3b.Substring($raw3b.IndexOf('{')) | ConvertFrom-Json } else { $null } } catch { $null }
+            if ($null -eq $obj3b -or (-not [bool]$obj3b.caught) -or ([string]$obj3b.msg -notmatch 'auto_prepend_file') -or [bool]$obj3b.defined) {
+                $q6503Fail.Add("3b-preloaded-repo-espo-not-rejected(ec=$ec3b,$raw3b)")
+            }
+
+            # 3c: missingClasses & apcuPrefix reset (genuine ReflectionProperty seed) + Espo\Custom\ & Espo\Modules\ (custom + core Crm) PSR-4/classMap redirect
+            $p3c = Join-Path $t103Dir 'probe103-3c.php'
+            [System.IO.File]::WriteAllText($p3c, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$boot = $argv[2];
+$ovCustomExpected = realpath($argv[3]);
+$ovModExpected = realpath($argv[4]);
+$afMap = require $repoRoot . '/vendor/composer/autoload_files.php';
+foreach ($afMap as $fid => $fpath) {
+    if (is_string($fpath) && str_ends_with(str_replace('\\', '/', $fpath), '/application/Espo/Resources/defaults/class-aliases.php')) {
+        $GLOBALS['__composer_autoload_files'][$fid] = true;
+    }
+}
+/** @var \Composer\Autoload\ClassLoader $loader */
+$loader = require $repoRoot . '/vendor/autoload.php';
+$apcuProp = new ReflectionProperty(\Composer\Autoload\ClassLoader::class, 'apcuPrefix');
+$apcuProp->setValue($loader, 'qa-stale-apcu-');
+$apcuBefore = $loader->getApcuPrefix();
+$mcProp = new ReflectionProperty(\Composer\Autoload\ClassLoader::class, 'missingClasses');
+$mcProp->setValue($loader, ['Espo\\Custom\\QaCustomProbe103' => true, 'Espo\\Modules\\Crm\\QaCrmProbe103' => true]);
+$loader->addClassMap([
+    'Espo\\Custom\\QaCustomProbe103' => $repoRoot . '/custom/Espo/Custom/QaCustomProbe103.php',
+    'Espo\\Custom\\GhostCustom103' => $repoRoot . '/custom/Espo/Custom/GhostCustom103.php',
+    'Espo\\Modules\\QaMod103\\QaCustomModProbe103' => $repoRoot . '/custom/Espo/Modules/QaMod103/QaCustomModProbe103.php',
+]);
+require $boot;
+$psr4 = $loader->getPrefixesPsr4();
+$customDirs = $psr4['Espo\\Custom\\'] ?? [];
+$modDirs = $psr4['Espo\\Modules\\'] ?? [];
+$cm = $loader->getClassMap();
+$mcAfter = $mcProp->getValue($loader);
+echo json_encode([
+    'apcuBefore' => $apcuBefore,
+    'apcuAfter' => $loader->getApcuPrefix(),
+    'missingReset' => !isset($mcAfter['Espo\\Custom\\QaCustomProbe103']),
+    'customDirs' => $customDirs,
+    'modDirs' => $modDirs,
+    'ghostUnset' => !array_key_exists('Espo\\Custom\\GhostCustom103', $cm),
+    'customSrc' => \Espo\Custom\QaCustomProbe103::src(),
+    'customModSrc' => \Espo\Modules\QaMod103\QaCustomModProbe103::src(),
+    'crmSrc' => \Espo\Modules\Crm\QaCrmProbe103::src(),
+    'customMatched' => count($customDirs) === 1 && strtolower((string) realpath($customDirs[0])) === strtolower((string) $ovCustomExpected),
+    'modMatched' => count($modDirs) === 1 && strtolower((string) realpath($modDirs[0])) === strtolower((string) $ovModExpected),
+    'defined' => defined('ESPO_QA_REPRO_BOOTSTRAPPED'),
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+            $ovModulesParent103 = Join-Path $ovPkg103 'custom\Espo\Modules'
+            $raw3c = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $p3c $repoRoot $boot103 $ovCustom103 $ovModulesParent103 2>&1) -join "`n").Trim()
+            $ec3c = $LASTEXITCODE
+            $obj3c = try { if ($ec3c -eq 0 -and $raw3c.IndexOf('{') -ge 0) { $raw3c.Substring($raw3c.IndexOf('{')) | ConvertFrom-Json } else { $null } } catch { $null }
+            if (
+                $null -eq $obj3c -or
+                ([string]$obj3c.apcuBefore -ne 'qa-stale-apcu-') -or
+                $null -ne $obj3c.apcuAfter -or
+                (-not [bool]$obj3c.missingReset) -or
+                (-not [bool]$obj3c.ghostUnset) -or
+                ([string]$obj3c.customSrc -ne 'OV_CUSTOM') -or
+                ([string]$obj3c.customModSrc -ne 'OV_CUSTOM_MOD') -or
+                ([string]$obj3c.crmSrc -ne 'OV_CRM') -or
+                (-not [bool]$obj3c.customMatched) -or
+                (-not [bool]$obj3c.modMatched) -or
+                (-not [bool]$obj3c.defined)
+            ) {
+                $q6503Fail.Add("3c-custom-modules-missingClasses-apcu-failed(ec=$ec3c)")
+            }
+
+            # 3d: ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS blocks repo tests/integration/ helper class (including case variant)
+            $ovInteg103 = Join-Path $t103Dir 'ov-integ'
+            New-Item -ItemType Directory -Path $ovInteg103 -Force | Out-Null
+            $p3d = Join-Path $t103Dir 'probe103-3d.php'
+            [System.IO.File]::WriteAllText($p3d, @'
+<?php
+declare(strict_types=1);
+require $argv[1];
+$deniedExact = class_exists('tests\\integration\\testClasses\\Qa\\ConcurrentWorker');
+$deniedCase = class_exists('tests\\integration\\TESTCLASSES\\qa\\concurrentworker');
+$allowedOther = class_exists('tests\\integration\\Core\\Registry');
+echo json_encode(['deniedExact' => $deniedExact, 'deniedCase' => $deniedCase, 'allowedOther' => $allowedOther]);
+'@, [System.Text.UTF8Encoding]::new($false))
+            Remove-Item Env:ESPO_QA_OVERRIDE_APP_DIR -ErrorAction SilentlyContinue
+            $env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR = $ovInteg103
+            $env:ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS = '["tests/integration/testClasses/Qa/ConcurrentWorker.php"]'
+            $raw3d = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $p3d $boot103 2>&1) -join "`n").Trim()
+            $ec3d = $LASTEXITCODE
+            $obj3d = try { if ($ec3d -eq 0 -and $raw3d.IndexOf('{') -ge 0) { $raw3d.Substring($raw3d.IndexOf('{')) | ConvertFrom-Json } else { $null } } catch { $null }
+            if ($null -eq $obj3d -or [bool]$obj3d.deniedExact -or [bool]$obj3d.deniedCase -or (-not [bool]$obj3d.allowedOther)) {
+                $q6503Fail.Add("3d-deny-integration-helper-failed(ec=$ec3d,$raw3d)")
+            }
+            if ($vcSrc103 -notmatch 'ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS') {
+                $q6503Fail.Add('3d-verify-change-missing-ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS')
+            }
+            # 3e: verify-change.ps1 Get-VcDeniedIntegrationSupportRelPaths MUST NOT deny committed QA-owned ConcurrentWorker.php,
+            #     while denying deleted non-QA upstream helpers and untracked local helpers (incl. under testClasses/Qa/).
+            $fnSup103 = Get-AstFunctionDefinition -ScriptPath $vcPath103 -FunctionName 'Get-VcTargetIntegrationSupportPaths'
+            $fnDeny103 = Get-AstFunctionDefinition -ScriptPath $vcPath103 -FunctionName 'Get-VcDeniedIntegrationSupportRelPaths'
+            if ($null -eq $fnSup103 -or $null -eq $fnDeny103) {
+                $q6503Fail.Add('3e-missing-Get-VcDeniedIntegrationSupportRelPaths')
+            }
+            else {
+                & {
+                    . ([scriptblock]::Create($fnSup103.Extent.Text))
+                    . ([scriptblock]::Create($fnDeny103.Extent.Text))
+                    $denyList103 = @(Get-VcDeniedIntegrationSupportRelPaths `
+                        -HeadToTargetDeletedRelPaths @('tests/integration/testClasses/Qa/ConcurrentWorker.php', 'tests/integration/testClasses/UpstreamDeletedHelper.php', 'tests/integration/Espo/QaRegression/QaHelper.php') `
+                        -UntrackedRelPaths @('tests/integration/testClasses/Qa/UntrackedScratchWorker.php', 'tests/integration/testClasses/UntrackedHelper.php'))
+                    if ($denyList103 -contains 'tests/integration/testClasses/Qa/ConcurrentWorker.php') {
+                        $q6503Fail.Add('3e-denied-committed-qa-ConcurrentWorker')
+                    }
+                    if ($denyList103 -contains 'tests/integration/Espo/QaRegression/QaHelper.php') {
+                        $q6503Fail.Add('3e-denied-committed-qa-QaHelper')
+                    }
+                    if ($denyList103 -notcontains 'tests/integration/testClasses/UpstreamDeletedHelper.php') {
+                        $q6503Fail.Add('3e-failed-to-deny-deleted-upstream-helper')
+                    }
+                    if ($denyList103 -notcontains 'tests/integration/testClasses/Qa/UntrackedScratchWorker.php') {
+                        $q6503Fail.Add('3e-failed-to-deny-untracked-qa-helper')
+                    }
+                    if ($denyList103 -notcontains 'tests/integration/testClasses/UntrackedHelper.php') {
+                        $q6503Fail.Add('3e-failed-to-deny-untracked-upstream-helper')
+                    }
+                }
+            }
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', $prevApp103, 'Process')
+            [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', $prevInteg103, 'Process')
+            [Environment]::SetEnvironmentVariable('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS', $prevDeny103, 'Process')
+            $PSNativeCommandUseErrorActionPreference = $prevNat103
+        }
+        $q6503Ok = ($q6503Fail.Count -eq 0)
+
+        # Q65-04: run-regression.ps1 Test-QaRepeatOutcomesDeterministic (Signature/class/name/ExitCode-WorkerExitCodes) + non-DB env clear; generate-report.ps1 whitespace expectedErrorPattern
+        $q6504Fail = [System.Collections.Generic.List[string]]::new()
+        $rrPath103 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $rrSrc103 = Get-Content -LiteralPath $rrPath103 -Raw -Encoding UTF8
+        $rrDetFn103 = Get-AstFunctionDefinition -ScriptPath $rrPath103 -FunctionName 'Test-QaRepeatOutcomesDeterministic'
+        if ($null -eq $rrDetFn103) {
+            $q6504Fail.Add('missing-Test-QaRepeatOutcomesDeterministic')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($rrDetFn103.Extent.Text))
+                $mk103 = {
+                    param([int]$Run = 1, [int]$ExitCode = 0, [string]$Signature = 'S::tA=P', $TestOutcomes = @([PSCustomObject]@{ class = 'S'; name = 'tA'; status = 'P' }), $WorkerExitCodes = $null)
+                    $ht = [ordered]@{ Run = $Run; ExitCode = $ExitCode; Total = @($TestOutcomes).Count; Passed = @($TestOutcomes | Where-Object { $_.status -eq 'P' }).Count; Failed = @($TestOutcomes | Where-Object { $_.status -in @('F', 'FE') }).Count; Errors = @($TestOutcomes | Where-Object { $_.status -in @('E', 'FE') }).Count; Skipped = @($TestOutcomes | Where-Object { $_.status -eq 'S' }).Count; Signature = $Signature; TestOutcomes = $TestOutcomes; ParseError = $false }
+                    if ($null -ne $WorkerExitCodes) { $ht['WorkerExitCodes'] = $WorkerExitCodes }
+                    return [PSCustomObject]$ht
+                }
+                if (Test-QaRepeatOutcomesDeterministic -Runs @((& $mk103 -Run 1 -Signature ''), (& $mk103 -Run 2 -Signature ''))) { $q6504Fail.Add('accepted-empty-Signature') }
+                if (Test-QaRepeatOutcomesDeterministic -Runs @((& $mk103 -Run 1 -Signature '   '), (& $mk103 -Run 2 -Signature '   '))) { $q6504Fail.Add('accepted-whitespace-Signature') }
+                if (Test-QaRepeatOutcomesDeterministic -Runs @((& $mk103 -Run 1 -Signature 'parse-error'), (& $mk103 -Run 2 -Signature 'parse-error'))) { $q6504Fail.Add('accepted-parse-error-Signature') }
+                if (Test-QaRepeatOutcomesDeterministic -Runs @((& $mk103 -Run 1 -Signature 'S::other=P'), (& $mk103 -Run 2 -Signature 'S::other=P'))) { $q6504Fail.Add('accepted-mismatched-Signature') }
+                $blankCls = @([PSCustomObject]@{ class = ' '; name = 'tA'; status = 'P' })
+                if (Test-QaRepeatOutcomesDeterministic -Runs @((& $mk103 -Run 1 -Signature ' ::tA=P' -TestOutcomes $blankCls), (& $mk103 -Run 2 -Signature ' ::tA=P' -TestOutcomes $blankCls))) { $q6504Fail.Add('accepted-blank-outcome-class') }
+                $blankNm = @([PSCustomObject]@{ class = 'S'; name = ''; status = 'P' })
+                if (Test-QaRepeatOutcomesDeterministic -Runs @((& $mk103 -Run 1 -Signature 'S::=P' -TestOutcomes $blankNm), (& $mk103 -Run 2 -Signature 'S::=P' -TestOutcomes $blankNm))) { $q6504Fail.Add('accepted-blank-outcome-name') }
+                if (Test-QaRepeatOutcomesDeterministic -Runs @((& $mk103 -Run 1 -ExitCode 0 -WorkerExitCodes @(0, 1)), (& $mk103 -Run 2 -ExitCode 0 -WorkerExitCodes @(0, 1)))) { $q6504Fail.Add('accepted-ExitCode0-with-nonzero-WorkerExitCodes') }
+                if (Test-QaRepeatOutcomesDeterministic -Runs @((& $mk103 -Run 1 -ExitCode 1 -WorkerExitCodes @(0, 0)), (& $mk103 -Run 2 -ExitCode 1 -WorkerExitCodes @(0, 0)))) { $q6504Fail.Add('accepted-ExitCode1-with-zero-WorkerExitCodes') }
+                if (-not (Test-QaRepeatOutcomesDeterministic -Runs @((& $mk103 -Run 1 -ExitCode 0 -WorkerExitCodes @(0, 0)), (& $mk103 -Run 2 -ExitCode 0 -WorkerExitCodes @(0, 0))))) { $q6504Fail.Add('rejected-valid-run') }
+            }
+        }
+        $nonDbBlock103 = [regex]::Match($rrSrc103, '(?s)if\s*\(\$st\.NeedsDb\)\s*\{.*?\$env:TEST_CONFIG_PATH\s*=\s*\$singleConfigPath\s*\}\s*else\s*\{(?<elseBody>.*?)\}')
+        if (-not $nonDbBlock103.Success -or $nonDbBlock103.Groups['elseBody'].Value -notmatch 'TEST_INSTALL_PATH' -or $nonDbBlock103.Groups['elseBody'].Value -notmatch 'TEST_CONFIG_PATH') {
+            $q6504Fail.Add('rr-single-worker-missing-nonDb-TEST_INSTALL_PATH-TEST_CONFIG_PATH-clear')
+        }
+        # generate-report.ps1 whitespace-only expectedErrorPattern when allowUnfixedError=false (paired with '' positive control)
+        $grPath103 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $mkProofJson103 = {
+            param([string]$ErrPat)
+            return ([ordered]@{
+                verified             = $true
+                fixCommit            = '4444444444444444444444444444444444444444'
+                fixShortSha          = '4444444444'
+                fixSubject           = 'Q65-04 whitespace expectedErrorPattern check'
+                testPath             = 'tests/unit/Q65Test.php'
+                repeatFixed          = 1
+                allowUnfixedError    = $false
+                expectedErrorPattern = $ErrPat
+                testCountParity      = $true
+                unfixed              = [ordered]@{
+                    exitCode            = 1
+                    expectedFailure     = $true
+                    actualFailed        = $true
+                    errorPatternMatched = $false
+                    total               = 1
+                    passed              = 0
+                    failed              = 1
+                    errors              = 0
+                    skipped             = 0
+                    durationSec         = 0.1
+                    parseError          = $false
+                    failures            = @(
+                        [ordered]@{ test = 'Q65::testA'; kind = 'failure'; type = 'ExpectationFailedException'; message = 'expected fail' }
+                    )
+                }
+                fixed                = [ordered]@{
+                    allPassed     = $true
+                    deterministic = $true
+                    runs          = @(
+                        [ordered]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; signature = 'Q65::testA=P'; parseError = $false }
+                    )
+                }
+            } | ConvertTo-Json -Depth 10)
+        }
+        $proofOk103 = Join-Path $t103Dir 'proof-ok103.json'
+        $proofWs103 = Join-Path $t103Dir 'proof-ws103.json'
+        [System.IO.File]::WriteAllText($proofOk103, (& $mkProofJson103 ''), [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($proofWs103, (& $mkProofJson103 '   '), [System.Text.UTF8Encoding]::new($false))
+        $repOk103 = Join-Path $t103Dir 'rep-ok103.md'
+        $repWs103 = Join-Path $t103Dir 'rep-ws103.md'
+        & $grPath103 -ProofJson @($proofOk103) -OutputPath $repOk103 -PhpVersion '8.4.28' -MariaDbVersion '11.4.14' *> $null
+        & $grPath103 -ProofJson @($proofWs103) -OutputPath $repWs103 -PhpVersion '8.4.28' -MariaDbVersion '11.4.14' *> $null
+        $repOkTxt103 = Get-Content -LiteralPath $repOk103 -Raw -Encoding UTF8
+        $repWsTxt103 = Get-Content -LiteralPath $repWs103 -Raw -Encoding UTF8
+        $okVer103 = ($repOkTxt103 -match '\(\*\*VERIFIED\*\*\)') -and ($repOkTxt103 -notmatch '\(\*\*FAILED\*\*\)')
+        $wsVer103 = ($repWsTxt103 -match '\(\*\*VERIFIED\*\*\)') -and ($repWsTxt103 -notmatch '\(\*\*FAILED\*\*\)')
+        if (-not $okVer103) {
+            $q6504Fail.Add('generate-report-rejected-valid-empty-expectedErrorPattern-positive-control')
+        }
+        if ($wsVer103) {
+            $q6504Fail.Add('generate-report-accepted-whitespace-expectedErrorPattern-when-allowUnfixedError-false')
+        }
+        $q6504Ok = ($q6504Fail.Count -eq 0)
+
+        # Q65-05: BUG-07 User B Forbidden + import row preservation/removal, DEV_ENV.md 63a72b0653 sync, docs/QA.md 103
+        $q6505Fail = [System.Collections.Generic.List[string]]::new()
+        $vlbSrc103 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'repros\verify-live-bugs.php') -Raw -Encoding UTF8
+        $b07M103 = [regex]::Match($vlbSrc103, '(?s)function\s+runBug07ImportServiceRevertDeleteAcl\b.*?(?=\r?\nfunction\s+runBug08)')
+        if (-not $b07M103.Success) {
+            $q6505Fail.Add('bug07-fn-not-found')
+        }
+        else {
+            $b07Body103 = $b07M103.Value
+            if ($b07Body103 -notmatch 'userBRevertImportRemainingActive' -or $b07Body103 -notmatch 'userBOwnRevertImportRemainingActive') {
+                $q6505Fail.Add('bug07-missing-import-row-verification')
+            }
+            $ubBlockM103 = [regex]::Match($b07Body103, '(?s)\$userBBlocked\s*=\s*(?<expr>.*?);')
+            if (
+                -not $ubBlockM103.Success -or
+                $ubBlockM103.Groups['expr'].Value -notmatch '\$userBRevertThrewForbidden' -or
+                $ubBlockM103.Groups['expr'].Value -notmatch '\$userBDupThrewForbidden' -or
+                $ubBlockM103.Groups['expr'].Value -notmatch '\$userBRevertImportRemainingActive\s*===\s*1'
+            ) {
+                $q6505Fail.Add('bug07-userBBlocked-not-requiring-Forbidden-and-preserved-import-row')
+            }
+        }
+        $winDoc103 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $qaDoc103 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        foreach ($tok in @('63a72b0653', 'skipNotifications', 'Defs::tryGetEntity', 'MySQL server has gone away', 'TransactionManager::run', '-SkipTsc', '\$inspectedInBatch')) {
+            if ($winDoc103 -notmatch $tok) { $q6505Fail.Add("win-doc-missing-$tok") }
+        }
+        if ($qaDoc103 -notmatch '(?:10[3-9]|1[1-9][0-9])\s*项\s*`?T1\.\.T(?:10[3-9]|1[1-9][0-9])`?') {
+            $q6505Fail.Add('qa-doc-missing-103-count')
+        }
+        $q6505Ok = ($q6505Fail.Count -eq 0)
+
+        $ok103 = $q6501Ok -and $q6502Ok -and $q6503Ok -and $q6504Ok -and $q6505Ok
+        Add-HarnessTestResult `
+            -Id 'T103-AUDIT-6501' `
+            -Name 'AUDIT-6501 Q65-01..Q65-05 (verify-change ConcurrencyControl/EntryPoints/UserReaction/Core-Utils-Acl/Kanban mapping, orphan ExpectedErrorPattern, BaseProof ExitCode & FaultParity, dirty ReproTestPath; repro-bootstrap deferred define/preloaded-repo fail-closed/missingClasses+apcu/Custom+Modules/DENY_INTEGRATION_TESTS; run-regression strict Signature/ExitCode-WorkerExitCodes/non-DB env clear & generate-report whitespace expectedErrorPattern; BUG-07 User B Forbidden+import row, DEV_ENV 63a72b0653 & docs103)' `
+            -Passed $ok103 `
+            -Detail "q6501=$q6501Ok([$($q6501Fail -join ';')]), q6502=$q6502Ok([$($q6502Fail -join ';')]), q6503=$q6503Ok([$($q6503Fail -join ';')]), q6504=$q6504Ok([$($q6504Fail -join ';')]), q6505=$q6505Ok([$($q6505Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t103Dir) { Remove-Item -LiteralPath $t103Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T103-AUDIT-6501' -Name 'AUDIT-6501 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

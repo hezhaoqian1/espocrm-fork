@@ -48,6 +48,9 @@ if ($AllowUnfixedError) {
         throw "Invalid -ExpectedErrorPattern regex '$ExpectedErrorPattern': $($_.Exception.Message)"
     }
 }
+elseif (-not [string]::IsNullOrEmpty($ExpectedErrorPattern)) {
+    throw '-ExpectedErrorPattern requires -AllowUnfixedError.'
+}
 if ($TestDbName -notmatch '\A[A-Za-z0-9_]+\z') {
     throw "Invalid -TestDbName '$TestDbName': only [A-Za-z0-9_] allowed."
 }
@@ -317,6 +320,8 @@ function Parse-VcJunitXml {
             Skipped           = 0
             DurationSec       = 0.0
             Failures          = @()
+            PassedTestIds     = @()
+            FaultTestIds      = @()
             ParseError        = $true
             ParseErrorMessage = "JUnit XML not found: $Path"
         }
@@ -333,6 +338,8 @@ function Parse-VcJunitXml {
                 Skipped           = 0
                 DurationSec       = 0.0
                 Failures          = @()
+                PassedTestIds     = @()
+                FaultTestIds      = @()
                 ParseError        = $true
                 ParseErrorMessage = "JUnit XML is empty: $Path"
             }
@@ -495,6 +502,9 @@ function Parse-VcJunitXml {
         $cases = @($doc.SelectNodes("//*[local-name()='testcase']"))
         $total = 0; $passed = 0; $failed = 0; $errors = 0; $skipped = 0; $duration = 0.0
         $failureList = [System.Collections.Generic.List[object]]::new()
+        $passedTestIds = [System.Collections.Generic.List[string]]::new()
+        $faultTestIds = [System.Collections.Generic.List[string]]::new()
+        $faultTestIdSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 
         foreach ($tc in $cases) {
             $total++
@@ -569,6 +579,12 @@ function Parse-VcJunitXml {
                 }
                 else {
                     $passed++
+                    $passedTestIds.Add($fullName)
+                }
+            }
+            else {
+                if ($faultTestIdSet.Add($fullName)) {
+                    $faultTestIds.Add($fullName)
                 }
             }
         }
@@ -581,6 +597,8 @@ function Parse-VcJunitXml {
             Skipped           = $skipped
             DurationSec       = [Math]::Round($duration, 3)
             Failures          = @($failureList)
+            PassedTestIds     = @($passedTestIds)
+            FaultTestIds      = @($faultTestIds)
             ParseError        = $false
             ParseErrorMessage = ''
         }
@@ -594,6 +612,8 @@ function Parse-VcJunitXml {
             Skipped           = 0
             DurationSec       = 0.0
             Failures          = @()
+            PassedTestIds     = @()
+            FaultTestIds      = @()
             ParseError        = $true
             ParseErrorMessage = $_.Exception.Message
         }
@@ -977,10 +997,10 @@ function Get-VcDirtyIntegrationOverlayAdjustments {
             elseif ([bool]$item.IsNewDest) {
                 [void]$untracked.Add($dRel)
             }
-            elseif ($headAllSet.Contains($dRel) -and (($dRel -match '^tests/integration/Espo/QaRegression/') -or ($dRel -notmatch 'Test\.php$'))) {
+            elseif ($headAllSet.Contains($dRel) -and ($dRel -match '^tests/integration/(?:Espo/QaRegression|testClasses/Qa)/')) {
                 [void]$forceExportFromHead.Add($dRel)
             }
-            elseif ($dRel -notmatch '^tests/integration/Espo/QaRegression/') {
+            elseif ($dRel -notmatch '^tests/integration/(?:Espo/QaRegression|testClasses/Qa)/') {
                 [void]$forceDeleted.Add($dRel)
             }
         }
@@ -1308,7 +1328,7 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Export') $norm 'Export integration tests')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ImportExportRegressionTest.php') $norm 'QA Import/Export regression')
         }
-        elseif ($norm -match 'Currency|AmountWeightedConverted') {
+        elseif (($norm -cmatch 'Currency|AmountWeightedConverted') -or ($norm -cmatch '/(?:currency|currencyConversion|currencyConverted|rangeCurrency)\.json$')) {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Currency') $norm 'Currency integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Actions') $norm 'Actions integration tests (Currency)')
             $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Field\ValueObjectTest.php') $norm 'Core Field ValueObject currency tests')
@@ -1337,6 +1357,7 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA Chunked Upload regression (Attachment)')
         }
         elseif ($norm -match '^application/Espo/EntryPoints/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'EntryPoints') $norm 'EntryPoints integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\EntryPoint') $norm 'EntryPoint integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (EntryPoints)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Attachment') $norm 'Attachment integration tests (EntryPoints)')
@@ -1439,6 +1460,10 @@ function Resolve-VcImpactMapping {
                     $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Pdf') $norm 'Tools/Pdf integration tests (WysiwygCheck)')
                     $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Attachment security regression (WysiwygCheck)')
                 }
+            }
+            if ($norm -match '^application/Espo/Core/Record/ConcurrencyControl/') {
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'MultiProcessConcurrentWriteRegressionTest.php') $norm 'QA Multi-process concurrency regression (ConcurrencyControl)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (ConcurrencyControl)')
             }
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ConcurrentWriteRegressionTest.php') $norm 'QA Concurrency/OCC regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteOrphanRegressionTest.php') $norm 'QA Cascade/Orphan regression')
@@ -1749,6 +1774,13 @@ function Resolve-VcImpactMapping {
             elseif ($coreSub -eq 'WebSocket') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests (Core/WebSocket)')
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Notification') $norm 'Tools/Notification integration tests (Core/WebSocket)')
+            }
+            elseif ($coreSub -eq 'Utils' -and $norm -match '^application/Espo/Core/Utils/Acl/') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Core/Utils/Acl)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Role') $norm 'Role integration tests (Core/Utils/Acl)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (Core/Utils/Acl)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (Core/Utils/Acl)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Core/Utils/Acl)')
             }
         }
         elseif ($norm -match '^application/Espo/Classes/Cleanup/') {
@@ -2379,6 +2411,18 @@ function Resolve-VcImpactMapping {
         if ($norm -match '^application/Espo/(Tools/(Kanban|Stars|UserReaction|Address)/|Classes/(AddressFormatters|FieldConverters|RecordHooks)/|Core/Sms/|Repositories/(Sms|UniqueId)\.php|Hooks/(Sms|AddressCountry)/|Controllers/(LastViewed|AddressCountry)\.php|Entities/(Sms|UserState|UserReaction|UniqueId|StarSubscription|NextNumber|KanbanOrder|Autofollow|AddressCountry)\.php)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record integration tests (Kanban/Stars/Sms/Address/RecordHooks/Entities)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Select') $norm 'Core/Select integration tests (Kanban/FieldConverters/Entities)')
+            if ($norm -match '^application/Espo/Tools/UserReaction/') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests (Tools/UserReaction)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Notification') $norm 'Tools/Notification integration tests (Tools/UserReaction)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Notification') $norm 'Core/Notification integration tests (Tools/UserReaction)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA Stream/Portal regression (Tools/UserReaction)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Tools/UserReaction)')
+            }
+            if ($norm -match '^application/Espo/Tools/Kanban/') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Pipeline') $norm 'Tools/Pipeline integration tests (Tools/Kanban)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Tools/Kanban)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ConcurrentWriteRegressionTest.php') $norm 'QA Concurrency regression (Tools/Kanban)')
+            }
             if ($norm -match 'Autofollow') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests (Autofollow)')
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA Stream regression (Autofollow)')
@@ -2573,10 +2617,34 @@ function Test-VcNewTestsBaseProofGate {
         ($_.PSObject.Properties['HasSkippedOnBase'] -and [bool]$_.HasSkippedOnBase)
     })
     $countMismatchFiles = @($BaseResults | Where-Object { -not $_.CountParity })
+    $exitCodeMismatchFiles = @($BaseResults | Where-Object {
+        if ($null -eq $_.PSObject.Properties['ExitCode']) { return $false }
+        $ecVal = $_.ExitCode
+        if ($null -eq $ecVal -or (-not (($ecVal -is [int]) -or ($ecVal -is [long])))) { return $true }
+        $ecInt = [long]$ecVal
+        $fCnt = if ($_.PSObject.Properties['Failed'] -and $null -ne $_.Failed) { [int]$_.Failed } else { 0 }
+        $eCnt = if ($_.PSObject.Properties['Errors'] -and $null -ne $_.Errors) { [int]$_.Errors } else { 0 }
+        $hasFaultOrFail = [bool]$_.FailedOnBase -or ($fCnt -gt 0) -or ($eCnt -gt 0)
+        if ($hasFaultOrFail -and ($ecInt -eq 0L)) { return $true }
+        if ((-not $hasFaultOrFail) -and (-not [bool]$_.ParseError) -and ($ecInt -ne 0L)) { return $true }
+        return $false
+    })
+    $faultParityMismatchFiles = @($BaseResults | Where-Object {
+        ($_.PSObject.Properties['FaultParity'] -and (-not [bool]$_.FaultParity)) -or
+        ([bool]$_.FailedOnBase -and $_.PSObject.Properties['BaseFaultTestIds'] -and (@($_.BaseFaultTestIds).Count -eq 0))
+    })
 
     if ($countMismatchFiles.Count -gt 0) {
         $mmList = ($countMismatchFiles | ForEach-Object { "$($_.File) (base=$($_.Total) vs target=$($_.TargetTotal))" }) -join ', '
         $reasons.Add("Test count parity mismatch on BaseRef: $mmList")
+    }
+    if ($exitCodeMismatchFiles.Count -gt 0) {
+        $ecList = ($exitCodeMismatchFiles | ForEach-Object { "$($_.File) (exit=$($_.ExitCode), failedOnBase=$($_.FailedOnBase))" }) -join ', '
+        $reasons.Add("PHPUnit ExitCode consistency mismatch on BaseRef: $ecList")
+    }
+    if ($faultParityMismatchFiles.Count -gt 0) {
+        $fpList = ($faultParityMismatchFiles | ForEach-Object { $_.File }) -join ', '
+        $reasons.Add("BaseRef failing test ID(s) not matched in TargetRef passed test IDs (FaultParity=false): $fpList")
     }
     if ($parseErrFiles.Count -gt 0) {
         $peList = ($parseErrFiles | ForEach-Object { $_.File }) -join ', '
@@ -2636,6 +2704,42 @@ function Get-VcTargetIntegrationSupportPaths {
     return @($selected)
 }
 
+function Get-VcDeniedIntegrationSupportRelPaths {
+    param(
+        [AllowEmptyCollection()][string[]]$HeadToTargetDeletedRelPaths = @(),
+        [AllowEmptyCollection()][string[]]$UntrackedRelPaths = @()
+    )
+
+    $filteredDeleted = @(
+        @($HeadToTargetDeletedRelPaths) |
+        Where-Object {
+            -not [string]::IsNullOrWhiteSpace($_) -and
+            ($_.Trim().Replace('\', '/') -notmatch '^tests/integration/(?:testClasses/Qa|Espo/QaRegression)/')
+        }
+    )
+    return @(
+        Get-VcTargetIntegrationSupportPaths -RelativePaths ($filteredDeleted + @($UntrackedRelPaths)) |
+        Where-Object { $_ -match '\.php$' } |
+        Sort-Object -Unique
+    )
+}
+
+function Test-VcShouldExportReproFromTarget {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetSha,
+        [Parameter(Mandatory = $true)][string]$HeadSha,
+        [Parameter(Mandatory = $true)][bool]$NeedsTargetOverlay,
+        [AllowEmptyString()][string]$ReproRelPath = ''
+    )
+
+    if (-not $NeedsTargetOverlay) { return $false }
+    if ([string]::IsNullOrWhiteSpace($ReproRelPath)) { return $false }
+    if ([string]::Equals($TargetSha, $HeadSha, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
+    return $true
+}
+
 function Invoke-VcPhpUnitSingle {
     param(
         [Parameter(Mandatory = $true)][string]$Label,
@@ -2646,6 +2750,7 @@ function Invoke-VcPhpUnitSingle {
         [string]$BootstrapFile = '',
         [string]$OverrideAppDir = '',
         [string]$OverrideIntegrationTestsDir = '',
+        [string]$DenyIntegrationTestsRelPaths = '',
         [string]$WorkingDir = '',
         [string]$DbNameForRun = '',
         [string]$InstallPathForRun = '',
@@ -2673,7 +2778,7 @@ function Invoke-VcPhpUnitSingle {
     $phpArgs.Add('-d')
     $phpArgs.Add("session.save_path=$singleTmpDir")
     if (
-        (-not [string]::IsNullOrWhiteSpace($OverrideAppDir) -or -not [string]::IsNullOrWhiteSpace($OverrideIntegrationTestsDir)) -and
+        (-not [string]::IsNullOrWhiteSpace($OverrideAppDir) -or -not [string]::IsNullOrWhiteSpace($OverrideIntegrationTestsDir) -or -not [string]::IsNullOrWhiteSpace($DenyIntegrationTestsRelPaths)) -and
         (-not [string]::IsNullOrWhiteSpace($BootstrapFile))
     ) {
         $phpArgs.Add('-d')
@@ -2704,6 +2809,7 @@ function Invoke-VcPhpUnitSingle {
         'TMPDIR',
         'ESPO_QA_OVERRIDE_APP_DIR',
         'ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR',
+        'ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS',
         'TEST_DATABASE_HOST',
         'TEST_DATABASE_PORT',
         'TEST_DATABASE_NAME',
@@ -2741,6 +2847,12 @@ function Invoke-VcPhpUnitSingle {
         }
         else {
             Remove-Item Env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR -ErrorAction SilentlyContinue
+        }
+        if (-not [string]::IsNullOrWhiteSpace($DenyIntegrationTestsRelPaths)) {
+            $env:ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS = $DenyIntegrationTestsRelPaths
+        }
+        else {
+            Remove-Item Env:ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS -ErrorAction SilentlyContinue
         }
 
         if (-not [string]::IsNullOrWhiteSpace($DbNameForRun)) {
@@ -2858,6 +2970,7 @@ function Invoke-VcIntegrationParallel {
         [Parameter(Mandatory = $true)][string]$BootstrapFile,
         [AllowEmptyString()][string]$OverrideAppDir = '',
         [AllowEmptyString()][string]$OverrideIntegrationTestsDir = '',
+        [AllowEmptyString()][string]$DenyIntegrationTestsRelPaths = '',
         [Parameter(Mandatory = $true)][string]$WorkRunDir,
         [string[]]$ExtraPhpArgs = @()
     )
@@ -2897,6 +3010,7 @@ function Invoke-VcIntegrationParallel {
             -BootstrapFile $BootstrapFile `
             -OverrideAppDir $OverrideAppDir `
             -OverrideIntegrationTestsDir $OverrideIntegrationTestsDir `
+            -DenyIntegrationTestsRelPaths $DenyIntegrationTestsRelPaths `
             -DbNameForRun $TestDbName `
             -InstallPathForRun $vcInstallRel `
             -ConfigPathForRun $singleCfg `
@@ -3003,7 +3117,7 @@ function Invoke-VcIntegrationParallel {
             $psi.ArgumentList.Add('-d')
             $psi.ArgumentList.Add("session.save_path=$wTmpDir")
             if (
-                (-not [string]::IsNullOrWhiteSpace($OverrideAppDir) -or -not [string]::IsNullOrWhiteSpace($OverrideIntegrationTestsDir)) -and
+                (-not [string]::IsNullOrWhiteSpace($OverrideAppDir) -or -not [string]::IsNullOrWhiteSpace($OverrideIntegrationTestsDir) -or -not [string]::IsNullOrWhiteSpace($DenyIntegrationTestsRelPaths)) -and
                 (-not [string]::IsNullOrWhiteSpace($BootstrapFile))
             ) {
                 $psi.ArgumentList.Add('-d')
@@ -3046,6 +3160,12 @@ function Invoke-VcIntegrationParallel {
             }
             else {
                 [void]$psi.Environment.Remove('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR')
+            }
+            if (-not [string]::IsNullOrWhiteSpace($DenyIntegrationTestsRelPaths)) {
+                $psi.Environment['ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS'] = $DenyIntegrationTestsRelPaths
+            }
+            else {
+                [void]$psi.Environment.Remove('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS')
             }
 
             $proc = [System.Diagnostics.Process]::new()
@@ -3764,9 +3884,19 @@ try {
     $exportedIntegFiles = [System.Collections.Generic.List[string]]::new()
     $targetTestsRoot = Join-Path $runDir 'target-tests'
     $activeIntegTestsOverrideDir = ''
+    $activeIntegDenyRelPathsEnv = ''
     if ($needsTargetOverlay) {
         $supportPaths = @(Get-VcTargetIntegrationSupportPaths -RelativePaths @($headToTargetIntegDiffSet))
         $headSupportPaths = @(Get-VcTargetIntegrationSupportPaths -RelativePaths @($dirtyIntegHeadExportRelPaths))
+        $deniedSupportPaths = @(
+            Get-VcDeniedIntegrationSupportRelPaths `
+                -HeadToTargetDeletedRelPaths @($headToTargetIntegDeletedSet) `
+                -UntrackedRelPaths @($dirtyIntegUntrackedRelPaths)
+        )
+        if ($deniedSupportPaths.Count -gt 0) {
+            $activeIntegDenyRelPathsEnv = ConvertTo-Json -InputObject @($deniedSupportPaths) -Compress
+            Write-VcLog "Configured integration helper denylist ($($deniedSupportPaths.Count) deleted/untracked repo support PHP file(s))." 'DarkGray'
+        }
         if ($supportPaths.Count -gt 0 -or $headSupportPaths.Count -gt 0) {
             $testDataChanged = [System.Collections.Generic.List[string]]::new()
             foreach ($sRel in $supportPaths) {
@@ -3828,7 +3958,7 @@ try {
             }
         }
 
-        if ($needsTargetOverlay -and -not [string]::IsNullOrWhiteSpace($reproRelPath) -and (Test-VcGitObjectExists -GitSpec "${targetSha}:${reproRelPath}")) {
+        if ((Test-VcShouldExportReproFromTarget -TargetSha $targetSha -HeadSha $headSha -NeedsTargetOverlay $needsTargetOverlay -ReproRelPath $reproRelPath) -and (Test-VcGitObjectExists -GitSpec "${targetSha}:${reproRelPath}")) {
             $reproTargetObjType = Get-VcGitObjectType -GitSpec "${targetSha}:${reproRelPath}"
             if (-not $isUnitRepro) {
                 if ($reproTargetObjType -eq 'blob') {
@@ -3995,16 +4125,17 @@ try {
         $ok = ($r.ExitCode -eq 0) -and (-not $r.Parsed.ParseError) -and ($r.Parsed.Failed -eq 0) -and ($r.Parsed.Errors -eq 0) -and ($r.Parsed.Skipped -eq 0) -and ($r.Parsed.Passed -gt 0)
         if (-not $ok) { $reproSectionPass = $false }
         $newTestsTargetResults.Add([PSCustomObject]@{
-            Kind       = 'unit'
-            File       = $uRel
-            Status     = if ($ok) { 'PASS' } else { 'FAIL' }
-            Passed     = $r.Parsed.Passed
-            Total      = $r.Parsed.Total
-            Failed     = $r.Parsed.Failed
-            Errors     = $r.Parsed.Errors
-            Skipped    = $r.Parsed.Skipped
-            ElapsedSec = $r.ElapsedSec
-            Failures   = @($r.Parsed.Failures)
+            Kind          = 'unit'
+            File          = $uRel
+            Status        = if ($ok) { 'PASS' } else { 'FAIL' }
+            Passed        = $r.Parsed.Passed
+            Total         = $r.Parsed.Total
+            Failed        = $r.Parsed.Failed
+            Errors        = $r.Parsed.Errors
+            Skipped       = $r.Parsed.Skipped
+            ElapsedSec    = $r.ElapsedSec
+            Failures      = @($r.Parsed.Failures)
+            PassedTestIds = @($r.Parsed.PassedTestIds)
         })
         Write-VcLog "  [new unit] ${uRel}: $(if ($ok) { 'PASS' } else { 'FAIL' }) ($($r.Parsed.Passed)/$($r.Parsed.Total), $($r.ElapsedSec)s)" $(if ($ok) { 'Green' } else { 'Red' })
     }
@@ -4028,6 +4159,7 @@ try {
             -BootstrapFile $(if ($needsTargetOverlay) { $reproBootstrap } else { '' }) `
             -OverrideAppDir $activeAppOverrideDir `
             -OverrideIntegrationTestsDir $activeIntegTestsOverrideDir `
+            -DenyIntegrationTestsRelPaths $activeIntegDenyRelPathsEnv `
             -DbNameForRun $TestDbName `
             -InstallPathForRun $vcInstallRel `
             -ConfigPathForRun $cfgPath `
@@ -4038,16 +4170,17 @@ try {
             & $snapshotVcBuildTestLogs "new-integ-$label"
         }
         $newTestsTargetResults.Add([PSCustomObject]@{
-            Kind       = 'integration'
-            File       = $iRel
-            Status     = if ($ok) { 'PASS' } else { 'FAIL' }
-            Passed     = $r.Parsed.Passed
-            Total      = $r.Parsed.Total
-            Failed     = $r.Parsed.Failed
-            Errors     = $r.Parsed.Errors
-            Skipped    = $r.Parsed.Skipped
-            ElapsedSec = $r.ElapsedSec
-            Failures   = @($r.Parsed.Failures)
+            Kind          = 'integration'
+            File          = $iRel
+            Status        = if ($ok) { 'PASS' } else { 'FAIL' }
+            Passed        = $r.Parsed.Passed
+            Total         = $r.Parsed.Total
+            Failed        = $r.Parsed.Failed
+            Errors        = $r.Parsed.Errors
+            Skipped       = $r.Parsed.Skipped
+            ElapsedSec    = $r.ElapsedSec
+            Failures      = @($r.Parsed.Failures)
+            PassedTestIds = @($r.Parsed.PassedTestIds)
         })
         Write-VcLog "  [new integ] ${iRel}: $(if ($ok) { 'PASS' } else { 'FAIL' }) ($($r.Parsed.Passed)/$($r.Parsed.Total), $($r.ElapsedSec)s)" $(if ($ok) { 'Green' } else { 'Red' })
     }
@@ -4164,6 +4297,7 @@ try {
                 -BootstrapFile $(if ($needsTargetOverlay -and -not $isUnitRepro) { $reproBootstrap } else { '' }) `
                 -OverrideAppDir $(if ($isUnitRepro) { '' } else { $activeAppOverrideDir }) `
                 -OverrideIntegrationTestsDir $(if ($isUnitRepro) { '' } else { $activeIntegTestsOverrideDir }) `
+                -DenyIntegrationTestsRelPaths $(if ($isUnitRepro) { '' } else { $activeIntegDenyRelPathsEnv }) `
                 -DbNameForRun $(if ($isUnitRepro) { '' } else { $TestDbName }) `
                 -InstallPathForRun $(if ($isUnitRepro) { '' } else { $vcInstallRel }) `
                 -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $repoRoot 'tests\integration\config-env.php' }) `
@@ -4211,6 +4345,7 @@ try {
         -BootstrapFile $(if ($needsTargetOverlay) { $reproBootstrap } else { (Join-Path $repoRoot 'vendor\autoload.php') }) `
         -OverrideAppDir $activeAppOverrideDir `
         -OverrideIntegrationTestsDir $activeIntegTestsOverrideDir `
+        -DenyIntegrationTestsRelPaths $activeIntegDenyRelPathsEnv `
         -WorkRunDir $runDir `
         -ExtraPhpArgs $extraPhpArgs
     Write-VcLog "[3/3] Affected Integration: $($affectedIntegSummary.Status) ($($affectedIntegSummary.Passed)/$($affectedIntegSummary.Total), failed=$($affectedIntegSummary.Failed), errors=$($affectedIntegSummary.Errors), wall=$($affectedIntegSummary.WallSec)s)" $(if ($affectedIntegSummary.Status -eq 'PASS' -or $affectedIntegSummary.Status -eq 'SKIPPED') { 'Green' } else { 'Red' })
@@ -4400,6 +4535,7 @@ try {
                             -BootstrapFile $(if ($isUnitRepro -and ($baseSha -eq $headSha)) { '' } else { $reproBootstrap }) `
                             -OverrideAppDir $(if ($isUnitRepro -and ($baseSha -eq $headSha)) { '' } else { $baseAppOverride }) `
                             -OverrideIntegrationTestsDir $(if ($isUnitRepro) { '' } else { $activeIntegTestsOverrideDir }) `
+                            -DenyIntegrationTestsRelPaths $(if ($isUnitRepro) { '' } else { $activeIntegDenyRelPathsEnv }) `
                             -DbNameForRun $(if ($isUnitRepro) { '' } else { $TestDbName }) `
                             -InstallPathForRun $(if ($isUnitRepro) { '' } else { $vcInstallRel }) `
                             -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $repoRoot 'tests\integration\config-env.php' }) `
@@ -4410,10 +4546,14 @@ try {
                     $baseFailedValid = $baseProof.ValidBaseFailure
                     $targetPassedValid = ($explicitReproTargetRun.ExitCode -eq 0) -and (-not $explicitReproTargetRun.Parsed.ParseError) -and ($explicitReproTargetRun.Parsed.Failed -eq 0) -and ($explicitReproTargetRun.Parsed.Errors -eq 0) -and ($explicitReproTargetRun.Parsed.Skipped -eq 0) -and ($explicitReproTargetRun.Parsed.Passed -gt 0)
                     $countParity = ($baseReproRun.Parsed.Total -eq $explicitReproTargetRun.Parsed.Total) -and ($baseReproRun.Parsed.Total -gt 0)
-                    $reproVerified = $baseFailedValid -and $targetPassedValid -and $countParity
+                    $reproTargetPassedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+                    foreach ($tpId in @($explicitReproTargetRun.Parsed.PassedTestIds)) { [void]$reproTargetPassedSet.Add([string]$tpId) }
+                    $reproBaseFaultIds = @($baseReproRun.Parsed.FaultTestIds)
+                    $faultParity = ($reproBaseFaultIds.Count -gt 0) -and (@($reproBaseFaultIds | Where-Object { -not $reproTargetPassedSet.Contains([string]$_) }).Count -eq 0)
+                    $reproVerified = $baseFailedValid -and $targetPassedValid -and $countParity -and $faultParity
                     if (-not $reproVerified) {
                         $reproSectionPass = $false
-                        if (-not $isUnitRepro -and (-not $baseFailedValid -or -not $countParity)) {
+                        if (-not $isUnitRepro -and (-not $baseFailedValid -or -not $countParity -or -not $faultParity)) {
                             & $snapshotVcBuildTestLogs 'repro-base'
                         }
                     }
@@ -4421,6 +4561,7 @@ try {
                     $explicitReproResult = [PSCustomObject]@{
                         TestPath         = $ReproTestPath
                         Filter           = $ReproFilter
+                        BaseExitCode     = $baseReproRun.ExitCode
                         BaseFailed       = $baseFailedValid
                         BaseErrorsOnly   = $baseProof.ErrorsOnlyOnBase
                         BaseTotal        = $baseReproRun.Parsed.Total
@@ -4428,6 +4569,7 @@ try {
                         BaseErrorCnt     = $baseReproRun.Parsed.Errors
                         BaseSkippedCnt   = $baseReproRun.Parsed.Skipped
                         BaseTimeSec      = $baseReproRun.ElapsedSec
+                        TargetExitCode   = $explicitReproTargetRun.ExitCode
                         TargetPassed     = $targetPassedValid
                         TargetPassedCnt  = $explicitReproTargetRun.Parsed.Passed
                         TargetFailedCnt  = $explicitReproTargetRun.Parsed.Failed
@@ -4436,6 +4578,8 @@ try {
                         TargetTotal      = $explicitReproTargetRun.Parsed.Total
                         TargetTimeSec    = $explicitReproTargetRun.ElapsedSec
                         CountParity      = $countParity
+                        FaultParity      = $faultParity
+                        BaseFaultTestIds = @($reproBaseFaultIds)
                         Verified         = $reproVerified
                         BaseFailures     = @($baseReproRun.Parsed.Failures)
                         TargetFailures   = @($explicitReproTargetRun.Parsed.Failures)
@@ -4445,8 +4589,13 @@ try {
 
                 if ($ProveNewTestsFailOnBase) {
                     $targetTotalByFile = @{}
+                    $targetPassedIdsByFile = @{}
                     foreach ($nrItem in $newTestsTargetResults) {
-                        $targetTotalByFile["$($nrItem.Kind):$($nrItem.File)"] = [int]$nrItem.Total
+                        $fKey = "$($nrItem.Kind):$($nrItem.File)"
+                        $targetTotalByFile[$fKey] = [int]$nrItem.Total
+                        $tSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+                        foreach ($tpId in @($nrItem.PassedTestIds)) { [void]$tSet.Add([string]$tpId) }
+                        $targetPassedIdsByFile[$fKey] = $tSet
                     }
                     for ($uIdx = 0; $uIdx -lt $changedUnitTests.Count; $uIdx++) {
                         $uRel = $changedUnitTests[$uIdx]
@@ -4461,9 +4610,18 @@ try {
                         $uProof = Test-VcBaseFailureProof -RunResult $rb -AllowError ([bool]$AllowUnfixedError) -ErrorPattern $ExpectedErrorPattern
                         $uTargetTotal = if ($targetTotalByFile.ContainsKey("unit:$uRel")) { [int]$targetTotalByFile["unit:$uRel"] } else { 0 }
                         $uCountParity = (-not $rb.Parsed.ParseError) -and ($rb.Parsed.Total -gt 0) -and ($rb.Parsed.Total -eq $uTargetTotal)
+                        $uBaseFaultIds = @($rb.Parsed.FaultTestIds)
+                        $uTargetPassedSet = if ($targetPassedIdsByFile.ContainsKey("unit:$uRel")) { $targetPassedIdsByFile["unit:$uRel"] } else { [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal) }
+                        $uFaultParity = if ($uProof.ValidBaseFailure) {
+                            ($uBaseFaultIds.Count -gt 0) -and (@($uBaseFaultIds | Where-Object { -not $uTargetPassedSet.Contains([string]$_) }).Count -eq 0)
+                        }
+                        else {
+                            ($uBaseFaultIds.Count -eq 0) -or (@($uBaseFaultIds | Where-Object { -not $uTargetPassedSet.Contains([string]$_) }).Count -eq 0)
+                        }
                         $newTestsBaseResults.Add([PSCustomObject]@{
                             Kind                = 'unit'
                             File                = $uRel
+                            ExitCode            = $rb.ExitCode
                             FailedOnBase        = $uProof.ValidBaseFailure
                             ErrorsOnlyOnBase    = $uProof.ErrorsOnlyOnBase
                             HasUnexpectedErrors = $uProof.HasUnexpectedErrors
@@ -4476,6 +4634,8 @@ try {
                             Total               = $rb.Parsed.Total
                             TargetTotal         = $uTargetTotal
                             CountParity         = $uCountParity
+                            FaultParity         = $uFaultParity
+                            BaseFaultTestIds    = @($uBaseFaultIds)
                             ElapsedSec          = $rb.ElapsedSec
                         })
                         $uStatusNote = if ($rb.Parsed.ParseError) {
@@ -4508,13 +4668,22 @@ try {
                         $baseIntegPhpUnitCfg = Join-Path $runDir "phpunit-base-integ-$lbl.xml"
                         $null = New-QaPhpUnitShardConfig -OutputPath $baseIntegPhpUnitCfg -RepoRoot $repoRoot -SuiteName "base-integ-$lbl" -TestFiles @($iFile)
                         $null = Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-                        $rb = Invoke-VcPhpUnitSingle -Label "base-integ-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @('-c', $baseIntegPhpUnitCfg) -JunitPath (Join-Path $runDir "junit-base-integ-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -OverrideIntegrationTestsDir $activeIntegTestsOverrideDir -DbNameForRun $TestDbName -InstallPathForRun $vcInstallRel -ConfigPathForRun (Join-Path $repoRoot 'tests\integration\config-env.php') -ExtraPhpArgs $extraPhpArgs
+                        $rb = Invoke-VcPhpUnitSingle -Label "base-integ-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @('-c', $baseIntegPhpUnitCfg) -JunitPath (Join-Path $runDir "junit-base-integ-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -OverrideIntegrationTestsDir $activeIntegTestsOverrideDir -DenyIntegrationTestsRelPaths $activeIntegDenyRelPathsEnv -DbNameForRun $TestDbName -InstallPathForRun $vcInstallRel -ConfigPathForRun (Join-Path $repoRoot 'tests\integration\config-env.php') -ExtraPhpArgs $extraPhpArgs
                         $iProof = Test-VcBaseFailureProof -RunResult $rb -AllowError ([bool]$AllowUnfixedError) -ErrorPattern $ExpectedErrorPattern
                         $iTargetTotal = if ($targetTotalByFile.ContainsKey("integration:$iRel")) { [int]$targetTotalByFile["integration:$iRel"] } else { 0 }
                         $iCountParity = (-not $rb.Parsed.ParseError) -and ($rb.Parsed.Total -gt 0) -and ($rb.Parsed.Total -eq $iTargetTotal)
+                        $iBaseFaultIds = @($rb.Parsed.FaultTestIds)
+                        $iTargetPassedSet = if ($targetPassedIdsByFile.ContainsKey("integration:$iRel")) { $targetPassedIdsByFile["integration:$iRel"] } else { [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal) }
+                        $iFaultParity = if ($iProof.ValidBaseFailure) {
+                            ($iBaseFaultIds.Count -gt 0) -and (@($iBaseFaultIds | Where-Object { -not $iTargetPassedSet.Contains([string]$_) }).Count -eq 0)
+                        }
+                        else {
+                            ($iBaseFaultIds.Count -eq 0) -or (@($iBaseFaultIds | Where-Object { -not $iTargetPassedSet.Contains([string]$_) }).Count -eq 0)
+                        }
                         $newTestsBaseResults.Add([PSCustomObject]@{
                             Kind                = 'integration'
                             File                = $iRel
+                            ExitCode            = $rb.ExitCode
                             FailedOnBase        = $iProof.ValidBaseFailure
                             ErrorsOnlyOnBase    = $iProof.ErrorsOnlyOnBase
                             HasUnexpectedErrors = $iProof.HasUnexpectedErrors
@@ -4527,6 +4696,8 @@ try {
                             Total               = $rb.Parsed.Total
                             TargetTotal         = $iTargetTotal
                             CountParity         = $iCountParity
+                            FaultParity         = $iFaultParity
+                            BaseFaultTestIds    = @($iBaseFaultIds)
                             ElapsedSec          = $rb.ElapsedSec
                         })
                         $iStatusNote = if ($rb.Parsed.ParseError) {
@@ -4551,7 +4722,7 @@ try {
                             'NO VALID FAILURE'
                         }
                         Write-VcLog "  [base new-integ] ${iRel}: failed=$($rb.Parsed.Failed), errors=$($rb.Parsed.Errors), skipped=$($rb.Parsed.Skipped), total=$($rb.Parsed.Total)/$iTargetTotal (parity=$iCountParity) -> $iStatusNote ($($rb.ElapsedSec)s)" $(if ($iProof.ValidBaseFailure -and $iCountParity) { 'Green' } elseif ($rb.Parsed.ParseError -or $iProof.HasSkippedOnBase -or ($iProof.ErrorsOnlyOnBase -and -not ($AllowUnfixedError -and $iProof.ErrorPatternMatched)) -or $iProof.HasUnexpectedErrors -or (-not $iCountParity)) { 'Red' } else { 'Yellow' })
-                        if (-not $iProof.ValidBaseFailure -or -not $iCountParity) {
+                        if (-not $iProof.ValidBaseFailure -or -not $iCountParity -or -not $iFaultParity) {
                             & $snapshotVcBuildTestLogs "base-integ-$lbl"
                         }
                     }
