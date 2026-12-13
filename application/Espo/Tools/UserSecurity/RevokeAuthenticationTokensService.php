@@ -34,6 +34,7 @@ use Espo\Core\Di\EntityManagerAware;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\OAuthServer\Record\RevokeService;
 
 /**
@@ -59,11 +60,17 @@ class RevokeAuthenticationTokensService implements EntityManagerAware
             if ($this->entityManager !== null) {
                 // Canonical User -> AuthToken -> AC -> RT -> AT lock order ensures atomic
                 // AuthToken + OAuth2 revocation and blocks concurrent authorizeComplete().
-                $this->entityManager
-                    ->getRDBRepositoryByClass(User::class)
+                $lockQuery = SelectBuilder::create()
+                    ->from(User::ENTITY_TYPE)
                     ->select([Attribute::ID])
                     ->where([Attribute::ID => $userId])
+                    ->withDeleted()
                     ->forUpdate()
+                    ->build();
+
+                $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->clone($lockQuery)
                     ->findOne();
             }
 

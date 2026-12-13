@@ -161,6 +161,7 @@ class Wave192AuditFixesTest extends TestCase
         $victim->method('getId')->willReturn('acc-victim');
 
         $acl = $this->createMock(Acl::class);
+        $acl->method('checkField')->willReturn(true);
         $acl->method('tryCheck')->willReturnCallback(static fn (mixed $subject): bool => $subject !== $victim);
 
         $target = $this->createMock(Entity::class);
@@ -199,7 +200,21 @@ class Wave192AuditFixesTest extends TestCase
         $repo->method('where')->willReturn($rdbSb);
         $repo->method('clone')->willReturn($rdbSb);
 
+        $accountDefs = \Espo\ORM\Defs\EntityDefs::fromRaw([
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+            ],
+            'fields' => [
+                'name' => ['type' => 'varchar'],
+            ],
+            'relations' => [],
+        ], 'Account');
+        $defs = $this->createMock(\Espo\ORM\Defs::class);
+        $defs->method('tryGetEntity')->with('Account')->willReturn($accountDefs);
+
         $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
         $em->method('getRDBRepository')->with('Account')->willReturn($repo);
 
         $finder = new DuplicateFinder($em, $sbf, $this->createMock(WhereBuilderFactory::class));

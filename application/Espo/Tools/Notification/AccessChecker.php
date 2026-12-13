@@ -1126,6 +1126,10 @@ class AccessChecker
         string $entityType,
         AclManager $aclManager,
     ): bool {
+        if (!$aclManager->checkReadAll($user, $entityType)) {
+            return false;
+        }
+
         if ($user->isSuperAdmin() && $user->isEffectiveAdmin() && !$user->isPortal()) {
             return true;
         }
@@ -1144,7 +1148,7 @@ class AccessChecker
             return false;
         }
 
-        return $aclManager->checkReadAll($user, $entityType);
+        return true;
     }
 
     private function hasMandatoryAccessControlFilter(string $entityType): bool

@@ -94,6 +94,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
     private ?InjectableFactory $injectableFactory = null;
     private ?Acl $activeAcl = null;
     private ?string $activeAclUserId = null;
+    private ?User $activeUser = null;
 
     /** @var string[] */
     private array $noGroupAttributes = [
@@ -219,14 +220,17 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
     {
         $prevAcl = $this->activeAcl;
         $prevUserId = $this->activeAclUserId;
+        $prevUser = $this->activeUser;
         $this->activeAcl = $this->resolveUserAcl($user);
         $this->activeAclUserId = $user->getId();
+        $this->activeUser = $user;
 
         try {
             return $fn();
         } finally {
             $this->activeAcl = $prevAcl;
             $this->activeAclUserId = $prevUserId;
+            $this->activeUser = $prevUser;
         }
     }
 
@@ -1599,6 +1603,9 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         $resolverKey = $isPortalAcl
             ? 'portalAccessControlFilterResolverClassName'
             : 'accessControlFilterResolverClassName';
+        $checkerKey = $isPortalAcl
+            ? 'portalAccessCheckerClassName'
+            : 'accessCheckerClassName';
 
         foreach ($scopes as $scope => $item) {
             if (
@@ -1631,11 +1638,12 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             $hasSelectFilterMap = !empty($this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap']));
             $hasSelectMandatory = !empty($this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap', 'mandatory']));
             $hasSelectResolver = !empty($this->metadata->get(['selectDefs', $scope, $resolverKey]));
+            $hasCustomAccessChecker = !empty($this->metadata->get(['aclDefs', $scope, $checkerKey]));
 
             if ($level === Table::LEVEL_ALL) {
                 if (
                     ($scope === User::ENTITY_TYPE && !$isSuperAdmin) ||
-                    (!$isAdmin && $hasSelectMandatory)
+                    (!$isSuperAdmin && ($hasSelectMandatory || $hasSelectResolver || $hasCustomAccessChecker))
                 ) {
                     $restricted[] = $scope;
                 }
@@ -1644,7 +1652,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             }
 
             if ($level === Table::LEVEL_NO) {
-                if (!$isAdmin && ($hasSelectResolver || $hasSelectFilterMap)) {
+                if (!$isSuperAdmin && ($hasSelectResolver || $hasSelectFilterMap)) {
                     $restricted[] = $scope;
                 }
 
@@ -2984,7 +2992,10 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             return $acl->tryCheck($record, Table::ACTION_READ);
         }
 
-        return $this->canReadMissingRecord($entityType);
+        return $this->canReadMissingRecordInCurrentAcl(
+            $entityType,
+            $viewer ?? $this->activeUser ?? $this->currentUser
+        );
     }
 
     /**
@@ -2992,60 +3003,68 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
      */
     public function canReadMissingRecord(string $entityType, ?User $user = null): bool
     {
-        $effectiveUser = $user ?? $this->currentUser;
+        $effectiveUser = $user ?? $this->activeUser ?? $this->currentUser;
 
-        $check = function () use ($entityType, $effectiveUser): bool {
-            $acl = $this->getAcl();
+        if ($user !== null) {
+            return $this->withUserAcl(
+                $user,
+                fn (): bool => $this->canReadMissingRecordInCurrentAcl($entityType, $effectiveUser)
+            );
+        }
 
-            if (!$this->canReadScope($entityType)) {
-                return false;
-            }
+        return $this->canReadMissingRecordInCurrentAcl($entityType, $effectiveUser);
+    }
 
-            if ($acl->getLevel($entityType, Table::ACTION_READ) !== Table::LEVEL_ALL) {
-                return false;
-            }
+    private function canReadMissingRecordInCurrentAcl(string $entityType, ?User $effectiveUser): bool
+    {
+        $acl = $this->getAcl();
 
-            $isSuperAdmin = $effectiveUser !== null &&
-                $effectiveUser->isSuperAdmin() &&
-                $effectiveUser->isEffectiveAdmin() &&
-                !$effectiveUser->isPortal() &&
-                $acl->checkAdmin();
+        if (!$this->canReadScope($entityType)) {
+            return false;
+        }
 
-            if ($isSuperAdmin) {
-                return true;
-            }
+        if ($acl->getLevel($entityType, Table::ACTION_READ) !== Table::LEVEL_ALL) {
+            return false;
+        }
 
-            if ($entityType === User::ENTITY_TYPE) {
-                return false;
-            }
+        $isSuperAdmin = $effectiveUser !== null &&
+            $effectiveUser->isSuperAdmin() &&
+            $effectiveUser->isEffectiveAdmin() &&
+            !$effectiveUser->isPortal() &&
+            $acl->checkAdmin();
 
-            if (!empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']))) {
-                return false;
-            }
+        if ($isSuperAdmin) {
+            return true;
+        }
 
-            if ($effectiveUser === null) {
-                if (
-                    !empty($this->metadata->get(['aclDefs', $entityType, 'accessCheckerClassName'])) ||
-                    !empty($this->metadata->get(['aclDefs', $entityType, 'portalAccessCheckerClassName']))
-                ) {
-                    return false;
-                }
+        if ($entityType === User::ENTITY_TYPE) {
+            return false;
+        }
 
-                return true;
-            }
+        if (!empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']))) {
+            return false;
+        }
 
-            $checkerKey = $effectiveUser->isPortal()
-                ? 'portalAccessCheckerClassName'
-                : 'accessCheckerClassName';
-
-            if (!empty($this->metadata->get(['aclDefs', $entityType, $checkerKey]))) {
+        if ($effectiveUser === null) {
+            if (
+                !empty($this->metadata->get(['aclDefs', $entityType, 'accessCheckerClassName'])) ||
+                !empty($this->metadata->get(['aclDefs', $entityType, 'portalAccessCheckerClassName']))
+            ) {
                 return false;
             }
 
             return true;
-        };
+        }
 
-        return $user !== null ? $this->withUserAcl($user, $check) : $check();
+        $checkerKey = $effectiveUser->isPortal()
+            ? 'portalAccessCheckerClassName'
+            : 'accessCheckerClassName';
+
+        if (!empty($this->metadata->get(['aclDefs', $entityType, $checkerKey]))) {
+            return false;
+        }
+
+        return true;
     }
 
     private function canReadNote(Note $note): bool

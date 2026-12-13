@@ -35,14 +35,20 @@ use Espo\Core\Authentication\Jwt\Exceptions\SignatureNotVerified;
 use Espo\Core\Authentication\Jwt\Token;
 use Espo\Core\Authentication\Jwt\Validator;
 use Espo\Core\Authentication\Oidc\UserProvider\UserRepository;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Utils\Log;
+use Espo\Tools\UserSecurity\RevokeAuthenticationTokensService;
 use stdClass;
 
 /**
  * @todo Use a token-sessionId map to retrieve tokens. Send sid claim in id_token.
  */
-class BackchannelLogout
+class BackchannelLogout implements InjectableFactoryAware
 {
+    private ?InjectableFactory $injectableFactory = null;
+    private ?RevokeAuthenticationTokensService $revokeAuthenticationTokensService = null;
+
     public function __construct(
         private Log $log,
         private Validator $validator,
@@ -51,6 +57,12 @@ class BackchannelLogout
         private UserRepository $userRepository,
         private AuthTokenManager $authTokenManager,
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+        $this->revokeAuthenticationTokensService = null;
+    }
 
     /**
      * @throws SignatureNotVerified
@@ -84,6 +96,15 @@ class BackchannelLogout
         $user = $this->userRepository->findByUsername($username);
 
         if (!$user) {
+            return;
+        }
+
+        if ($this->injectableFactory !== null) {
+            $this->revokeAuthenticationTokensService ??= $this->injectableFactory->create(
+                RevokeAuthenticationTokensService::class
+            );
+            $this->revokeAuthenticationTokensService->revokeAll($user->getId());
+
             return;
         }
 

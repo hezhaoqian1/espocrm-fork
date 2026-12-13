@@ -529,6 +529,12 @@ class StreamApiAccessTest extends BaseTestCase
             User::FIELD_TYPE => User::TYPE_ADMIN,
         ]);
 
+        $superAdminUser = $this->createUser([
+            User::FIELD_USER_NAME => 'pin-super-admin',
+            'lastName' => 'SuperAdmin',
+            User::FIELD_TYPE => User::TYPE_SUPER_ADMIN,
+        ]);
+
         $this->createUser('pin-no-stream', [
             Role::FIELD_DATA => [
                 Account::ENTITY_TYPE => [
@@ -650,6 +656,13 @@ class StreamApiAccessTest extends BaseTestCase
             ->setIsPinned(true);
         $em->saveEntity($documentPinnedNote, [SaveOption::SKIP_HOOKS => true, SaveOption::SILENT => true]);
 
+        $superAdminParentNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($superAdminUser)
+            ->setPost('Super-admin parent post')
+            ->setIsPinned(false);
+        $em->saveEntity($superAdminParentNote, [SaveOption::SKIP_HOOKS => true, SaveOption::SILENT => true]);
+
         // 1. User with edit=all but stream=no must receive Forbidden for both pin and unpin.
         $this->authenticate('pin-no-stream');
 
@@ -688,9 +701,9 @@ class StreamApiAccessTest extends BaseTestCase
             'No parent edit access.'
         );
 
-        // 3. Invalid parentType, non-RDB (Preferences), Settings, and non-stream (Note/Document) parents
-        //    must return Forbidden (never 500 or 200) even for Admin.
-        $this->authenticate('pin-admin');
+        // 3a. Invalid parentType, non-RDB (Preferences), Settings, and non-stream (Note/Document) parents
+        //     must return Forbidden (never 500 or 200) even for Super-Admin (passing checkEntityRead).
+        $this->authenticate('pin-super-admin');
 
         $this->assertForbidden(
             fn () => $this->getInjectableFactory()
@@ -769,6 +782,66 @@ class StreamApiAccessTest extends BaseTestCase
                 ->create(DeleteNotePin::class)
                 ->process($this->createRequest('DELETE', routeParams: ['id' => $documentPinnedNote->getId()])),
             'Document (no stream) parent must throw Forbidden instead of 200 on unpin.',
+            'No parent stream.'
+        );
+
+        // 3b. Regular Admin must NOT bypass Note::checkEntityRead() on invalid/non-RDB or super-admin parents,
+        //     and must still receive Forbidden('No parent stream.') on valid-RDB non-stream parents.
+        $this->authenticate('pin-admin');
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostNotePin::class)
+                ->process($this->createRequest('POST', routeParams: ['id' => $orphanNote->getId()])),
+            'Regular admin must fail Note::checkEntityRead on invalid parentType.',
+            'No read access.'
+        );
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(DeleteNotePin::class)
+                ->process($this->createRequest('DELETE', routeParams: ['id' => $orphanPinnedNote->getId()])),
+            'Regular admin must fail Note::checkEntityRead on invalid parentType unpin.',
+            'No read access.'
+        );
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostNotePin::class)
+                ->process($this->createRequest('POST', routeParams: ['id' => $settingsNote->getId()])),
+            'Regular admin must fail Note::checkEntityRead on Settings parent.',
+            'No read access.'
+        );
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostNotePin::class)
+                ->process($this->createRequest('POST', routeParams: ['id' => $preferencesNote->getId()])),
+            'Regular admin must fail Note::checkEntityRead on Preferences parent.',
+            'No read access.'
+        );
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostNotePin::class)
+                ->process($this->createRequest('POST', routeParams: ['id' => $superAdminParentNote->getId()])),
+            'Regular admin must fail Note::checkEntityRead on super-admin User parent.',
+            'No read access.'
+        );
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostNotePin::class)
+                ->process($this->createRequest('POST', routeParams: ['id' => $nonStreamParentNote->getId()])),
+            'Regular admin on valid-RDB non-stream Note parent must get No parent stream.',
+            'No parent stream.'
+        );
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostNotePin::class)
+                ->process($this->createRequest('POST', routeParams: ['id' => $documentNote->getId()])),
+            'Regular admin on valid-RDB non-stream Document parent must get No parent stream.',
             'No parent stream.'
         );
 

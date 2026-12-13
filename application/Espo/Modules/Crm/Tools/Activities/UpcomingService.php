@@ -138,6 +138,7 @@ class UpcomingService
         }
 
         $queryList = [];
+        $activeEntityTypeList = [];
 
         foreach ($entityTypeList as $entityType) {
             if (
@@ -156,6 +157,7 @@ class UpcomingService
                 continue;
             }
 
+            $activeEntityTypeList[] = $entityType;
             $queryList[] = $this->getEntityTypeQuery($entityType, $user, $futureDays, $params->includeShared);
         }
 
@@ -200,7 +202,7 @@ class UpcomingService
             return RecordCollection::create($collection, 0);
         }
 
-        $hasCustomAccessChecker = $this->hasCustomRestrictingAccessChecker($entityTypeList);
+        $hasCustomAccessChecker = $this->hasCustomRestrictingAccessChecker($activeEntityTypeList);
 
         if ($maxSize === 0) {
             /** @var array<string, true> $seenKeys */
@@ -389,6 +391,11 @@ class UpcomingService
             return RecordCollection::create($collection, $effectiveTotal);
         }
 
+        if ($offset >= self::MAX_DIRECT_HYDRATION_BUDGET) {
+            /** @var RecordCollection<Entity> */
+            return RecordCollection::create($collection, RecordCollection::TOTAL_HAS_NO_MORE);
+        }
+
         /** @var array<string, true> $seenKeys */
         $seenKeys = [];
         $targetReadable = $offset + $maxSize + 1;
@@ -475,10 +482,16 @@ class UpcomingService
 
         if ($reachedEnd) {
             $effectiveTotal = $seenReadable;
-        } elseif ($hasMoreReadable || count($collection) > 0) {
+        } elseif ($hasMoreReadable) {
             $effectiveTotal = count($collection) > 0
                 ? RecordCollection::TOTAL_HAS_MORE
                 : ($seenReadable > 0 ? RecordCollection::TOTAL_HAS_NO_MORE : 0);
+        } elseif (
+            count($collection) > 0 &&
+            ($offset + count($collection)) < self::MAX_DIRECT_HYDRATION_BUDGET &&
+            $hydratedCount < self::MAX_DIRECT_HYDRATION_BUDGET
+        ) {
+            $effectiveTotal = RecordCollection::TOTAL_HAS_MORE;
         } else {
             $effectiveTotal = $seenReadable > 0 ? RecordCollection::TOTAL_HAS_NO_MORE : 0;
         }
@@ -505,6 +518,12 @@ class UpcomingService
                 $checkerClass !== '' &&
                 !in_array($checkerClass, $sqlAlignedBuiltInCheckers, true)
             ) {
+                return true;
+            }
+
+            $ownershipCheckerClass = $this->metadata->get(['aclDefs', $entityType, 'ownershipCheckerClassName']);
+
+            if (is_string($ownershipCheckerClass) && $ownershipCheckerClass !== '') {
                 return true;
             }
         }

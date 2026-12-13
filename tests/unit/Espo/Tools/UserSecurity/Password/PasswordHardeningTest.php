@@ -939,12 +939,14 @@ class PasswordHardeningTest extends TestCase
         $accessRepo = $makeRepo(AccessToken::ENTITY_TYPE, $accessToken, AccessToken::FIELD_USER);
 
         $adminUserBuilder = $this->createMock(RDBSelectBuilder::class);
-        $adminUserBuilder->method('where')->willReturnSelf();
-        $adminUserBuilder->method('order')->with(Attribute::ID)->willReturnSelf();
-        $adminUserBuilder->expects($this->once())->method('forUpdate')->willReturnSelf();
         $adminUserBuilder->expects($this->once())->method('find')->willReturn(new EntityCollection([], User::ENTITY_TYPE));
         $adminUserRepo = $this->createMock(RDBRepository::class);
-        $adminUserRepo->method('select')->with([Attribute::ID])->willReturn($adminUserBuilder);
+        $adminUserRepo->expects($this->once())
+            ->method('clone')
+            ->with($this->callback(static function (\Espo\ORM\Query\Select $q): bool {
+                return $q->isForUpdate() && (bool) ($q->getRaw()['withDeleted'] ?? false);
+            }))
+            ->willReturn($adminUserBuilder);
 
         $txManager = $this->createMock(TransactionManager::class);
         $txManager->expects($this->once())->method('run')->willReturnCallback(fn (callable $fn): mixed => $fn());

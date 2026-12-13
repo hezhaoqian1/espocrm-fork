@@ -112,7 +112,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
      */
     public function checkEntityRead(User $user, Entity $entity, ScopeData $data): bool
     {
-        if ($user->isEffectiveAdmin()) {
+        if ($user->isSuperAdmin() && $user->isEffectiveAdmin() && !$user->isPortal()) {
             return true;
         }
 
@@ -153,8 +153,19 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                 return false;
             }
 
-            return $this->aclManager->tryCheck($user, $parent, Table::ACTION_READ) &&
-                $this->aclManager->tryCheck($user, $parent, Table::ACTION_STREAM);
+            if (!$this->aclManager->tryCheck($user, $parent, Table::ACTION_READ)) {
+                return false;
+            }
+
+            if ($user->isEffectiveAdmin() && !$user->isPortal()) {
+                return true;
+            }
+
+            return $this->aclManager->tryCheck($user, $parent, Table::ACTION_STREAM);
+        }
+
+        if ($user->isEffectiveAdmin() && !$user->isPortal()) {
+            return true;
         }
 
         if ($noteType !== Note::TYPE_POST) {

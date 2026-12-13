@@ -217,8 +217,20 @@ class Wave198AuditFixesTest extends TestCase
             ->with($userB)
             ->willReturn($restrictedAcl);
 
+        $contactDefsBatch = EntityDefs::fromRaw([
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'secretTaxId' => ['type' => Entity::VARCHAR],
+            ],
+            'fields' => [
+                'name' => ['type' => 'varchar'],
+                'secretTaxId' => ['type' => 'varchar'],
+            ],
+            'relations' => [],
+        ], 'Contact');
         $defs = $this->createMock(Defs::class);
-        $defs->method('tryGetEntity')->willReturn(null);
+        $defs->method('tryGetEntity')->with('Contact')->willReturn($contactDefsBatch);
 
         $em = $this->createMock(EntityManager::class);
         $em->method('getDefs')->willReturn($defs);

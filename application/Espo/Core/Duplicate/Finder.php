@@ -30,13 +30,17 @@
 namespace Espo\Core\Duplicate;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Di;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\InjectableFactory;
+use Espo\Core\Portal\AclManager as PortalAclManager;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Entities\User;
 use Espo\ORM\Collection;
 use Espo\ORM\Entity;
@@ -50,7 +54,7 @@ use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
 use RuntimeException;
 
-class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
+class Finder implements Di\InjectableFactoryAware, Di\AclManagerAware, Di\AclAware, Di\UserAware
 {
     private const LIMIT = 5;
     private const int ACL_SCAN_BATCH_SIZE = 20;
@@ -59,9 +63,12 @@ class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
     /** @var array<string, ?WhereBuilder<Entity>> */
     private array $whereBuilderMap = [];
 
+    private ?InjectableFactory $injectableFactory = null;
+    private ?UserAclManagerProvider $userAclManagerProvider = null;
     private ?AclManager $aclManager = null;
     private ?User $user = null;
     private ?Acl $acl = null;
+    private bool $aclResolutionFailed = false;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -69,24 +76,68 @@ class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
         private WhereBuilderFactory $whereBuilderFactory
     ) {}
 
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+        $this->userAclManagerProvider = null;
+
+        if ($this->user !== null) {
+            $this->setUser($this->user);
+        }
+    }
+
     public function setAclManager(AclManager $aclManager): void
     {
         $this->aclManager = $aclManager;
-    }
 
-    public function setUser(User $user): void
-    {
-        $this->user = $user;
-        $this->acl = $this->aclManager !== null
-            ? $this->aclManager->createUserAcl($user)
-            : null;
-        $this->whereBuilderMap = [];
+        if ($this->user !== null) {
+            $this->setUser($this->user);
+        }
     }
 
     public function setAcl(Acl $acl): void
     {
         $this->acl = $acl;
+        $this->aclResolutionFailed = false;
         $this->whereBuilderMap = [];
+    }
+
+    public function setUser(User $user): void
+    {
+        $this->user = $user;
+        $this->aclResolutionFailed = false;
+        $this->whereBuilderMap = [];
+
+        if ($this->injectableFactory !== null) {
+            try {
+                $this->userAclManagerProvider ??= $this->injectableFactory->create(UserAclManagerProvider::class);
+                $userAclManager = $this->userAclManagerProvider->get($user);
+                $this->acl = $userAclManager->createUserAcl($user);
+
+                return;
+            } catch (NotAvailable) {
+                $this->acl = null;
+                $this->aclResolutionFailed = true;
+
+                return;
+            }
+        }
+
+        if ($this->aclManager !== null) {
+            if ($user->isPortal() && !$this->aclManager instanceof PortalAclManager) {
+                $this->acl = null;
+                $this->aclResolutionFailed = true;
+
+                return;
+            }
+
+            $this->acl = $this->aclManager->createUserAcl($user);
+
+            return;
+        }
+
+        $this->acl = null;
+        $this->aclResolutionFailed = true;
     }
 
     /**
@@ -94,6 +145,10 @@ class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
      */
     public function check(Entity $entity): bool
     {
+        if ($this->aclResolutionFailed || ($this->user !== null && $this->acl === null)) {
+            return false;
+        }
+
         $where = $this->getWhere($entity);
 
         if (!$where) {
@@ -110,6 +165,10 @@ class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
      */
     public function find(Entity $entity): ?Collection
     {
+        if ($this->aclResolutionFailed || ($this->user !== null && $this->acl === null)) {
+            return null;
+        }
+
         $where = $this->getWhere($entity);
 
         if (!$where) {
@@ -124,6 +183,10 @@ class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
      */
     public function checkByWhere(Entity $entity, WhereItem $where): bool
     {
+        if ($this->aclResolutionFailed || ($this->user !== null && $this->acl === null)) {
+            return false;
+        }
+
         $entityType = $entity->getEntityType();
 
         if ($this->acl !== null && $this->hasForbiddenWhereAttribute($entityType, $where)) {
@@ -156,6 +219,10 @@ class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
      */
     public function findByWhere(Entity $entity, WhereItem $where): ?Collection
     {
+        if ($this->aclResolutionFailed || ($this->user !== null && $this->acl === null)) {
+            return null;
+        }
+
         $entityType = $entity->getEntityType();
 
         if ($this->acl !== null && $this->hasForbiddenWhereAttribute($entityType, $where)) {
@@ -410,7 +477,17 @@ class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
 
                         continue;
                     }
+
+                    if (!$this->isSafeLeafWhereValue($value)) {
+                        return true;
+                    }
+
+                    continue;
                 }
+            } elseif (!is_array($value) && !$value instanceof WhereItem) {
+                // Integer-keyed raw ORM complex expression strings (e.g. [0 => "EQUAL:(secret, 'x')"])
+                // are compiled directly by BaseQueryComposer — fail closed.
+                return true;
             }
 
             if (is_array($value) || $value instanceof WhereItem) {
@@ -426,10 +503,31 @@ class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
                 ) {
                     return true;
                 }
+            } else {
+                return true;
             }
         }
 
         return false;
+    }
+
+    private function isSafeLeafWhereValue(mixed $value): bool
+    {
+        if ($value === null || is_scalar($value)) {
+            return true;
+        }
+
+        if (!is_array($value)) {
+            return false;
+        }
+
+        foreach ($value as $item) {
+            if ($item !== null && !is_scalar($item)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -493,6 +591,10 @@ class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
     ): bool {
         assert($this->acl !== null);
 
+        if ($entityDefs === null) {
+            return true;
+        }
+
         if (str_contains($attr, '.')) {
             [$prefix, $subAttr] = explode('.', $attr, 2);
 
@@ -514,6 +616,10 @@ class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
             }
 
             if ($prefix === 'emailAddresses') {
+                if (!in_array($subAttr, [Attribute::ID, 'name', 'lower'], true)) {
+                    return true;
+                }
+
                 return in_array('emailAddresses', $forbiddenLinks, true) ||
                     in_array('emailAddress', $forbiddenFields, true) ||
                     in_array('emailAddress', $forbiddenAttrs, true) ||
@@ -521,6 +627,10 @@ class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
             }
 
             if ($prefix === 'phoneNumbers') {
+                if (!in_array($subAttr, [Attribute::ID, 'name', 'numeric'], true)) {
+                    return true;
+                }
+
                 return in_array('phoneNumbers', $forbiddenLinks, true) ||
                     in_array('phoneNumber', $forbiddenFields, true) ||
                     in_array('phoneNumber', $forbiddenAttrs, true) ||
@@ -533,10 +643,6 @@ class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
                 in_array($prefix . 'Id', $forbiddenAttrs, true)
             ) {
                 return true;
-            }
-
-            if ($entityDefs === null) {
-                return false;
             }
 
             if (!$entityDefs->hasRelation($prefix)) {
@@ -555,6 +661,12 @@ class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
                 return true;
             }
 
+            $foreignDefs = $this->entityManager->getDefs()->tryGetEntity($foreignType);
+
+            if ($foreignDefs === null) {
+                return true;
+            }
+
             if ($subAttr === Attribute::ID) {
                 return false;
             }
@@ -569,16 +681,20 @@ class Finder implements Di\AclManagerAware, Di\UserAware, Di\AclAware
                 $this->acl->getScopeForbiddenAttributeList($foreignType),
                 $this->acl->getScopeForbiddenFieldList($foreignType),
                 $this->acl->getScopeForbiddenLinkList($foreignType),
-                $this->entityManager->getDefs()->tryGetEntity($foreignType),
+                $foreignDefs,
                 $depth + 1
             );
+        }
+
+        if ($attr !== Attribute::ID && !$entityDefs->hasAttribute($attr)) {
+            return true;
         }
 
         if (in_array($attr, $forbiddenAttrs, true) || in_array($attr, $forbiddenFields, true)) {
             return true;
         }
 
-        if ($entityDefs !== null && $entityDefs->hasField($attr) && !$this->acl->checkField($entityType, $attr, Table::ACTION_READ)) {
+        if ($entityDefs->hasField($attr) && !$this->acl->checkField($entityType, $attr, Table::ACTION_READ)) {
             return true;
         }
 

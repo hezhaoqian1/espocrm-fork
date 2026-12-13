@@ -236,6 +236,13 @@ class Wave195AuditFixesTest extends TestCase
 
         $userRepo = $this->createMock(RDBRepository::class);
         $userRepo->method('select')->with([Attribute::ID])->willReturn($userSb);
+        $userRepo->method('clone')->willReturnCallback(function (Select $query) use (&$lockOrder, $userSb): RDBSelectBuilder {
+            if ($query->isForUpdate()) {
+                $lockOrder[] = 'User:FOR_UPDATE';
+            }
+
+            return $userSb;
+        });
 
         $makeTokenRepo = function (string $label, string $entityType) use (&$lockOrder): RDBRepository {
             $sb = $this->createMock(RDBSelectBuilder::class);
@@ -365,8 +372,18 @@ class Wave195AuditFixesTest extends TestCase
             static fn (mixed $subject): bool => $subject instanceof Entity && $subject->getId() === 'acc-06'
         );
 
+        $accountDefs = EntityDefs::fromRaw([
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+            ],
+            'fields' => [
+                'name' => ['type' => 'varchar'],
+            ],
+            'relations' => [],
+        ], 'Account');
         $defs = $this->createMock(Defs::class);
-        $defs->method('tryGetEntity')->willReturn(null);
+        $defs->method('tryGetEntity')->with('Account')->willReturn($accountDefs);
 
         $ormSb = (new OrmSelectBuilder())->from('Account');
         $coreSb = $this->createMock(CoreSelectBuilder::class);

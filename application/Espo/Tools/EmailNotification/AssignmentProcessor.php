@@ -171,9 +171,13 @@ class AssignmentProcessor
             $this->languageFactory->create($prefLang) :
             $this->language;
 
+        $canReadAssigner =
+            $this->aclManager->tryCheck($user, $assignerUser, Table::ACTION_READ) &&
+            $this->canReadEntityName($user, User::ENTITY_TYPE);
+
         $templateData = [
             'userName' => $user->get(Field::NAME),
-            'assignerUserName' => $assignerUser->get(Field::NAME),
+            'assignerUserName' => $canReadAssigner ? $assignerUser->get(Field::NAME) : '',
             'recordUrl' => $recordUrl,
             'entityType' => $userLanguage->translateLabel($entity->getEntityType(), 'scopeNames'),
         ];
@@ -250,7 +254,7 @@ class AssignmentProcessor
             if (
                 !$parentEntity ||
                 !$this->aclManager->tryCheck($user, $parentEntity, Table::ACTION_READ) ||
-                !$this->aclManager->checkField($user, $parentType, Field::NAME)
+                !$this->canReadEntityName($user, $parentType)
             ) {
                 $entity->clear($field . 'Name');
 
@@ -259,5 +263,29 @@ class AssignmentProcessor
 
             $entity->loadParentNameField($field);
         }
+    }
+
+    private function canReadEntityName(User $user, string $entityType): bool
+    {
+        if (!$this->aclManager->checkField($user, $entityType, Field::NAME, Table::ACTION_READ)) {
+            return false;
+        }
+
+        if (
+            $entityType === Email::ENTITY_TYPE &&
+            !$this->aclManager->checkField($user, $entityType, 'subject', Table::ACTION_READ)
+        ) {
+            return false;
+        }
+
+        if ($this->metadata->get(['entityDefs', $entityType, 'fields', Field::NAME, 'type']) === FieldType::PERSON_NAME) {
+            foreach (['salutationName', 'firstName', 'middleName', 'lastName'] as $part) {
+                if (!$this->aclManager->checkField($user, $entityType, $part, Table::ACTION_READ)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 }

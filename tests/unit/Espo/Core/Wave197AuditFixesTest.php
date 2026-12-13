@@ -505,6 +505,13 @@ class Wave197AuditFixesTest extends TestCase
         $userForUpdateSb->method('findOne')->willReturn(null);
         $userForUpdateRepo = $this->createMock(RDBRepository::class);
         $userForUpdateRepo->method('select')->willReturn($userForUpdateSb);
+        $userForUpdateRepo->method('clone')->willReturnCallback(static function (\Espo\ORM\Query\Select $query) use (&$revokeEvents, $userForUpdateSb): RDBSelectBuilder {
+            if ($query->isForUpdate()) {
+                $revokeEvents[] = 'user_for_update';
+            }
+
+            return $userForUpdateSb;
+        });
 
         $txRevoke = $this->createMock(TransactionManager::class);
         $txRevoke->expects($this->once())->method('run')->willReturnCallback(static function (Closure $fn) use (&$revokeEvents): mixed {

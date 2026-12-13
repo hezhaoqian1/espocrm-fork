@@ -32,6 +32,7 @@ namespace Espo\Tools\OAuthServer\Record;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\OAuthServer\Entities\AccessToken;
 use Espo\Tools\OAuthServer\Entities\AuthorizationCode;
 use Espo\Tools\OAuthServer\Entities\RefreshToken;
@@ -62,7 +63,7 @@ class RevokeService
                 if ($isSingleUser) {
                     // Canonical User -> AuthToken -> AC -> RT -> AT lock order serializes
                     // single-user revocation ahead of concurrent authorizeComplete() FOR SHARE.
-                    $this->lockTargetUsersForUpdate($params);
+                    $this->lockTargetUsersForUpdate($params, $where);
                 } elseif ($params->adminOnly) {
                     // Canonical User -> AC -> RT -> AT lock order prevents AB-BA deadlocks
                     // with concurrent User saves / authorizeComplete() when INNER JOIN user
@@ -85,15 +86,18 @@ class RevokeService
         );
     }
 
-    private function lockTargetUsersForUpdate(Params $params): void
+    /**
+     * @param array<string, mixed> $resolvedWhere
+     */
+    private function lockTargetUsersForUpdate(Params $params, array $resolvedWhere = []): void
     {
         $userWhere = [];
 
-        if ($params->userId !== null) {
+        if (isset($resolvedWhere['userId']) && is_string($resolvedWhere['userId'])) {
+            $userWhere[Attribute::ID] = $resolvedWhere['userId'];
+        } elseif ($params->userId !== null) {
             $userWhere[Attribute::ID] = $params->userId;
-        }
-
-        if ($params->userName !== null) {
+        } elseif ($params->userName !== null) {
             $userWhere[User::FIELD_USER_NAME] = $params->userName;
         }
 
@@ -101,12 +105,18 @@ class RevokeService
             return;
         }
 
-        $targetUsers = $this->entityManager
-            ->getRDBRepositoryByClass(User::class)
+        $lockQuery = SelectBuilder::create()
+            ->from(User::ENTITY_TYPE)
             ->select([Attribute::ID])
             ->where($userWhere)
+            ->withDeleted()
             ->order(Attribute::ID)
             ->forUpdate()
+            ->build();
+
+        $targetUsers = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->clone($lockQuery)
             ->find();
 
         foreach ($targetUsers as $_) {
@@ -116,8 +126,8 @@ class RevokeService
 
     private function lockAdminUsersForUpdate(): void
     {
-        $adminUsers = $this->entityManager
-            ->getRDBRepositoryByClass(User::class)
+        $lockQuery = SelectBuilder::create()
+            ->from(User::ENTITY_TYPE)
             ->select([Attribute::ID])
             ->where([
                 User::FIELD_TYPE => [
@@ -125,8 +135,14 @@ class RevokeService
                     User::TYPE_SUPER_ADMIN,
                 ],
             ])
+            ->withDeleted()
             ->order(Attribute::ID)
             ->forUpdate()
+            ->build();
+
+        $adminUsers = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->clone($lockQuery)
             ->find();
 
         foreach ($adminUsers as $_) {

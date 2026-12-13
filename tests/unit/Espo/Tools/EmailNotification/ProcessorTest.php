@@ -541,10 +541,12 @@ class ProcessorTest extends TestCase
             });
 
         $capturedData = [];
+        $renderedNote = null;
         $htmlizer = $this->createMock(Htmlizer::class);
         $htmlizer->method('render')->willReturnCallback(
-            function ($entity, $tpl, $data) use (&$capturedData) {
+            function ($entity, $tpl, $data) use (&$capturedData, &$renderedNote) {
                 $capturedData = $data;
+                $renderedNote = $entity;
 
                 return 'rendered';
             }
@@ -559,13 +561,16 @@ class ProcessorTest extends TestCase
 
         $this->createTestableProcessor()->callProcessNotificationNoteStatus($note, $user);
 
-        // Unreadable superParentName/Type/Id must all be redacted in template data.
+        // Unreadable superParentName/Type/Id must all be redacted in template data,
+        // and NoteAccessControl must redact the cloned rendered Note without mutating the caller's Note.
         $this->assertNull($capturedData['superParentName']);
         $this->assertNull($capturedData['superParentType']);
         $this->assertNull($capturedData['superParentId']);
         $this->assertSame('Case 1', $capturedData['parentName']);
-        $this->assertSame(['status'], $note->getData()->fields);
-        $this->assertFalse(property_exists($note->getData()->attributes->was, 'secretField'));
+        $this->assertInstanceOf(Note::class, $renderedNote);
+        $this->assertNotSame($note, $renderedNote);
+        $this->assertSame(['status'], $renderedNote->getData()->fields);
+        $this->assertFalse(property_exists($renderedNote->getData()->attributes->was, 'secretField'));
     }
 
     public function testNoteStatusBlockedWhenStatusFieldForbiddenByNoteAccessControl(): void

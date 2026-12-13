@@ -766,10 +766,11 @@ class Processor
             return;
         }
 
-        $this->noteAccessControl->apply($note, $user);
+        $noteForUser = clone $note;
+        $this->noteAccessControl->apply($noteForUser, $user);
 
-        $parentId = $note->getParentId();
-        $parentType = $note->getParentType();
+        $parentId = $noteForUser->getParentId();
+        $parentType = $noteForUser->getParentType();
 
         $emailAddress = $user->getEmailAddress();
 
@@ -789,9 +790,9 @@ class Processor
             return;
         }
 
-        $note->loadParentNameField('superParent');
+        $noteForUser->loadParentNameField('superParent');
 
-        $superParent = $note->getSuperParent();
+        $superParent = $noteForUser->getSuperParent();
         $canReadSuperParent = $superParent !== null &&
             $aclManager->tryCheck($user, $superParent, Table::ACTION_READ);
 
@@ -806,15 +807,15 @@ class Processor
         $data['parentId'] = $parentId;
         $data['superParentName'] = $canReadSuperParent &&
             $this->canReadEntityName($aclManager, $user, $superParent->getEntityType()) ?
-            $note->get('superParentName') :
+            $noteForUser->get('superParentName') :
             null;
-        $data['superParentType'] = $canReadSuperParent ? $note->getSuperParentType() : null;
-        $data['superParentId'] = $canReadSuperParent ? $note->getSuperParentId() : null;
+        $data['superParentType'] = $canReadSuperParent ? $noteForUser->getSuperParentType() : null;
+        $data['superParentId'] = $canReadSuperParent ? $noteForUser->getSuperParentId() : null;
         $data['name'] = $data['parentName'];
         $data['entityType'] = $userLanguage->translateLabel($parentType, 'scopeNames');
         $data['entityTypeLowerFirst'] = Util::mbLowerCaseFirst($data['entityType']);
 
-        $noteData = $note->getData();
+        $noteData = $noteForUser->getData();
 
         $value = $noteData->value ?? null;
         $field = $this->metadata->get("scopes.$parentType.statusField");
@@ -829,7 +830,7 @@ class Processor
         $data['fieldTranslated'] = $userLanguage->translateLabel($field, 'fields', $parentType);
         $data['fieldTranslatedLowerCase'] = Util::mbLowerCaseFirst($data['fieldTranslated']);
 
-        $data['userName'] = $note->get('createdByName');
+        $data['userName'] = $noteForUser->get('createdByName');
 
         $subjectTpl = $this->templateFileManager->getTemplate('noteStatus', 'subject', $parentType);
         $bodyTpl = $this->templateFileManager->getTemplate('noteStatus', 'body', $parentType);
@@ -837,7 +838,7 @@ class Processor
         $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
         $subject = $htmlizer->render(
-            entity: $note,
+            entity: $noteForUser,
             template: $subjectTpl,
             additionalData: $data,
             skipLinks: true,
@@ -845,7 +846,7 @@ class Processor
         );
 
         $body = $htmlizer->render(
-            entity: $note,
+            entity: $noteForUser,
             template: $bodyTpl,
             additionalData: $data,
             skipLinks: true,

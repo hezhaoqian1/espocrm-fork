@@ -341,12 +341,14 @@ class AssignmentProcessorTest extends TestCase
         $assignedUsersRel->method('isRelated')->with($user)->willReturn(true);
 
         $this->metadata->method('get')
-            ->with(['entityDefs', 'Task', 'fields'], [])
-            ->willReturn([
-                'parent' => ['type' => FieldType::LINK_PARENT],
-                'otherParent' => ['type' => FieldType::LINK_PARENT],
-                'visibleParent' => ['type' => FieldType::LINK_PARENT],
-            ]);
+            ->willReturnCallback(static fn (array $path, mixed $default = null): mixed => match ($path) {
+                ['entityDefs', 'Task', 'fields'] => [
+                    'parent' => ['type' => FieldType::LINK_PARENT],
+                    'otherParent' => ['type' => FieldType::LINK_PARENT],
+                    'visibleParent' => ['type' => FieldType::LINK_PARENT],
+                ],
+                default => $default,
+            });
 
         $caseSelectBuilder = $this->createMock(RDBSelectBuilder::class);
         $caseSelectBuilder->method('where')->with([Attribute::ID => 'case-1'])->willReturnSelf();
@@ -381,6 +383,7 @@ class AssignmentProcessorTest extends TestCase
 
         $this->aclManager->method('checkEntityRead')->with($user, $entity)->willReturn(true);
         $this->aclManager->method('tryCheck')->willReturnMap([
+            [$user, $assigner, Table::ACTION_READ, true],
             [$user, $parentDenied, Table::ACTION_READ, false],
             [$user, $parentNameForbidden, Table::ACTION_READ, true],
             [$user, $parentAllowed, Table::ACTION_READ, true],
