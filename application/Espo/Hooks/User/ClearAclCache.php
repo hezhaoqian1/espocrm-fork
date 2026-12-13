@@ -36,6 +36,7 @@ use Espo\Core\Di\EntityManagerAware;
 use Espo\Core\Hook\Hook\AfterMassRelate;
 use Espo\Core\Hook\Hook\AfterRelate;
 use Espo\Core\Hook\Hook\AfterRemove;
+use Espo\Core\Hook\Hook\AfterSave;
 use Espo\Core\Hook\Hook\AfterUnrelate;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
@@ -45,16 +46,18 @@ use Espo\ORM\Query\Select;
 use Espo\ORM\Repository\Option\MassRelateOptions;
 use Espo\ORM\Repository\Option\RelateOptions;
 use Espo\ORM\Repository\Option\RemoveOptions;
+use Espo\ORM\Repository\Option\SaveOptions;
 use Espo\ORM\Repository\Option\UnrelateOptions;
 
 /**
+ * @implements AfterSave<User>
  * @implements AfterRemove<User>
  * @implements AfterRelate<User>
  * @implements AfterUnrelate<User>
  * @implements AfterMassRelate<User>
  * @noinspection PhpUnused
  */
-class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMassRelate, EntityManagerAware
+class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelate, AfterMassRelate, EntityManagerAware
 {
     private const array ACL_RELATIONS = [
         'roles',
@@ -74,6 +77,25 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
     public function setEntityManager(EntityManager $entityManager): void
     {
         $this->entityManager = $entityManager;
+    }
+
+    public function afterSave(Entity $entity, SaveOptions $options): void
+    {
+        if (
+            !$entity->isAttributeChanged(User::FIELD_TYPE) &&
+            !$entity->isAttributeChanged('contactId') &&
+            !$entity->isAttributeChanged(User::FIELD_IS_ACTIVE)
+        ) {
+            return;
+        }
+
+        $switchedPortalScope = $entity->isAttributeChanged(User::FIELD_TYPE) &&
+            (($entity->getFetched(User::FIELD_TYPE) === User::TYPE_PORTAL) !== $entity->isPortal());
+        $previousType = $switchedPortalScope
+            ? ($entity->isPortal() ? User::TYPE_REGULAR : User::TYPE_PORTAL)
+            : null;
+
+        $this->clearForUser($entity, $previousType);
     }
 
     public function afterRemove(Entity $entity, RemoveOptions $options): void
@@ -169,12 +191,12 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
         $this->clearForUser($user);
     }
 
-    private function clearForUser(User $user): void
+    private function clearForUser(User $user, ?string $previousType = null): void
     {
         $userId = $user->getId();
         $hasType = $user->has(User::FIELD_TYPE) && $user->getType() !== null;
 
-        $this->runOrDefer(function () use ($user, $userId, $hasType): void {
+        $this->runOrDefer(function () use ($user, $userId, $hasType, $previousType): void {
             $targetUser = $hasType ? $user : null;
 
             if ($targetUser === null && $this->entityManager !== null && $userId !== '') {
@@ -187,6 +209,12 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
 
             if ($targetUser !== null) {
                 $this->clearer->clearForUser($targetUser);
+
+                if ($previousType !== null) {
+                    $previousScopeUser = clone $targetUser;
+                    $previousScopeUser->set(User::FIELD_TYPE, $previousType);
+                    $this->clearer->clearForUser($previousScopeUser);
+                }
             } else {
                 $this->clearer->clearForUser($user);
                 $this->clearer->clearForAllPortalUsers();

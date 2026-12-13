@@ -605,6 +605,11 @@ class Import
                 }
 
                 $entity = null;
+            } elseif (
+                $action === Params::ACTION_CREATE_AND_UPDATE &&
+                ($whereClause[Attribute::ID] ?? null) === ''
+            ) {
+                $entity = null;
             } else {
                 try {
                     $entity = $this->entityManager
@@ -671,6 +676,8 @@ class Import
 
                 if (
                     array_key_exists(Attribute::ID, $whereClause) &&
+                    is_string($whereClause[Attribute::ID]) &&
+                    $whereClause[Attribute::ID] !== '' &&
                     !isset($this->getEditForbiddenAttributeMap()[Attribute::ID])
                 ) {
                     $entity->set(Attribute::ID, $whereClause[Attribute::ID]);
@@ -746,8 +753,12 @@ class Import
             }
         }
 
-        $this->processForeignNames($writableAttributeList, $entity);
-        $this->processForeignFields($writableAttributeList, $entity);
+        try {
+            $this->processForeignNames($writableAttributeList, $entity);
+            $this->processForeignFields($writableAttributeList, $entity);
+        } catch (ValidationError $e) {
+            $failureList[] = $e->getFailure();
+        }
         $this->syncLinkMultipleIdsFromColumns($entity);
 
         if ($isNew) {
@@ -988,12 +999,24 @@ class Import
             return;
         }
 
-        $found = $this->entityManager
-            ->getRDBRepository($foreignEntityType)
-            ->clone($query)
-            ->select([Attribute::ID])
-            ->where($where)
-            ->findOne();
+        try {
+            $found = $this->entityManager
+                ->getRDBRepository($foreignEntityType)
+                ->clone($query)
+                ->select([Attribute::ID])
+                ->where($where)
+                ->findOne();
+        } catch (PDOException $e) {
+            if (!$this->isDataPdoException($e)) {
+                throw $e;
+            }
+
+            $this->log->warning('Import foreign lookup error: ' . $e->getMessage());
+
+            throw ValidationError::create(
+                new Failure($entity->getEntityType(), $attribute, 'valid')
+            );
+        }
 
         if (!$found) {
             return;
@@ -1067,8 +1090,37 @@ class Import
                 }
             }
 
-            if ($value === '' && $attributeType !== Entity::BOOL && $entity->isNew()) {
-                return;
+            if ($entity->isNew() && $attributeType !== Entity::BOOL) {
+                if ($value === '') {
+                    return;
+                }
+
+                if (trim($value) === '') {
+                    $fieldDefs = $this->entityManager
+                        ->getDefs()
+                        ->getEntity($entity->getEntityType())
+                        ->tryGetField($attribute);
+
+                    $isDecimalOrUrl = $fieldDefs && (
+                        $fieldDefs->getType() === FieldType::URL ||
+                        $fieldDefs->getType() === FieldType::DECIMAL ||
+                        (
+                            $fieldDefs->getType() === FieldType::CURRENCY &&
+                            $fieldDefs->getParam(FieldParam::DECIMAL)
+                        )
+                    );
+
+                    if (
+                        $isDecimalOrUrl ||
+                        in_array(
+                            $attributeType,
+                            [Entity::DATE, Entity::DATETIME, Entity::FLOAT, Entity::INT, Entity::JSON_OBJECT, Entity::JSON_ARRAY],
+                            true
+                        )
+                    ) {
+                        return;
+                    }
+                }
             }
 
             $entity->set($attribute, $this->parseValue($entity, $attribute, $value));
@@ -1115,17 +1167,26 @@ class Import
 
         $isTypedScalar = in_array(
             $attrType,
-            [Entity::DATE, Entity::DATETIME, Entity::FLOAT, Entity::INT, Entity::BOOL],
+            [
+                Entity::DATE,
+                Entity::DATETIME,
+                Entity::FLOAT,
+                Entity::INT,
+                Entity::BOOL,
+                Entity::JSON_OBJECT,
+                Entity::JSON_ARRAY,
+            ],
             true
         );
 
         if (!$isTypedDecimal && !$isTypedScalar) {
-            if ($attribute !== Attribute::ID && $rawValue === '') {
+            $isUrl = $fieldType === FieldType::URL;
+
+            if ($attribute !== Attribute::ID && ($rawValue === '' || ($isUrl && trim($rawValue) === ''))) {
                 return null;
             }
 
             $lookupValue = $rawValue;
-            $isUrl = $fieldType === FieldType::URL;
 
             if ($isUrl && $lookupValue !== '') {
                 $lookupValue = self::encodeUrl($lookupValue);
@@ -1199,10 +1260,13 @@ class Import
             $fieldDefs->getType() === FieldType::DECIMAL
         );
 
+        $isUrlField = $fieldDefs && $fieldDefs->getType() === FieldType::URL;
+
         if (
             trim($value) === '' &&
             (
                 $isDecimalField ||
+                $isUrlField ||
                 in_array(
                     $type,
                     [Entity::DATE, Entity::DATETIME, Entity::FLOAT, Entity::INT, Entity::JSON_OBJECT, Entity::JSON_ARRAY],
@@ -1261,6 +1325,26 @@ class Import
                 $errorData = DateTime::getLastErrors();
 
                 if (!$dt || ($errorData && $errorData['warnings'] !== [])) {
+                    throw ValidationError::create(
+                        new Failure($entity->getEntityType(), $attribute, 'valid')
+                    );
+                }
+
+                // Reject non-existent DST spring-forward local times (PHP silently shifts them +1h with zero warnings).
+                $utcWallClock = DateTime::createFromFormat(
+                    '!' . $dateFormat . ' ' . $timeFormat,
+                    $value,
+                    new DateTimeZone('UTC')
+                );
+
+                if (
+                    !$utcWallClock ||
+                    (
+                        $dt->getTimezone()->getName() === $timezone->getName() &&
+                        $dt->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT) !==
+                            $utcWallClock->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT)
+                    )
+                ) {
                     throw ValidationError::create(
                         new Failure($entity->getEntityType(), $attribute, 'valid')
                     );
@@ -1378,8 +1462,19 @@ class Import
         $truncated = mb_substr($value, 0, $maxLength, 'UTF-8');
 
         if ($isUrl) {
-            // Avoid bisecting a trailing %XX percent-escape sequence produced by encodeUrl().
+            // Avoid bisecting a trailing %XX percent-escape sequence or multi-byte UTF-8 %XX run produced by encodeUrl().
             $truncated = (string) preg_replace('/%[0-9A-Fa-f]?\z/', '', $truncated);
+
+            if (preg_match('/((?:%[0-9A-Fa-f]{2})+)\z/', $truncated, $matches) === 1) {
+                $prefix = substr($truncated, 0, strlen($truncated) - strlen($matches[1]));
+                $tail = $matches[1];
+
+                while ($tail !== '' && !mb_check_encoding(rawurldecode($tail), 'UTF-8')) {
+                    $tail = substr($tail, 0, -3);
+                }
+
+                $truncated = $prefix . $tail;
+            }
         }
 
         return $truncated;

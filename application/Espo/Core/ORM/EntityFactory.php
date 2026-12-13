@@ -127,6 +127,7 @@ class EntityFactory implements EntityFactoryInterface
         $entity = $this->injectableFactory->createWithBinding($className, $bindingContainer);
 
         $relations->setEntity($entity);
+        $relations->setRelationsMap($this->relationsMap);
 
         $this->relationsMap->set($entity, $relations);
 

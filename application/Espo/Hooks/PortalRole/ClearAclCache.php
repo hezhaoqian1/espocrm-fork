@@ -36,6 +36,7 @@ use Espo\Core\Di\EntityManagerAware;
 use Espo\Core\Hook\Hook\AfterMassRelate;
 use Espo\Core\Hook\Hook\AfterRelate;
 use Espo\Core\Hook\Hook\AfterRemove;
+use Espo\Core\Hook\Hook\AfterSave;
 use Espo\Core\Hook\Hook\AfterUnrelate;
 use Espo\Entities\PortalRole;
 use Espo\Entities\User;
@@ -45,16 +46,18 @@ use Espo\ORM\Query\Select;
 use Espo\ORM\Repository\Option\MassRelateOptions;
 use Espo\ORM\Repository\Option\RelateOptions;
 use Espo\ORM\Repository\Option\RemoveOptions;
+use Espo\ORM\Repository\Option\SaveOptions;
 use Espo\ORM\Repository\Option\UnrelateOptions;
 
 /**
+ * @implements AfterSave<PortalRole>
  * @implements AfterRemove<PortalRole>
  * @implements AfterRelate<PortalRole>
  * @implements AfterUnrelate<PortalRole>
  * @implements AfterMassRelate<PortalRole>
  * @noinspection PhpUnused
  */
-class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMassRelate, EntityManagerAware
+class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelate, AfterMassRelate, EntityManagerAware
 {
     private ?EntityManager $entityManager = null;
 
@@ -66,6 +69,14 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
     public function setEntityManager(EntityManager $entityManager): void
     {
         $this->entityManager = $entityManager;
+    }
+
+    public function afterSave(Entity $entity, SaveOptions $options): void
+    {
+        $this->runOrDefer(function (): void {
+            $this->clearer->clearForAllPortalUsers();
+            $this->dataManager->updateCacheTimestamp();
+        });
     }
 
     public function afterRemove(Entity $entity, RemoveOptions $options): void

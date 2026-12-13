@@ -67,10 +67,22 @@ class RDBRelations implements Relations
 
     private Defs $defs;
 
+    private ?RelationsMap $relationsMap = null;
+
     public function __construct(
         private EntityManager $entityManager,
     ) {
         $this->defs = $this->entityManager->getDefs();
+    }
+
+    public function setRelationsMap(RelationsMap $relationsMap): void
+    {
+        $this->relationsMap = $relationsMap;
+    }
+
+    public function registerInMap(Entity $entity): void
+    {
+        $this->relationsMap?->set($entity, $this);
     }
 
     public function __clone(): void

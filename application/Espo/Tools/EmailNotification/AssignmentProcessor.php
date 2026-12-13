@@ -163,7 +163,9 @@ class AssignmentProcessor
 
         $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
-        $recordUrl = rtrim($this->config->get('siteUrl'), '/') .
+        $siteUrl = $this->config->get('siteUrl');
+        $baseUrl = is_string($siteUrl) ? rtrim($siteUrl, '/') : '';
+        $recordUrl = $baseUrl .
             '/#' . $entity->getEntityType() . '/view/' . $entity->getId();
 
         $prefLang = $preferences->get('language');
@@ -224,6 +226,7 @@ class AssignmentProcessor
         $entityType = $entity->getEntityType();
         $fieldDefs = $this->metadata->get(['entityDefs', $entityType, 'fields'], []);
         $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, $entityType);
+        $forbiddenLinks = $this->aclManager->getScopeForbiddenLinkList($user, $entityType);
         $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, $entityType);
 
         foreach ($fieldDefs as $field => $defs) {
@@ -233,7 +236,9 @@ class AssignmentProcessor
 
             if (
                 !$this->aclManager->checkField($user, $entityType, $field, Table::ACTION_READ) ||
-                in_array($field, $forbiddenFields, true)
+                !$this->aclManager->checkLink($user, $entityType, $field, Table::ACTION_READ) ||
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenLinks, true)
             ) {
                 $entity->clear($field . 'Name');
                 $entity->clear($field . 'Id');
@@ -270,6 +275,8 @@ class AssignmentProcessor
                 !$this->entityManager->hasRepository($parentType)
             ) {
                 $entity->clear($field . 'Name');
+                $entity->clear($field . 'Id');
+                $entity->clear($field . 'Type');
 
                 continue;
             }
@@ -278,9 +285,16 @@ class AssignmentProcessor
 
             if (
                 !$parentEntity ||
-                !$this->aclManager->tryCheck($user, $parentEntity, Table::ACTION_READ) ||
-                !$this->canReadEntityName($user, $parentType)
+                !$this->aclManager->tryCheck($user, $parentEntity, Table::ACTION_READ)
             ) {
+                $entity->clear($field . 'Name');
+                $entity->clear($field . 'Id');
+                $entity->clear($field . 'Type');
+
+                continue;
+            }
+
+            if (!$this->canReadEntityName($user, $parentType)) {
                 $entity->clear($field . 'Name');
 
                 continue;

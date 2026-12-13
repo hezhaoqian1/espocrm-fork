@@ -398,6 +398,7 @@ class AssignmentProcessorTest extends TestCase
                 default => false,
             }
         );
+        $this->aclManager->method('checkLink')->willReturn(true);
 
         $htmlizer = $this->createMock(Htmlizer::class);
         $htmlizer->method('render')->willReturn('rendered');
@@ -413,6 +414,8 @@ class AssignmentProcessorTest extends TestCase
         $this->createProcessor()->process($this->makeData());
 
         $this->assertNull($entity->get('parentName'));
+        $this->assertNull($entity->get('parentId'));
+        $this->assertNull($entity->get('parentType'));
         $this->assertNull($entity->get('otherParentName'));
         $this->assertSame('Visible Case', $entity->get('visibleParentName'));
     }

@@ -488,8 +488,13 @@ class UpcomingService
                 : ($seenReadable > 0 ? RecordCollection::TOTAL_HAS_NO_MORE : 0);
         } elseif (
             count($collection) > 0 &&
-            ($offset + count($collection)) < self::MAX_DIRECT_HYDRATION_BUDGET &&
-            $hydratedCount < self::MAX_DIRECT_HYDRATION_BUDGET
+            (
+                !$hasCustomAccessChecker ||
+                (
+                    ($offset + count($collection)) < self::MAX_DIRECT_HYDRATION_BUDGET &&
+                    $hydratedCount < self::MAX_DIRECT_HYDRATION_BUDGET
+                )
+            )
         ) {
             $effectiveTotal = RecordCollection::TOTAL_HAS_MORE;
         } else {

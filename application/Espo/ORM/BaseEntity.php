@@ -134,6 +134,7 @@ class BaseEntity implements Entity
         if ($this->relations instanceof RDBRelations) {
             $relations = clone $this->relations;
             $relations->setEntity($this);
+            $relations->registerInMap($this);
             $this->relations = $relations;
         }
     }
@@ -170,6 +171,8 @@ class BaseEntity implements Entity
         unset($this->valuesContainer[$attribute]);
 
         $this->clearedMap[$attribute] = true;
+
+        $this->resetRelationForAttribute($attribute);
     }
 
     /**
@@ -478,6 +481,11 @@ class BaseEntity implements Entity
 
         $this->setInContainer($attribute, $preparedValue);
 
+        $this->resetRelationForAttribute($attribute);
+    }
+
+    private function resetRelationForAttribute(string $attribute): void
+    {
         $type = $this->getAttributeType($attribute);
 
         if (
