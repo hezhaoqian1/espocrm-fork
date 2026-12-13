@@ -157,8 +157,11 @@ class NoteMentionHookProcessor
         $canReadUserIdentity =
             $this->acl->checkField(User::ENTITY_TYPE, Field::NAME) &&
             !in_array(Field::NAME, $forbiddenUserAttrs, true) &&
+            $this->acl->checkField(User::ENTITY_TYPE, 'firstName') &&
             !in_array('firstName', $forbiddenUserAttrs, true) &&
+            $this->acl->checkField(User::ENTITY_TYPE, 'lastName') &&
             !in_array('lastName', $forbiddenUserAttrs, true) &&
+            $this->acl->checkField(User::ENTITY_TYPE, 'middleName') &&
             !in_array('middleName', $forbiddenUserAttrs, true) &&
             $this->acl->checkField(User::ENTITY_TYPE, User::FIELD_USER_NAME) &&
             !in_array(User::FIELD_USER_NAME, $forbiddenUserAttrs, true);

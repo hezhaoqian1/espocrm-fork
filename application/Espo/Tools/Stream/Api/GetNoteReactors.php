@@ -123,7 +123,7 @@ class GetNoteReactors implements Action, ConfigAware
 
         try {
             $note = $this->entityProvider->getByClass(Note::class, $id);
-        } catch (NotFound $e) {
+        } catch (NotFound|Forbidden $e) {
             if (!$this->acl->checkAdmin()) {
                 throw new Forbidden("No access to note reactions.");
             }

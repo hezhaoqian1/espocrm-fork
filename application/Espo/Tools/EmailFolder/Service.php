@@ -230,12 +230,14 @@ class Service implements InjectableFactoryAware, AclManagerAware
         /** @var ?AclManager $aclManager */
         $aclManager = $this->aclManager;
 
-        if (
-            $isOtherUser &&
-            $aclManager !== null &&
-            !$aclManager->checkScope($targetUser, EmailFolder::ENTITY_TYPE, Table::ACTION_READ)
-        ) {
-            return [];
+        if ($isOtherUser) {
+            if ($aclManager === null) {
+                return [];
+            }
+
+            if (!$aclManager->checkScope($targetUser, EmailFolder::ENTITY_TYPE, Table::ACTION_READ)) {
+                return [];
+            }
         }
 
         $repo = $this->entityManager->getRDBRepositoryByClass(EmailFolder::class);
@@ -251,7 +253,7 @@ class Service implements InjectableFactoryAware, AclManagerAware
                     ->createWithBinding(
                         SelectBuilder::class,
                         BindingContainerBuilder::create()
-                            ->bindInstance(User::class, $this->user)
+                            ->bindInstance(User::class, $targetUser)
                             ->build()
                     )
                     ->from(EmailFolder::ENTITY_TYPE)
@@ -304,6 +306,10 @@ class Service implements InjectableFactoryAware, AclManagerAware
                     continue;
                 }
 
+                if ($isOtherUser && $aclManager !== null && !$aclManager->checkEntityRead($targetUser, $folder)) {
+                    continue;
+                }
+
                 $result[] = $folder;
 
                 if (count($result) >= $limit) {
@@ -339,12 +345,14 @@ class Service implements InjectableFactoryAware, AclManagerAware
         /** @var ?AclManager $aclManager */
         $aclManager = $this->aclManager;
 
-        if (
-            $isOtherUser &&
-            $aclManager !== null &&
-            !$aclManager->checkScope($targetUser, GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ)
-        ) {
-            return [];
+        if ($isOtherUser) {
+            if ($aclManager === null) {
+                return [];
+            }
+
+            if (!$aclManager->checkScope($targetUser, GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ)) {
+                return [];
+            }
         }
 
         $repo = $this->entityManager->getRDBRepositoryByClass(GroupEmailFolder::class);
@@ -374,10 +382,6 @@ class Service implements InjectableFactoryAware, AclManagerAware
                 throw new RuntimeException($e->getMessage(), 0, $e);
             }
         } else {
-            if ($isOtherUser && $aclManager === null) {
-                return [];
-            }
-
             $teamIdList = $targetUser->isEffectiveAdmin() ? null : $targetUser->getTeamIdList();
 
             if ($teamIdList !== null && $teamIdList === []) {

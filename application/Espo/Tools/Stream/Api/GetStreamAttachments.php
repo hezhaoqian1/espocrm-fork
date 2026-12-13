@@ -30,6 +30,7 @@
 namespace Espo\Tools\Stream\Api;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
@@ -74,10 +75,29 @@ class GetStreamAttachments implements Action
         $entityType = $request->getRouteParam('entityType') ?? throw new BadRequest();
         $id = $request->getRouteParam('id') ?? throw new BadRequest();
 
-        $entity = $this->entityProvider->get($entityType, $id);
+        if ($entityType === '' || $id === '') {
+            throw new BadRequest();
+        }
+
+        if (
+            !$this->acl->tryCheck($entityType, Table::ACTION_READ) ||
+            !$this->acl->tryCheck($entityType, Table::ACTION_STREAM)
+        ) {
+            throw new Forbidden("No access to stream attachments.");
+        }
+
+        try {
+            $entity = $this->entityProvider->get($entityType, $id);
+        } catch (NotFound|Forbidden $e) {
+            if (!$this->acl->checkAdmin()) {
+                throw new Forbidden("No access to stream attachments.");
+            }
+
+            throw $e;
+        }
 
         if (!$this->acl->checkEntityStream($entity)) {
-            throw new Forbidden("No 'stream' access.");
+            throw new Forbidden("No access to stream attachments.");
         }
 
         return $entity;

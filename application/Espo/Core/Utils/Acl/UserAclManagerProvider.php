@@ -127,19 +127,20 @@ class UserAclManagerProvider
 
         if ($this->applicationState->isPortal()) {
             $portal = $this->applicationState->getPortal();
+            $isCurrentRequestUser =
+                $this->applicationState->hasUser() &&
+                $this->applicationState->getUser()->getId() === $user->getId();
+
+            if ($isCurrentRequestUser) {
+                return $portal->isActive() ? $portal : null;
+            }
 
             if (
                 $portal->isActive() &&
-                (
-                    (
-                        $this->applicationState->hasUser() &&
-                        $this->applicationState->getUser()->getId() === $user->getId()
-                    ) ||
-                    $this->entityManager
-                        ->getRDBRepository(User::ENTITY_TYPE)
-                        ->getRelation($user, 'portals')
-                        ->isRelated($portal)
-                )
+                $this->entityManager
+                    ->getRDBRepository(User::ENTITY_TYPE)
+                    ->getRelation($user, 'portals')
+                    ->isRelated($portal)
             ) {
                 return $portal;
             }
@@ -188,7 +189,9 @@ class UserAclManagerProvider
         $portal = $this->resolveActivePortal($user);
 
         if (!$portal) {
-            throw new NotAvailable("No active portal for portal user '" . $user->getId() . "'.");
+            $userLabel = $user->hasId() ? $user->getId() : '(unsaved)';
+
+            throw new NotAvailable("No active portal for portal user '" . $userLabel . "'.");
         }
 
         if (

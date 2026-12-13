@@ -998,7 +998,7 @@ class Wave187AuditFixesTest extends TestCase
 
         $rows = $svc->listAll('u-target');
 
-        $this->assertSame([$admin, $targetUser], $boundUsers, 'Core185 gap: EmailFolder SelectBuilder must bind caller and GroupEmailFolder SelectBuilder must bind target user.');
+        $this->assertSame([$targetUser, $targetUser], $boundUsers, 'Core185 gap & Wave188: both EmailFolder and GroupEmailFolder SelectBuilder must bind target user.');
         $this->assertSame(1000, $observedLimits['ef'] ?? null, 'Core185 gap: emailFolderMaxCount must clamp at 1000.');
         $this->assertSame(1000, $observedLimits['gf'] ?? null, 'Core185 gap: group folder limit must clamp at 1000.');
 
@@ -1259,14 +1259,31 @@ class Wave187AuditFixesTest extends TestCase
         $unreadable->method('getId')->willReturn('em-secret');
         $unreadable->method('getGroupFolder')->willReturn(null);
 
+        $emailSb = $this->createMock(RDBSelectBuilder::class);
+        $emailSb->method('select')->willReturnSelf();
+        $emailSb->method('where')->willReturnSelf();
+        $emailSb->method('order')->willReturnSelf();
+        $emailSb->method('forUpdate')->willReturnSelf();
+        $emailSb->method('find')->willReturn(new EntityCollection([$readable, $unreadable]));
+
         $emailRepo = $this->createMock(RDBRepository::class);
+        $emailRepo->method('select')->willReturn($emailSb);
+        $emailRepo->method('where')->willReturn($emailSb);
         $emailRepo->method('getById')->willReturnMap([
             ['em-ok', $readable],
             ['em-secret', $unreadable],
         ]);
 
+        $tm = $this->createMock(TransactionManager::class);
+        $tm->method('run')->willReturnCallback(static fn (callable $fn): mixed => $fn());
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('tryGetEntity')->willReturn(null);
+
         $em = $this->createMock(EntityManager::class);
         $em->method('getRDBRepositoryByClass')->with(Email::class)->willReturn($emailRepo);
+        $em->method('getTransactionManager')->willReturn($tm);
+        $em->method('getDefs')->willReturn($defs);
         // CRITICAL: Must NOT update 'em-ok' when 'em-secret' is forbidden!
         $em->expects($this->never())->method('getQueryExecutor');
         $em->expects($this->never())->method('saveEntity');

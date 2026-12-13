@@ -49,6 +49,7 @@ use Espo\Entities\EmailFolder;
 use Espo\Entities\GroupEmailFolder;
 use Espo\Entities\Notification;
 use Espo\Entities\User;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Exception;
@@ -60,6 +61,7 @@ class InboxService implements ConfigAware
 
     private const int FOLDER_MAX_COUNT = 100;
     private const int FOLDER_MAX_LIMIT = 1000;
+    public const int MAX_BATCH_SIZE = 200;
     public function __construct(
         private User $user,
         private EntityManager $entityManager,
@@ -72,6 +74,7 @@ class InboxService implements ConfigAware
 
     /**
      * @param string[] $idList
+     * @throws BadRequest
      * @throws Forbidden
      * @throws NotFound
      */
@@ -84,77 +87,74 @@ class InboxService implements ConfigAware
             throw new Forbidden("No read access to Email.");
         }
 
+        $sortedUniqueIds = $this->normalizeBatchIdList($idList);
         $normalizedFolderId = $folderId === Folder::INBOX ? null : $folderId;
-        $isGroupTarget = false;
+        $isGroupTarget = $normalizedFolderId !== null && str_starts_with($normalizedFolderId, 'group:');
         $isArchiveTarget = $normalizedFolderId === Folder::ARCHIVE;
-        $targetGroupFolder = null;
-
-        if ($normalizedFolderId !== null && str_starts_with($normalizedFolderId, 'group:')) {
-            $isGroupTarget = true;
-            $targetGroupFolder = $this->getGroupFolderForUser(substr($normalizedFolderId, 6), $user);
-        } elseif ($normalizedFolderId !== null && !$isArchiveTarget) {
-            $this->assertPersonalFolderAccess($normalizedFolderId, $resolvedUserId, $user);
-        }
-
-        /** @var array<string, true> $seen */
-        $seen = [];
-        /** @var list<Email> $validatedEmails */
-        $validatedEmails = [];
-
-        foreach ($idList as $id) {
-            $key = 'k:' . $id;
-
-            if (isset($seen[$key])) {
-                continue;
-            }
-
-            $seen[$key] = true;
-            $email = $this->getEmailForUser($id, $user);
-
-            if ($email->getGroupFolder()) {
-                $this->checkCurrentGroupFolder($email->getGroupFolder()->getId(), $user);
-            }
-
-            if ($isGroupTarget) {
-                if (!$this->aclManager->checkEntityEdit($user, $email)) {
-                    throw Forbidden::createWithBody(
-                        "Cannot move to group folder. No edit access to email.",
-                        Body::create()->withMessageTranslation('groupMoveToNoEditAccess', 'Email')
-                    );
-                }
-            } elseif ($isArchiveTarget) {
-                if ($email->getGroupFolder() && !$this->aclManager->checkEntityEdit($user, $email)) {
-                    throw Forbidden::createWithBody(
-                        "Cannot move from group folder to Archive. No edit access to email.",
-                        Body::create()->withMessageTranslation('groupMoveToArchiveNoEditAccess', 'Email')
-                    );
-                }
-            } elseif ($email->getGroupFolder()) {
-                if (!$this->aclManager->checkEntityEdit($user, $email)) {
-                    throw Forbidden::createWithBody(
-                        "Cannot move out from group folder. No edit access to email.",
-                        Body::create()->withMessageTranslation('groupMoveOutNoEditAccess', 'Email')
-                    );
-                }
-            }
-
-            $validatedEmails[] = $email;
-        }
-
-        if ($validatedEmails === []) {
-            return;
-        }
 
         $this->entityManager->getTransactionManager()->run(
             function () use (
-                $validatedEmails,
+                $sortedUniqueIds,
                 $normalizedFolderId,
                 $isGroupTarget,
                 $isArchiveTarget,
-                $targetGroupFolder,
                 $resolvedUserId,
                 $user
             ): void {
+                $validatedEmails = $sortedUniqueIds !== []
+                    ? $this->loadAndLockEmailsForUser($sortedUniqueIds, $user)
+                    : [];
+
+                $targetGroupFolder = null;
+
+                if ($normalizedFolderId !== null && $isGroupTarget) {
+                    $targetGroupFolder = $this->getGroupFolderForUser(
+                        substr($normalizedFolderId, 6),
+                        $user,
+                        lockForShare: true
+                    );
+                } elseif ($normalizedFolderId !== null && !$isArchiveTarget) {
+                    $this->assertPersonalFolderAccess(
+                        $normalizedFolderId,
+                        $resolvedUserId,
+                        $user,
+                        lockForShare: true
+                    );
+                }
+
+                if ($validatedEmails === []) {
+                    return;
+                }
+
+                foreach ($validatedEmails as $email) {
+                    if ($email->getGroupFolder()) {
+                        $this->checkCurrentGroupFolder($email->getGroupFolder()->getId(), $user);
+                    }
+
+                    if ($isGroupTarget) {
+                        if (!$this->aclManager->checkEntityEdit($user, $email)) {
+                            throw Forbidden::createWithBody(
+                                "Cannot move to group folder. No edit access to email.",
+                                Body::create()->withMessageTranslation('groupMoveToNoEditAccess', 'Email')
+                            );
+                        }
+                    } elseif ($isArchiveTarget) {
+                        if ($email->getGroupFolder() && !$this->aclManager->checkEntityEdit($user, $email)) {
+                            throw Forbidden::createWithBody(
+                                "Cannot move from group folder to Archive. No edit access to email.",
+                                Body::create()->withMessageTranslation('groupMoveToArchiveNoEditAccess', 'Email')
+                            );
+                        }
+                    } elseif ($email->getGroupFolder()) {
+                        if (!$this->aclManager->checkEntityEdit($user, $email)) {
+                            throw Forbidden::createWithBody(
+                                "Cannot move out from group folder. No edit access to email.",
+                                Body::create()->withMessageTranslation('groupMoveOutNoEditAccess', 'Email')
+                            );
+                        }
+                    }
+                }
+
                 foreach ($validatedEmails as $email) {
                     if ($isGroupTarget && $targetGroupFolder !== null) {
                         $this->applyMoveToGroupFolder($email, $targetGroupFolder, $user);
@@ -228,8 +228,12 @@ class InboxService implements ConfigAware
     /**
      * @throws Forbidden
      */
-    private function assertPersonalFolderAccess(string $folderId, string $userId, User $user): void
-    {
+    private function assertPersonalFolderAccess(
+        string $folderId,
+        string $userId,
+        User $user,
+        bool $lockForShare = false,
+    ): void {
         if (
             $folderId === '' ||
             $user->isPortal() ||
@@ -238,13 +242,20 @@ class InboxService implements ConfigAware
             throw new Forbidden("No access to folder.");
         }
 
-        $personalFolder = $this->entityManager
+        $builder = $this->entityManager
             ->getRDBRepositoryByClass(EmailFolder::class)
             ->where([
                 'id' => $folderId,
                 'assignedUserId' => $userId,
-            ])
-            ->findOne();
+            ]);
+
+        if ($lockForShare) {
+            $builder = $builder
+                ->select([Attribute::ID, 'assignedUserId', Attribute::DELETED])
+                ->forShare();
+        }
+
+        $personalFolder = $builder->findOne();
 
         if (!$personalFolder || !$this->aclManager->checkEntityRead($user, $personalFolder)) {
             throw new Forbidden("No access to folder.");
@@ -320,6 +331,7 @@ class InboxService implements ConfigAware
 
     /**
      * @param string[] $idList
+     * @throws BadRequest
      * @throws Forbidden
      * @throws NotFound
      */
@@ -332,50 +344,39 @@ class InboxService implements ConfigAware
             throw new Forbidden("No read access to Email.");
         }
 
-        /** @var array<string, true> $seen */
-        $seen = [];
-        /** @var list<Email> $validatedEmails */
-        $validatedEmails = [];
+        $sortedUniqueIds = $this->normalizeBatchIdList($idList);
 
-        foreach ($idList as $id) {
-            $key = 'k:' . $id;
-
-            if (isset($seen[$key])) {
-                continue;
-            }
-
-            $seen[$key] = true;
-            $email = $this->getEmailForUser($id, $user);
-
-            if ($email->getGroupFolder()) {
-                try {
-                    $this->checkCurrentGroupFolder($email->getGroupFolder()->getId(), $user);
-                } catch (Forbidden) {
-                    throw Forbidden::createWithBody(
-                        "Cannot move email from group folder to trash. No access to group folder.",
-                        Body::create()->withMessageTranslation('groupFolderNoAccess', 'Email')
-                    );
-                }
-
-                if (!$this->aclManager->checkEntityEdit($user, $email)) {
-                    throw Forbidden::createWithBody(
-                        "Cannot move email from group folder to trash.",
-                        Body::create()->withMessageTranslation('groupMoveToTrashNoEditAccess', 'Email')
-                    );
-                }
-            }
-
-            $validatedEmails[] = $email;
-        }
-
-        if ($validatedEmails === []) {
+        if ($sortedUniqueIds === []) {
             return true;
         }
 
         $notificationUpdated = false;
 
         $this->entityManager->getTransactionManager()->run(
-            function () use ($validatedEmails, $resolvedUserId, &$notificationUpdated): void {
+            function () use ($sortedUniqueIds, $resolvedUserId, $user, &$notificationUpdated): void {
+                $notificationUpdated = false;
+                $validatedEmails = $this->loadAndLockEmailsForUser($sortedUniqueIds, $user);
+
+                foreach ($validatedEmails as $email) {
+                    if ($email->getGroupFolder()) {
+                        try {
+                            $this->checkCurrentGroupFolder($email->getGroupFolder()->getId(), $user);
+                        } catch (Forbidden) {
+                            throw Forbidden::createWithBody(
+                                "Cannot move email from group folder to trash. No access to group folder.",
+                                Body::create()->withMessageTranslation('groupFolderNoAccess', 'Email')
+                            );
+                        }
+
+                        if (!$this->aclManager->checkEntityEdit($user, $email)) {
+                            throw Forbidden::createWithBody(
+                                "Cannot move email from group folder to trash.",
+                                Body::create()->withMessageTranslation('groupMoveToTrashNoEditAccess', 'Email')
+                            );
+                        }
+                    }
+                }
+
                 foreach ($validatedEmails as $email) {
                     if ($this->applyMoveToTrash($email, $resolvedUserId, submitWebSocket: false)) {
                         $notificationUpdated = true;
@@ -393,6 +394,7 @@ class InboxService implements ConfigAware
 
     /**
      * @param string[] $idList
+     * @throws BadRequest
      * @throws Forbidden
      * @throws NotFound
      */
@@ -405,48 +407,36 @@ class InboxService implements ConfigAware
             throw new Forbidden("No read access to Email.");
         }
 
-        /** @var array<string, true> $seen */
-        $seen = [];
-        /** @var list<Email> $validatedEmails */
-        $validatedEmails = [];
+        $sortedUniqueIds = $this->normalizeBatchIdList($idList);
 
-        foreach ($idList as $id) {
-            $key = 'k:' . $id;
-
-            if (isset($seen[$key])) {
-                continue;
-            }
-
-            $seen[$key] = true;
-            $email = $this->getEmailForUser($id, $user);
-
-            if ($email->getGroupFolder()) {
-                try {
-                    $this->checkCurrentGroupFolder($email->getGroupFolder()->getId(), $user);
-                } catch (Forbidden) {
-                    throw Forbidden::createWithBody(
-                        "Cannot retrieve group folder email from trash. No access to group folder.",
-                        Body::create()->withMessageTranslation('groupFolderNoAccess', 'Email')
-                    );
-                }
-
-                if (!$this->aclManager->checkEntityEdit($user, $email)) {
-                    throw Forbidden::createWithBody(
-                        "Cannot retrieve group folder email from trash. No edit to email.",
-                        Body::create()->withMessageTranslation('notEditAccess', 'Email')
-                    );
-                }
-            }
-
-            $validatedEmails[] = $email;
-        }
-
-        if ($validatedEmails === []) {
+        if ($sortedUniqueIds === []) {
             return;
         }
 
         $this->entityManager->getTransactionManager()->run(
-            function () use ($validatedEmails, $resolvedUserId): void {
+            function () use ($sortedUniqueIds, $resolvedUserId, $user): void {
+                $validatedEmails = $this->loadAndLockEmailsForUser($sortedUniqueIds, $user);
+
+                foreach ($validatedEmails as $email) {
+                    if ($email->getGroupFolder()) {
+                        try {
+                            $this->checkCurrentGroupFolder($email->getGroupFolder()->getId(), $user);
+                        } catch (Forbidden) {
+                            throw Forbidden::createWithBody(
+                                "Cannot retrieve group folder email from trash. No access to group folder.",
+                                Body::create()->withMessageTranslation('groupFolderNoAccess', 'Email')
+                            );
+                        }
+
+                        if (!$this->aclManager->checkEntityEdit($user, $email)) {
+                            throw Forbidden::createWithBody(
+                                "Cannot retrieve group folder email from trash. No edit to email.",
+                                Body::create()->withMessageTranslation('notEditAccess', 'Email')
+                            );
+                        }
+                    }
+                }
+
                 foreach ($validatedEmails as $email) {
                     $this->applyRetrieveFromTrash($email, $resolvedUserId);
                 }
@@ -591,6 +581,8 @@ class InboxService implements ConfigAware
 
         $this->entityManager->getTransactionManager()->run(
             function () use ($validatedIds, $resolvedUserId, &$notificationUpdated): void {
+                $notificationUpdated = false;
+
                 foreach ($validatedIds as $id) {
                     if ($this->applyMarkAsRead($id, $resolvedUserId, submitWebSocket: false)) {
                         $notificationUpdated = true;
@@ -728,6 +720,7 @@ class InboxService implements ConfigAware
     /**
      * @param string[] $idList
      * @return list<string>
+     * @throws BadRequest
      * @throws Forbidden
      * @throws NotFound
      */
@@ -737,6 +730,26 @@ class InboxService implements ConfigAware
 
         if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
             throw new Forbidden("No read access to Email.");
+        }
+
+        $uniqueIds = $this->normalizeBatchIdList($idList);
+
+        foreach ($uniqueIds as $id) {
+            $this->getEmailForUser($id, $user);
+        }
+
+        return $uniqueIds;
+    }
+
+    /**
+     * @param string[] $idList
+     * @return list<string>
+     * @throws BadRequest
+     */
+    private function normalizeBatchIdList(array $idList): array
+    {
+        if (count($idList) > self::MAX_BATCH_SIZE) {
+            throw new BadRequest("Too many IDs.");
         }
 
         /** @var array<string, true> $seen */
@@ -752,11 +765,101 @@ class InboxService implements ConfigAware
             }
 
             $seen[$key] = true;
-            $this->getEmailForUser($id, $user);
             $uniqueIds[] = $id;
         }
 
+        sort($uniqueIds, SORT_STRING);
+
         return $uniqueIds;
+    }
+
+    /**
+     * @param list<string> $sortedUniqueIds
+     * @return list<Email>
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    private function loadAndLockEmailsForUser(array $sortedUniqueIds, User $user): array
+    {
+        $ownSelect = $this->getOwnEmailStorableAttributeList();
+
+        $collection = $this->entityManager
+            ->getRDBRepositoryByClass(Email::class)
+            ->select($ownSelect)
+            ->where([Attribute::ID => $sortedUniqueIds])
+            ->order(Attribute::ID)
+            ->forUpdate()
+            ->find();
+
+        /** @var array<string, Email> $byKey */
+        $byKey = [];
+
+        foreach ($collection as $email) {
+            $byKey['k:' . $email->getId()] = $email;
+        }
+
+        /** @var list<Email> $result */
+        $result = [];
+
+        foreach ($sortedUniqueIds as $id) {
+            $email = $byKey['k:' . $id] ?? null;
+
+            if ($email === null) {
+                if (!$this->aclManager->checkReadAll($user, Email::ENTITY_TYPE)) {
+                    throw new Forbidden("No read access to email.");
+                }
+
+                throw new NotFound();
+            }
+
+            if (!$this->aclManager->checkEntityRead($user, $email)) {
+                throw new Forbidden("No read access to email.");
+            }
+
+            $result[] = $email;
+        }
+
+        return $result;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function getOwnEmailStorableAttributeList(): array
+    {
+        $entityDefs = $this->entityManager->getDefs()->tryGetEntity(Email::ENTITY_TYPE);
+
+        if ($entityDefs === null) {
+            return [
+                Attribute::ID,
+                'name',
+                'status',
+                'groupFolderId',
+                'groupStatusFolder',
+                'assignedUserId',
+                'createdById',
+                'modifiedById',
+                'modifiedAt',
+                Attribute::DELETED,
+            ];
+        }
+
+        /** @var list<string> $list */
+        $list = [];
+
+        foreach ($entityDefs->getAttributeList() as $attr) {
+            if (
+                $attr->isNotStorable() ||
+                $attr->getType() === Entity::FOREIGN ||
+                $attr->getParam('select') !== null
+            ) {
+                continue;
+            }
+
+            $list[] = $attr->getName();
+        }
+
+        return $list !== [] ? $list : [Attribute::ID, 'status', 'groupFolderId', 'groupStatusFolder', 'assignedUserId', 'createdById', Attribute::DELETED];
     }
 
     private function applyMarkAsRead(string $id, string $userId, bool $submitWebSocket = true): bool
@@ -921,6 +1024,18 @@ class InboxService implements ConfigAware
 
     private function submitNotificationWebSocket(string $userId): void
     {
+        $transactionManager = $this->entityManager->getTransactionManager();
+
+        if ($transactionManager->isStarted()) {
+            $transactionManager->addAfterCommitCallback(
+                function () use ($userId): void {
+                    $this->webSocketSubmission->submit('newNotification', $userId);
+                }
+            );
+
+            return;
+        }
+
         $this->webSocketSubmission->submit('newNotification', $userId);
     }
 
@@ -1242,13 +1357,24 @@ class InboxService implements ConfigAware
      * @throws Forbidden
      * @throws NotFound
      */
-    private function getGroupFolderForUser(string $folderId, User $user): GroupEmailFolder
-    {
+    private function getGroupFolderForUser(
+        string $folderId,
+        User $user,
+        bool $lockForShare = false,
+    ): GroupEmailFolder {
         if (!$this->aclManager->checkScope($user, GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ)) {
             throw new Forbidden("Cannot move to group folder. No access to folder.");
         }
 
-        $folder = $this->entityManager->getRDBRepositoryByClass(GroupEmailFolder::class)->getById($folderId);
+        $repo = $this->entityManager->getRDBRepositoryByClass(GroupEmailFolder::class);
+
+        $folder = $lockForShare
+            ? $repo
+                ->select([Attribute::ID, 'name', 'skipNotifications', 'order', Attribute::DELETED])
+                ->where([Attribute::ID => $folderId])
+                ->forShare()
+                ->findOne()
+            : $repo->getById($folderId);
 
         if (!$folder) {
             if (!$this->aclManager->checkReadAll($user, GroupEmailFolder::ENTITY_TYPE)) {
