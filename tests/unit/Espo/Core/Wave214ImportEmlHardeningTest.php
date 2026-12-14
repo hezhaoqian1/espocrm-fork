@@ -581,7 +581,10 @@ class Wave214ImportEmlHardeningTest extends TestCase
 
         $repliedSb = $this->createMock(RDBSelectBuilder::class);
         $repliedSb->method('where')->willReturnSelf();
+        $repliedSb->method('order')->willReturnSelf();
+        $repliedSb->method('sth')->willReturnSelf();
         $repliedSb->method('findOne')->willReturn($secretReplied);
+        $repliedSb->method('find')->willReturn(new EntityCollection([$secretReplied], Email::ENTITY_TYPE));
 
         $lockerRolledBack = false;
         $locker = $this->createMock(Locker::class);

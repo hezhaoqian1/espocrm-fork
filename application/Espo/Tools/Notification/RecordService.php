@@ -2433,7 +2433,9 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 $scopeAclMode = $user->isPortal()
                     ? ($item['aclPortal'] ?? $item['acl'] ?? null)
                     : ($item['acl'] ?? null);
-                $isBooleanScope = in_array($scopeAclMode, ['boolean', false, null], true);
+                $isBooleanScope = in_array($scopeAclMode, ['boolean', false, null], true) &&
+                    $readLevel === Table::LEVEL_NO &&
+                    ($isRegularAdmin || $streamLevel === Table::LEVEL_NO);
 
                 if (
                     (!$isBooleanScope && $readLevel === Table::LEVEL_NO) ||

@@ -266,10 +266,6 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return false;
         }
 
-        if (!$user->isEffectiveAdmin() || $user->isPortal()) {
-            return true;
-        }
-
         $parentType = $entity->getParentType();
         $parentId = $entity->getParentId() ?? $entity->getParent()?->getId();
 
@@ -281,14 +277,13 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         $hasRelatedId = is_string($relatedId) && $relatedId !== '';
         $hasRelatedType = is_string($relatedType) && $relatedType !== '';
 
-        if (
-            ($parentType === Settings::ENTITY_TYPE || $relatedType === Settings::ENTITY_TYPE) &&
-            (!$hasParentType || $parentType === Settings::ENTITY_TYPE) &&
-            (!$hasParentId || $parentType === Settings::ENTITY_TYPE) &&
-            (!$hasRelatedType || $relatedType === Settings::ENTITY_TYPE) &&
-            (!$hasRelatedId || $relatedType === Settings::ENTITY_TYPE)
-        ) {
-            return true;
+        if ($parentType === Settings::ENTITY_TYPE || $relatedType === Settings::ENTITY_TYPE) {
+            return $user->isEffectiveAdmin() &&
+                !$user->isPortal() &&
+                (!$hasParentType || $parentType === Settings::ENTITY_TYPE) &&
+                (!$hasParentId || $parentType === Settings::ENTITY_TYPE) &&
+                (!$hasRelatedType || $relatedType === Settings::ENTITY_TYPE) &&
+                (!$hasRelatedId || $relatedType === Settings::ENTITY_TYPE);
         }
 
         if (!$this->checkEntityRead($user, $entity, $data)) {
@@ -303,7 +298,11 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             $parent = $this->entityManager->getEntityById($parentType, $parentId);
             $parentAction = $parent instanceof Note ? $action : Table::ACTION_EDIT;
 
-            if (!$parent || !$this->aclManager->tryCheck($user, $parent, $parentAction)) {
+            if (
+                !$parent ||
+                !$this->aclManager->tryCheck($user, $parent, $parentAction) ||
+                !$this->canEditTargetFieldForEntity($user, $parent, $entity)
+            ) {
                 return false;
             }
 
@@ -313,10 +312,31 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                 }
 
                 $related = $this->entityManager->getEntityById($relatedType, $relatedId);
-                $relatedAction = $related instanceof Note ? $action : Table::ACTION_EDIT;
 
-                if (!$related || !$this->aclManager->tryCheck($user, $related, $relatedAction)) {
+                if (!$related) {
                     return false;
+                }
+
+                $isNoteStreamParent = $parent instanceof Note &&
+                    $related->getEntityType() === $parent->getParentType() &&
+                    $related->getId() === $parent->getParentId();
+
+                if ($isNoteStreamParent) {
+                    if (
+                        !$this->aclManager->tryCheck($user, $related, Table::ACTION_READ) ||
+                        ((!$user->isEffectiveAdmin() || $user->isPortal()) && !$this->aclManager->tryCheck($user, $related, Table::ACTION_STREAM))
+                    ) {
+                        return false;
+                    }
+                } else {
+                    $relatedAction = $related instanceof Note ? $action : Table::ACTION_EDIT;
+
+                    if (
+                        !$this->aclManager->tryCheck($user, $related, $relatedAction) ||
+                        !$this->canEditTargetFieldForEntity($user, $related, $entity)
+                    ) {
+                        return false;
+                    }
                 }
             }
 
@@ -331,10 +351,16 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             $related = $this->entityManager->getEntityById($relatedType, $relatedId);
             $relatedAction = $related instanceof Note ? $action : Table::ACTION_EDIT;
 
-            return $related !== null && $this->aclManager->tryCheck($user, $related, $relatedAction);
+            return $related !== null &&
+                $this->aclManager->tryCheck($user, $related, $relatedAction) &&
+                $this->canEditTargetFieldForEntity($user, $related, $entity);
         }
 
         $creatorId = $this->resolveAttachmentCreatorId($entity);
+
+        if (!$user->isEffectiveAdmin() || $user->isPortal()) {
+            return $creatorId !== null && $creatorId === $user->getId();
+        }
 
         if ($creatorId !== null && $creatorId !== $user->getId()) {
             $creator = $this->entityManager->getEntityById(User::ENTITY_TYPE, $creatorId);
@@ -345,6 +371,41 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             ) {
                 return false;
             }
+        }
+
+        return true;
+    }
+
+    private function canEditTargetFieldForEntity(User $user, Entity $owner, Attachment $entity): bool
+    {
+        $targetField = $entity->getTargetField();
+        $hasTargetField = is_string($targetField) && $targetField !== '';
+
+        if (
+            $hasTargetField &&
+            !$this->aclManager->checkField($user, $owner->getEntityType(), $targetField, Table::ACTION_EDIT)
+        ) {
+            return false;
+        }
+
+        if ($owner instanceof Note) {
+            if (!$hasTargetField || $targetField === Note::FIELD_ATTACHMENTS) {
+                return $this->aclManager->checkField($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, Table::ACTION_EDIT);
+            }
+
+            return true;
+        }
+
+        if ($owner instanceof Email) {
+            if ($entity->getRole() === Attachment::ROLE_INLINE_ATTACHMENT) {
+                return $this->aclManager->checkField($user, Email::ENTITY_TYPE, 'body', Table::ACTION_EDIT);
+            }
+
+            if (!$hasTargetField || $targetField === 'attachments') {
+                return $this->aclManager->checkField($user, Email::ENTITY_TYPE, 'attachments', Table::ACTION_EDIT);
+            }
+
+            return true;
         }
 
         return true;

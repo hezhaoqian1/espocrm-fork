@@ -64,6 +64,7 @@ use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 use Espo\Repositories\Email as EmailRepository;
 use Espo\ORM\EntityManager;
 use Espo\Tools\Email\GroupFolderApplier;
@@ -538,7 +539,11 @@ class DefaultImporter implements Importer, AclManagerAware
                     continue;
                 }
 
-                $loaded = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $id);
+                try {
+                    $loaded = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $id);
+                } catch (Throwable) {
+                    continue;
+                }
 
                 if ($loaded instanceof Attachment) {
                     $byId[$id] = $loaded;
@@ -854,23 +859,40 @@ class DefaultImporter implements Importer, AclManagerAware
             $inReplyTo = "<$inReplyTo>";
         }
 
-        $replied = $this->entityManager
-            ->getRDBRepositoryByClass(Email::class)
-            ->where(['messageId' => $inReplyTo])
-            ->findOne();
-
-        if (!$replied) {
-            return;
-        }
-
         if ($importingUser !== null) {
             if (
                 $importingUserAcl === null ||
-                !$importingUserAcl->checkEntityRead($replied) ||
                 !$importingUserAcl->checkField(Email::ENTITY_TYPE, 'replied', Table::ACTION_EDIT)
             ) {
                 return;
             }
+
+            $candidates = $this->entityManager
+                ->getRDBRepositoryByClass(Email::class)
+                ->where(['messageId' => $inReplyTo])
+                ->order(Attribute::ID)
+                ->sth()
+                ->find();
+
+            $replied = null;
+
+            foreach ($candidates as $candidate) {
+                if ($importingUserAcl->checkEntityRead($candidate)) {
+                    $replied = $candidate;
+
+                    break;
+                }
+            }
+        } else {
+            $replied = $this->entityManager
+                ->getRDBRepositoryByClass(Email::class)
+                ->where(['messageId' => $inReplyTo])
+                ->order(Attribute::ID)
+                ->findOne();
+        }
+
+        if (!$replied) {
+            return;
         }
 
         $email->setReplied($replied);

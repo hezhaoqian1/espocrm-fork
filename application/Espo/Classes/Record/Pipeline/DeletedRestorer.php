@@ -101,7 +101,6 @@ class DeletedRestorer implements Restorer, EntityManagerAware
             $liveOrder = $entity->get(Pipeline::FIELD_ORDER);
             /** @var array<int, true> $activeOrderSet */
             $activeOrderSet = [];
-            $activeCount = 0;
             $hasSiblingAnomaly = false;
 
             foreach ($lockedRows as $row) {
@@ -119,7 +118,6 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                     continue;
                 }
 
-                $activeCount++;
                 $rowOrder = $row->get(Pipeline::FIELD_ORDER);
 
                 if ($rowOrder === null || !is_numeric($rowOrder) || (int) $rowOrder < 0) {
@@ -152,20 +150,12 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                 return;
             }
 
+            $combinedOrders = array_keys($activeOrderSet);
+            $combinedOrders[] = $liveOrder;
+
             $needsReorder = $hasSiblingAnomaly ||
-                $liveOrder === null ||
-                !is_numeric($liveOrder) ||
-                (int) $liveOrder < 0 ||
-                (int) $liveOrder > $activeCount ||
-                isset($activeOrderSet[(int) $liveOrder]);
-
-            if (!$needsReorder && $activeOrderSet !== []) {
-                $combinedMax = max((int) $liveOrder, max(array_keys($activeOrderSet)));
-
-                if ($combinedMax > $activeCount) {
-                    $needsReorder = true;
-                }
-            }
+                !PipelineStageDeletedRestorer::isValidContiguousOrderList($combinedOrders) ||
+                ($activeOrderSet !== [] && min(array_keys($activeOrderSet)) >= 1 && (int) $liveOrder === 0);
 
             $pipelineId = $entity->getId();
             PipelineStageDeletedRestorer::beginCascadeRestore($pipelineId);

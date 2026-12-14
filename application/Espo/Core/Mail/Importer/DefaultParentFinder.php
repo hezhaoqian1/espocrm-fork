@@ -497,17 +497,18 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
             $createdAccount = $lead->getCreatedAccount();
 
             if ($createdAccount !== null) {
+                $candidateAccount = $createdAccount;
+
                 if ($acl !== null && $createdAccount->hasId()) {
-                    $fullAccount = $this->entityManager->getEntityById(Account::ENTITY_TYPE, $createdAccount->getId());
-
-                    if ($fullAccount !== null) {
-                        return $fullAccount;
-                    }
-
-                    return null;
+                    $candidateAccount = $this->entityManager->getEntityById(
+                        Account::ENTITY_TYPE,
+                        $createdAccount->getId()
+                    );
                 }
 
-                return $createdAccount;
+                if ($candidateAccount !== null && $this->canLinkParent($candidateAccount, $acl)) {
+                    return $candidateAccount;
+                }
             }
         }
 
@@ -518,17 +519,18 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
             $createdContact = $lead->getCreatedContact();
 
             if ($createdContact !== null) {
+                $candidateContact = $createdContact;
+
                 if ($acl !== null && $createdContact->hasId()) {
-                    $fullContact = $this->entityManager->getEntityById(Contact::ENTITY_TYPE, $createdContact->getId());
-
-                    if ($fullContact !== null) {
-                        return $fullContact;
-                    }
-
-                    return null;
+                    $candidateContact = $this->entityManager->getEntityById(
+                        Contact::ENTITY_TYPE,
+                        $createdContact->getId()
+                    );
                 }
 
-                return $createdContact;
+                if ($candidateContact !== null && $this->canLinkParent($candidateContact, $acl)) {
+                    return $candidateContact;
+                }
             }
         }
 

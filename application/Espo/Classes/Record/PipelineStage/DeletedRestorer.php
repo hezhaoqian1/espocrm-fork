@@ -202,7 +202,6 @@ class DeletedRestorer implements Restorer, EntityManagerAware
             $liveOrder = $entity->get(PipelineStage::FIELD_ORDER);
             /** @var array<int, true> $activeOrderSet */
             $activeOrderSet = [];
-            $activeCount = 0;
             $hasSiblingAnomaly = false;
 
             foreach ($lockedRows as $row) {
@@ -220,7 +219,6 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                     continue;
                 }
 
-                $activeCount++;
                 $rowOrder = $row->get(PipelineStage::FIELD_ORDER);
 
                 if ($rowOrder === null || !is_numeric($rowOrder) || (int) $rowOrder < 0) {
@@ -279,7 +277,9 @@ class DeletedRestorer implements Restorer, EntityManagerAware
             $combinedOrders = array_keys($activeOrderSet);
             $combinedOrders[] = $liveOrder;
 
-            $needsReorder = $hasSiblingAnomaly || !self::isValidContiguousOrderList($combinedOrders);
+            $needsReorder = $hasSiblingAnomaly ||
+                !self::isValidContiguousOrderList($combinedOrders) ||
+                ($activeOrderSet !== [] && min(array_keys($activeOrderSet)) >= 1 && (int) $liveOrder === 0);
 
             if ($needsReorder) {
                 $this->moveService->reOrder(PipelineStage::class, $pipelineId);
