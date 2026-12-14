@@ -53,7 +53,9 @@ use Espo\Entities\User;
 use Espo\Hooks\Attachment\EmailModifiedBy;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\Name\Attribute;
+use PDO;
 use stdClass;
+use Throwable;
 
 /**
  * Wraps Attachment update and delete operations in a transaction with scoped WeakMap
@@ -168,49 +170,100 @@ class Attachment extends Record
         }
 
         $repository = $this->getRepository();
-        $scanOffset = 0;
-        $readableCount = 0;
-        $hasMore = false;
-        /** @var list<AttachmentEntity> $pageItems */
-        $pageItems = [];
+        $txManager = $this->entityManager->getTransactionManager();
+        $startedSnapshotTx = $txManager->getLevel() === 0;
 
-        while (true) {
-            $batchQuery = (clone $baseQueryBuilder)
-                ->limit($scanOffset, self::ACL_FIND_BATCH_SIZE)
-                ->build();
+        /**
+         * @return array{items: list<AttachmentEntity>, readableCount: int, hasMore: bool}
+         */
+        $scan = function () use (
+            $baseQueryBuilder,
+            $repository,
+            $offset,
+            $maxSize,
+            $disableCount,
+            $startedSnapshotTx
+        ): array {
+            if ($startedSnapshotTx) {
+                $this->setRepeatableReadForPostgres();
+            }
 
-            $batch = $repository->clone($batchQuery)->find();
-            $fetchedInBatch = 0;
+            $scanOffset = 0;
+            $readableCount = 0;
+            $hasMore = false;
+            /** @var list<AttachmentEntity> $pageItems */
+            $pageItems = [];
+            /** @var array<string, true> $seenIds */
+            $seenIds = [];
 
-            foreach ($batch as $entity) {
-                $fetchedInBatch++;
+            while (true) {
+                $batchQuery = (clone $baseQueryBuilder)
+                    ->limit($scanOffset, self::ACL_FIND_BATCH_SIZE)
+                    ->build();
 
-                if (!$this->acl->checkEntityRead($entity)) {
-                    continue;
-                }
+                $batch = $repository->clone($batchQuery)->find();
+                $fetchedInBatch = 0;
 
-                if ($readableCount >= $offset) {
-                    if ($maxSize === null || count($pageItems) < $maxSize) {
-                        $listLoadProcessor->process($entity, $loaderParams);
-                        $this->prepareEntityForOutput($entity);
-                        $pageItems[] = $entity;
-                    } else {
-                        $hasMore = true;
+                foreach ($batch as $entity) {
+                    $fetchedInBatch++;
 
-                        if ($disableCount) {
-                            break 2;
+                    if ($entity->hasId()) {
+                        $entityId = $entity->getId();
+
+                        if (isset($seenIds[$entityId])) {
+                            continue;
+                        }
+
+                        $seenIds[$entityId] = true;
+                    }
+
+                    if (!$this->acl->checkEntityRead($entity)) {
+                        continue;
+                    }
+
+                    if ($readableCount >= $offset) {
+                        if ($maxSize === null || count($pageItems) < $maxSize) {
+                            $pageItems[] = $entity;
+                        } else {
+                            $hasMore = true;
+
+                            if ($disableCount) {
+                                break 2;
+                            }
                         }
                     }
+
+                    $readableCount++;
                 }
 
-                $readableCount++;
+                if ($fetchedInBatch < self::ACL_FIND_BATCH_SIZE) {
+                    break;
+                }
+
+                $scanOffset += self::ACL_FIND_BATCH_SIZE;
             }
 
-            if ($fetchedInBatch < self::ACL_FIND_BATCH_SIZE) {
-                break;
-            }
+            return [
+                'items' => $pageItems,
+                'readableCount' => $readableCount,
+                'hasMore' => $hasMore,
+            ];
+        };
 
-            $scanOffset += self::ACL_FIND_BATCH_SIZE;
+        /** @var array{items: list<AttachmentEntity>, readableCount: int, hasMore: bool} $scanResult */
+        $scanResult = $startedSnapshotTx
+            ? $txManager->run($scan, function (): void {
+                $this->setRepeatableReadForMysql();
+            })
+            : $scan();
+
+        $pageItems = $scanResult['items'];
+        $readableCount = $scanResult['readableCount'];
+        $hasMore = $scanResult['hasMore'];
+
+        foreach ($pageItems as $entity) {
+            $listLoadProcessor->process($entity, $loaderParams);
+            $this->prepareEntityForOutput($entity);
         }
 
         /** @var EntityCollection<AttachmentEntity> $collection */
@@ -224,6 +277,36 @@ class Attachment extends Record
         }
 
         return RecordCollection::create($collection, $readableCount);
+    }
+
+    private function setRepeatableReadForMysql(): void
+    {
+        try {
+            $pdo = $this->entityManager->getPDO();
+
+            if ($pdo->inTransaction() || $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'mysql') {
+                return;
+            }
+
+            $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        } catch (Throwable) {
+            // Non-PDO or unsupported driver; $seenIds deduplication still guards cross-batch duplicates.
+        }
+    }
+
+    private function setRepeatableReadForPostgres(): void
+    {
+        try {
+            $pdo = $this->entityManager->getPDO();
+
+            if (!$pdo->inTransaction() || $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'pgsql') {
+                return;
+            }
+
+            $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        } catch (Throwable) {
+            // Non-PDO or unsupported driver; $seenIds deduplication still guards cross-batch duplicates.
+        }
     }
 
     /**

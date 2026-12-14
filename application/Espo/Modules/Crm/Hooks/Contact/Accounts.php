@@ -288,13 +288,8 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate, AfterUnrelate
         $saveState = $contact->captureSaveState();
         $txManager = $this->entityManager->getTransactionManager();
         $contactRef = WeakReference::create($contact);
-        $restored = false;
-        $restore = static function () use ($contactRef, $saveState, &$restored): void {
-            if ($restored) {
-                return;
-            }
-
-            $restored = true;
+        // Keep callback idempotent (no one-shot guard) so outer S0 wins under LIFO rollback.
+        $restore = static function () use ($contactRef, $saveState): void {
             $c = $contactRef->get();
 
             if ($c !== null) {
@@ -351,13 +346,8 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate, AfterUnrelate
         $saveState = $contact->captureSaveState();
         $txManager = $this->entityManager->getTransactionManager();
         $contactRef = WeakReference::create($contact);
-        $restored = false;
-        $restore = static function () use ($contactRef, $saveState, &$restored): void {
-            if ($restored) {
-                return;
-            }
-
-            $restored = true;
+        // Keep callback idempotent (no one-shot guard) so outer S0 wins under LIFO rollback.
+        $restore = static function () use ($contactRef, $saveState): void {
             $c = $contactRef->get();
 
             if ($c !== null) {

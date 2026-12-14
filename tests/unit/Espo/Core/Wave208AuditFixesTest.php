@@ -787,15 +787,16 @@ class Wave208AuditFixesTest extends TestCase
         $this->assertSame(['acc-1'], $contact2b->get('accountsIds'));
         $this->assertSame(['acc-1'], $contact2b->getFetched('accountsIds'));
 
-        // Caller recovers in outer tx and sets a new accountId; later outer rollback must NOT re-run already-consumed restore!
-        $contact2b->set(Contact::ATTR_ACCOUNT_ID, 'acc-recovered');
-        foreach ($nestedRollbackCbs as $cb) {
+        // Outer transaction rollback must idempotently restore pre-tx S0 even after catch() already restored S0
+        // (matching RDBRepository::createEntityRollbackCallback() LIFO semantics so S0 wins over any inner S1 callback).
+        $contact2b->set(Contact::ATTR_ACCOUNT_ID, 'acc-uncommitted');
+        foreach (array_reverse($nestedRollbackCbs) as $cb) {
             $cb();
         }
         $this->assertSame(
-            'acc-recovered',
+            'acc-1',
             $contact2b->get(Contact::ATTR_ACCOUNT_ID),
-            'Wave #208 R1 Blocker: Once-only $restored guard prevents stale rollback callback from clobbering post-recovery state.'
+            'Wave #213 LIFO Rollback: Idempotent outer rollback restores pre-tx S0 when outer transaction rolls back.'
         );
 
         // 3. QA #206 MEDIUM-1: Contact\Accounts::afterRelate() must NOT trust stale soft-deleted primary accountId

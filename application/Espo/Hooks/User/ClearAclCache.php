@@ -38,7 +38,9 @@ use Espo\Core\Hook\Hook\AfterRelate;
 use Espo\Core\Hook\Hook\AfterRemove;
 use Espo\Core\Hook\Hook\AfterSave;
 use Espo\Core\Hook\Hook\AfterUnrelate;
+use Espo\Core\Name\Field;
 use Espo\Entities\User;
+use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
@@ -126,14 +128,22 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
     ): void {
         if ($relationName === 'teams' && $this->entityManager !== null) {
             $teamId = $relatedEntity->getId();
+            $hasTeamName = ($relatedEntity instanceof BaseEntity && $relatedEntity->isPartiallyLoaded())
+                ? $relatedEntity->hasLoadedAttribute(Field::NAME)
+                : $relatedEntity->has(Field::NAME);
+            $rawTeamName = $hasTeamName ? $relatedEntity->get(Field::NAME) : null;
+            $teamName = is_string($rawTeamName) ? $rawTeamName : null;
+
             // Snapshot loaded attribute state BEFORE executing UPDATE so partially-loaded User
             // entities do not lazy-load the already-updated NULL inside the same transaction.
             $hasDefaultTeam = $entity->hasLoadedAttribute('defaultTeamId');
             $currentDefaultTeamId = $hasDefaultTeam ? $entity->get('defaultTeamId') : null;
+            $wasWrittenDefaultTeam = $entity->isAttributeWritten('defaultTeamId');
             $hasFetchedDefaultTeam = $entity->hasLoadedFetchedAttribute('defaultTeamId');
             $fetchedDefaultTeamId = $hasFetchedDefaultTeam ? $entity->getFetched('defaultTeamId') : null;
             $hasDefaultTeamName = $entity->hasLoadedAttribute('defaultTeamName');
             $prevDefaultTeamName = $hasDefaultTeamName ? $entity->get('defaultTeamName') : null;
+            $wasWrittenDefaultTeamName = $entity->isAttributeWritten('defaultTeamName');
             $hasFetchedDefaultTeamName = $entity->hasLoadedFetchedAttribute('defaultTeamName');
             $prevFetchedDefaultTeamName = $hasFetchedDefaultTeamName
                 ? $entity->getFetched('defaultTeamName')
@@ -157,88 +167,114 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
                 $matchesFetched = $hasFetchedDefaultTeam && is_string($fetchedDefaultTeamId) && $fetchedDefaultTeamId === $teamId;
                 $txManager = $this->entityManager->getTransactionManager();
 
-                if ($matchesCurrent || $matchesFetched) {
-                    if ($txManager->getLevel() > 0) {
-                        $userRef = WeakReference::create($entity);
-                        $txManager->addAfterRollbackCallback(
-                            static function () use (
-                                $userRef,
-                                $matchesCurrent,
-                                $currentDefaultTeamId,
-                                $matchesFetched,
-                                $fetchedDefaultTeamId,
-                                $hasDefaultTeamName,
-                                $prevDefaultTeamName,
-                                $hasFetchedDefaultTeamName,
-                                $prevFetchedDefaultTeamName
-                            ): void {
-                                $u = $userRef->get();
+                $needsUnfetchedRollback = !$hasFetchedDefaultTeam;
 
-                                if ($u === null) {
-                                    return;
-                                }
-
-                                if ($matchesCurrent) {
-                                    $u->set('defaultTeamId', $currentDefaultTeamId);
-
-                                    if ($hasDefaultTeamName) {
-                                        $u->set('defaultTeamName', $prevDefaultTeamName);
-                                    }
-                                }
-
-                                if ($matchesFetched) {
-                                    $u->setFetched('defaultTeamId', $fetchedDefaultTeamId);
-
-                                    if ($hasFetchedDefaultTeamName && $prevFetchedDefaultTeamName !== null) {
-                                        $u->setFetched('defaultTeamName', $prevFetchedDefaultTeamName);
-                                    }
-                                }
-                            }
-                        );
-                    }
-
-                    if ($matchesCurrent) {
-                        $entity->set('defaultTeamId', null);
-
-                        if ($hasDefaultTeamName) {
-                            $entity->set('defaultTeamName', null);
-                        }
-                    }
-
-                    if ($matchesFetched) {
-                        $entity->setFetched('defaultTeamId', null);
-
-                        if ($hasFetchedDefaultTeamName && $prevFetchedDefaultTeamName !== null) {
-                            $entity->setFetched('defaultTeamName', null);
-                        }
-                    }
-                } elseif (
-                    !$hasDefaultTeam &&
-                    !$hasFetchedDefaultTeam &&
-                    $txManager->getLevel() > 0
-                ) {
+                if (($matchesCurrent || $matchesFetched || $needsUnfetchedRollback) && $txManager->getLevel() > 0) {
                     $userRef = WeakReference::create($entity);
                     $txManager->addAfterRollbackCallback(
-                        static function () use ($userRef, $teamId): void {
+                        static function () use (
+                            $userRef,
+                            $teamId,
+                            $teamName,
+                            $matchesCurrent,
+                            $currentDefaultTeamId,
+                            $wasWrittenDefaultTeam,
+                            $matchesFetched,
+                            $fetchedDefaultTeamId,
+                            $hasDefaultTeamName,
+                            $prevDefaultTeamName,
+                            $wasWrittenDefaultTeamName,
+                            $hasFetchedDefaultTeamName,
+                            $prevFetchedDefaultTeamName,
+                            $needsUnfetchedRollback
+                        ): void {
                             $u = $userRef->get();
 
                             if ($u === null) {
                                 return;
                             }
 
-                            if ($u->hasLoadedFetchedAttribute('defaultTeamId') && $u->getFetched('defaultTeamId') === null) {
-                                $u->setFetched('defaultTeamId', $teamId);
+                            if ($matchesCurrent) {
+                                if (!$wasWrittenDefaultTeam) {
+                                    $u->restoreLoadedAttributeNotWritten('defaultTeamId', $currentDefaultTeamId);
+                                } else {
+                                    $u->set('defaultTeamId', $currentDefaultTeamId);
+                                }
+
+                                if ($hasDefaultTeamName) {
+                                    if (!$wasWrittenDefaultTeamName) {
+                                        $u->restoreLoadedAttributeNotWritten('defaultTeamName', $prevDefaultTeamName);
+                                    } else {
+                                        $u->set('defaultTeamName', $prevDefaultTeamName);
+                                    }
+                                }
                             }
 
-                            if (
-                                $u->hasLoadedAttribute('defaultTeamId') &&
-                                !$u->isAttributeWritten('defaultTeamId') &&
-                                $u->get('defaultTeamId') === null
-                            ) {
-                                $u->set('defaultTeamId', $teamId);
+                            if ($matchesFetched) {
+                                $u->setFetched('defaultTeamId', $fetchedDefaultTeamId);
+
+                                if ($hasFetchedDefaultTeamName && $prevFetchedDefaultTeamName !== null) {
+                                    $u->setFetched('defaultTeamName', $prevFetchedDefaultTeamName);
+                                }
+                            }
+
+                            if ($needsUnfetchedRollback) {
+                                if ($u->hasLoadedFetchedAttribute('defaultTeamId') && $u->getFetched('defaultTeamId') === null) {
+                                    $u->setFetched('defaultTeamId', $teamId);
+                                }
+
+                                if (
+                                    $u->hasLoadedAttribute('defaultTeamId') &&
+                                    !$u->isAttributeWritten('defaultTeamId') &&
+                                    $u->get('defaultTeamId') === null
+                                ) {
+                                    $u->restoreLoadedAttributeNotWritten('defaultTeamId', $teamId);
+                                }
+
+                                if (
+                                    !$hasFetchedDefaultTeamName &&
+                                    $u->hasLoadedFetchedAttribute('defaultTeamName') &&
+                                    $u->getFetched('defaultTeamName') === null
+                                ) {
+                                    if ($teamName !== null) {
+                                        $u->setFetched('defaultTeamName', $teamName);
+
+                                        if (
+                                            $u->hasLoadedAttribute('defaultTeamName') &&
+                                            !$u->isAttributeWritten('defaultTeamName') &&
+                                            $u->get('defaultTeamName') === null
+                                        ) {
+                                            $u->restoreLoadedAttributeNotWritten('defaultTeamName', $teamName);
+                                        }
+                                    } elseif (
+                                        !$u->isAttributeWritten('defaultTeamName') &&
+                                        $u->hasLoadedAttribute('defaultTeamName') &&
+                                        $u->get('defaultTeamName') === null
+                                    ) {
+                                        $u->clearLoadedAttributeAndFetched('defaultTeamName');
+                                    } else {
+                                        $u->unsetLoadedFetchedAttribute('defaultTeamName');
+                                    }
+                                }
                             }
                         }
                     );
+                }
+
+                if ($matchesCurrent) {
+                    $entity->set('defaultTeamId', null);
+
+                    if ($hasDefaultTeamName) {
+                        $entity->set('defaultTeamName', null);
+                    }
+                }
+
+                if ($matchesFetched) {
+                    $entity->setFetched('defaultTeamId', null);
+
+                    if ($hasFetchedDefaultTeamName && $prevFetchedDefaultTeamName !== null) {
+                        $entity->setFetched('defaultTeamName', null);
+                    }
                 }
             }
         }

@@ -426,8 +426,13 @@ class Wave212AuditFixesTest extends TestCase
         $repo = $this->createMock(RDBRepository::class);
         $repo->method('clone')->willReturn($repoSb);
 
+        $tx = $this->createMock(\Espo\ORM\TransactionManager::class);
+        $tx->method('getLevel')->willReturn(0);
+        $tx->method('run')->willReturnCallback(static fn (\Closure $fn) => $fn());
+
         $em = $this->createMock(EntityManager::class);
         $em->method('getRDBRepository')->with(Attachment::ENTITY_TYPE)->willReturn($repo);
+        $em->method('getTransactionManager')->willReturn($tx);
 
         $acl = $this->createMock(Acl::class);
         $acl->method('check')->willReturn(true);

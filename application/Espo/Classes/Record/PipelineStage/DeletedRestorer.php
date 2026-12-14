@@ -159,13 +159,14 @@ class DeletedRestorer implements Restorer, EntityManagerAware
             }
 
             if ($alreadyActive) {
-                $syncAttrs = [Attribute::DELETED => false];
-
-                if ($liveOrder !== null) {
-                    $syncAttrs[PipelineStage::FIELD_ORDER] = $liveOrder;
-                }
-
-                $this->syncEntityAttributes($entity, $syncAttrs, $txManager);
+                $this->syncEntityAttributes(
+                    $entity,
+                    [
+                        Attribute::DELETED => false,
+                        PipelineStage::FIELD_ORDER => $liveOrder,
+                    ],
+                    $txManager
+                );
 
                 return;
             }
@@ -196,17 +197,20 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                     ->where([Attribute::ID => $entity->getId()])
                     ->findOne();
 
+                $syncAttrs = [Attribute::DELETED => false];
+
                 if ($refreshed !== null) {
-                    $this->syncEntityAttributes(
-                        $entity,
-                        [PipelineStage::FIELD_ORDER => $refreshed->get(PipelineStage::FIELD_ORDER)],
-                        $txManager
-                    );
+                    $syncAttrs[PipelineStage::FIELD_ORDER] = $refreshed->get(PipelineStage::FIELD_ORDER);
                 }
-            } elseif ($liveOrder !== null) {
+
+                $this->syncEntityAttributes($entity, $syncAttrs, $txManager);
+            } else {
                 $this->syncEntityAttributes(
                     $entity,
-                    [PipelineStage::FIELD_ORDER => $liveOrder],
+                    [
+                        Attribute::DELETED => false,
+                        PipelineStage::FIELD_ORDER => $liveOrder,
+                    ],
                     $txManager
                 );
             }

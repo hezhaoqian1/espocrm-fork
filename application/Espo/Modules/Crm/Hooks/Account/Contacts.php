@@ -103,13 +103,10 @@ class Contacts implements AfterRelate, AfterUnrelate, AfterRemove
         $snapshot = $saveState === null ? $this->snapshotContactAccountState($contact) : null;
         $txManager = $this->entityManager->getTransactionManager();
         $contactRef = WeakReference::create($contact);
-        $restored = false;
-        $restore = function () use ($contactRef, $saveState, $snapshot, &$restored): void {
-            if ($restored) {
-                return;
-            }
-
-            $restored = true;
+        // Keep callback idempotent (no one-shot guard) to match RDBRepository::createEntityRollbackCallback():
+        // catch() restores S0 immediately on failure, and TransactionManager::rollback() later drains
+        // callbacks in LIFO order so this outer callback runs last and S0 wins over inner S1 callbacks.
+        $restore = function () use ($contactRef, $saveState, $snapshot): void {
             $c = $contactRef->get();
 
             if ($c === null) {
@@ -170,13 +167,10 @@ class Contacts implements AfterRelate, AfterUnrelate, AfterRemove
         $snapshot = $saveState === null ? $this->snapshotContactAccountState($contact) : null;
         $txManager = $this->entityManager->getTransactionManager();
         $contactRef = WeakReference::create($contact);
-        $restored = false;
-        $restore = function () use ($contactRef, $saveState, $snapshot, &$restored): void {
-            if ($restored) {
-                return;
-            }
-
-            $restored = true;
+        // Keep callback idempotent (no one-shot guard) to match RDBRepository::createEntityRollbackCallback():
+        // catch() restores S0 immediately on failure, and TransactionManager::rollback() later drains
+        // callbacks in LIFO order so this outer callback runs last and S0 wins over inner S1 callbacks.
+        $restore = function () use ($contactRef, $saveState, $snapshot): void {
             $c = $contactRef->get();
 
             if ($c === null) {

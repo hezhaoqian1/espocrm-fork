@@ -208,33 +208,52 @@ class RDBRelations implements Relations
             throw new LogicException("Relation type '$type' is not supported for setting.");
         }
 
+        $entity = $this->getEntity();
+        $hasOneIdAttributes = $type === RelationType::HAS_ONE && $entity instanceof BaseEntity
+            ? $entity->getHasOneForeignIdAttributeList($relation)
+            : [];
+
         if ($related) {
             $nameAttribute = $this->entityManager
                 ->getDefs()
-                ->getEntity($this->getEntity()->getEntityType())
+                ->getEntity($entity->getEntityType())
                 ->getRelation($relation)
                 ->getParam('nameAttribute') ?? 'name';
 
             $valueMap = [
-                $relation . 'Id' => $related->getId(),
                 $relation . 'Name' => $related->get($nameAttribute),
             ];
+
+            if ($hasOneIdAttributes !== []) {
+                foreach ($hasOneIdAttributes as $idAttribute) {
+                    $valueMap[$idAttribute] = $related->getId();
+                }
+            } else {
+                $valueMap[$relation . 'Id'] = $related->getId();
+            }
 
             if ($type === RelationType::BELONGS_TO_PARENT) {
                 $valueMap[$relation . 'Type'] = $related->getEntityType();
             }
         } else {
             $valueMap = [
-                $relation . 'Id' => null,
                 $relation . 'Name' => null,
             ];
+
+            if ($hasOneIdAttributes !== []) {
+                foreach ($hasOneIdAttributes as $idAttribute) {
+                    $valueMap[$idAttribute] = null;
+                }
+            } else {
+                $valueMap[$relation . 'Id'] = null;
+            }
 
             if ($type === RelationType::BELONGS_TO_PARENT) {
                 $valueMap[$relation . 'Type'] = null;
             }
         }
 
-        $this->getEntity()->setMultiple($valueMap);
+        $entity->setMultiple($valueMap);
 
         $this->setData[$relation] = $related;
     }

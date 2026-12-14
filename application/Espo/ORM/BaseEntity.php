@@ -487,17 +487,18 @@ class BaseEntity implements Entity
     private function resetRelationForAttribute(string $attribute): void
     {
         $type = $this->getAttributeType($attribute);
+        $isHasOneForeignId = $this->isAttributeHasOneForeignId($attribute);
 
         if (
             $type === AttributeType::FOREIGN_ID ||
-            ($type === AttributeType::FOREIGN && $this->isAttributeHasOneForeignId($attribute))
+            $isHasOneForeignId
             // @todo Move the logic for hasOne to Espo\Core\ORM\Entity ?
         ) {
             if (str_ends_with($attribute, 'Id')) {
                 $this->relations->reset(substr($attribute, 0, -2));
             }
 
-            if ($type === AttributeType::FOREIGN) {
+            if ($isHasOneForeignId) {
                 $relation = $this->getAttributeParam($attribute, AttributeParam::RELATION);
 
                 if (is_string($relation) && $relation !== '') {
@@ -519,7 +520,7 @@ class BaseEntity implements Entity
     {
         $type = $this->getAttributeType($attribute);
 
-        if ($type !== AttributeType::FOREIGN) {
+        if ($type !== AttributeType::FOREIGN && $type !== AttributeType::VARCHAR) {
             return false;
         }
 
@@ -1018,21 +1019,95 @@ class BaseEntity implements Entity
     }
 
     /**
-     * Whether a HAS_ONE relation's foreign ID attribute was explicitly cleared via `clear()`.
+     * Restore a loaded attribute value without marking it as written by the caller.
+     *
+     * @internal
+     */
+    public function restoreLoadedAttributeNotWritten(string $attribute, mixed $value): void
+    {
+        if (!$this->hasAttribute($attribute)) {
+            return;
+        }
+
+        $preparedValue = $this->prepareAttributeValue($attribute, $value);
+
+        $this->setInContainerNotWritten($attribute, $preparedValue);
+        $this->resetRelationForAttribute($attribute);
+    }
+
+    /**
+     * Unload an attribute from both current and fetched containers without marking it as explicitly cleared.
+     *
+     * @internal
+     */
+    public function clearLoadedAttributeAndFetched(string $attribute): void
+    {
+        unset($this->valuesContainer[$attribute]);
+        unset($this->fetchedValuesContainer[$attribute]);
+        unset($this->writtenMap[$attribute]);
+        unset($this->clearedMap[$attribute]);
+
+        $this->resetRelationForAttribute($attribute);
+    }
+
+    /**
+     * Unload an attribute from the fetched container without touching current container values.
+     *
+     * @internal
+     */
+    public function unsetLoadedFetchedAttribute(string $attribute): void
+    {
+        unset($this->fetchedValuesContainer[$attribute]);
+    }
+
+    /**
+     * Get foreign ID attribute names defined for a HAS_ONE relation (including noJoin: true VARCHAR).
+     *
+     * @internal
+     * @return string[]
+     */
+    public function getHasOneForeignIdAttributeList(string $relation): array
+    {
+        $list = [];
+
+        foreach (array_keys($this->attributesDefs) as $attribute) {
+            $type = $this->getAttributeType($attribute);
+
+            if (
+                ($type === AttributeType::FOREIGN || $type === AttributeType::VARCHAR) &&
+                $this->getAttributeParam($attribute, AttributeParam::RELATION) === $relation &&
+                $this->getAttributeParam($attribute, AttributeParam::FOREIGN) === Attribute::ID
+            ) {
+                $list[] = $attribute;
+            }
+        }
+
+        return $list;
+    }
+
+    /**
+     * Whether a HAS_ONE relation's foreign ID attribute was explicitly cleared via `clear()`
+     * or explicitly written to `null` via `set()`.
      *
      * @internal
      */
     public function hasClearedHasOneRelation(string $relation): bool
     {
-        if (isset($this->clearedMap[$relation . 'Id'])) {
-            return true;
+        $idAttributes = $this->getHasOneForeignIdAttributeList($relation);
+
+        if ($idAttributes === []) {
+            $idAttributes = [$relation . 'Id'];
         }
 
-        foreach ($this->clearedMap as $attribute => $ignored) {
+        foreach ($idAttributes as $attribute) {
+            if (isset($this->clearedMap[$attribute])) {
+                return true;
+            }
+
             if (
-                $this->getAttributeType($attribute) === AttributeType::FOREIGN &&
-                $this->getAttributeParam($attribute, AttributeParam::RELATION) === $relation &&
-                $this->getAttributeParam($attribute, AttributeParam::FOREIGN) === Attribute::ID
+                $this->isAttributeWritten($attribute) &&
+                $this->hasInContainer($attribute) &&
+                $this->valuesContainer[$attribute] === null
             ) {
                 return true;
             }
