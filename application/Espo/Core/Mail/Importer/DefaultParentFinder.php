@@ -223,6 +223,7 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
                 ->getRDBRepositoryByClass(Contact::class)
                 ->where(['emailAddress' => $emailAddress])
                 ->order(Attribute::ID)
+                ->sth()
                 ->find();
 
             foreach ($contacts as $contact) {
@@ -265,6 +266,7 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
                 ->getRDBRepositoryByClass(Account::class)
                 ->where(['emailAddress' => $emailAddress])
                 ->order(Attribute::ID)
+                ->sth()
                 ->find();
 
             foreach ($accounts as $account) {
@@ -283,6 +285,7 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
                 ->getRDBRepositoryByClass(Lead::class)
                 ->where(['emailAddress' => $emailAddress])
                 ->order(Attribute::ID)
+                ->sth()
                 ->find();
 
             foreach ($leads as $lead) {
@@ -312,6 +315,14 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
                         $emailAddressEntity->getId(),
                         null,
                         $entityType
+                    );
+
+                    usort(
+                        $candidates,
+                        static fn (Entity $a, Entity $b): int => strcmp(
+                            $a->hasId() ? $a->getId() : '',
+                            $b->hasId() ? $b->getId() : ''
+                        )
                     );
 
                     foreach ($candidates as $candidate) {

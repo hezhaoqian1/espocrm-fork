@@ -424,10 +424,21 @@ class Email extends Database implements
         }
 
         if ($accountId) {
+            if (
+                $enforceAccountAcl &&
+                (
+                    $importingUserAcl === null ||
+                    !$importingUserAcl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ) ||
+                    !$importingUserAcl->checkField(EmailEntity::ENTITY_TYPE, 'account', Table::ACTION_READ)
+                )
+            ) {
+                return;
+            }
+
             $account = $this->entityManager->getRDBRepositoryByClass(Account::class)->getById($accountId);
 
             if ($account) {
-                if ($enforceAccountAcl && ($importingUserAcl === null || !$importingUserAcl->checkEntityRead($account))) {
+                if ($enforceAccountAcl && !$importingUserAcl->checkEntityRead($account)) {
                     return;
                 }
 

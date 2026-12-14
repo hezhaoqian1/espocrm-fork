@@ -222,6 +222,75 @@ class PipelineTest extends BaseTestCase
     }
 
     /**
+     * BUG-19: Restoring a soft-deleted Pipeline must preserve exact original stage order
+     * (mappedStatus -> order [0..5]) and refresh the cached Pipelines AppParam.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testPipelineCascadeRestorePreservesStageOrderAndCache(): void
+    {
+        $this->initPipeline(Opportunity::ENTITY_TYPE);
+
+        $em = $this->getEntityManager();
+        $pipelineService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Pipeline::class);
+
+        $pipeline = $pipelineService->create((object) [
+            Field::NAME => 'Restore Order Test',
+            Pipeline::FIELD_ENTITY_TYPE => Opportunity::ENTITY_TYPE,
+            Pipeline::FIELD_IS_AVAILABLE_FOR_ALL => true,
+        ], CreateParams::create())->getEntity();
+
+        $beforeMap = [];
+        foreach ($pipeline->getStages() as $stage) {
+            $beforeMap[$stage->getId()] = [
+                'order' => $stage->get(PipelineStage::FIELD_ORDER),
+                'status' => $stage->getMappedStatus(),
+            ];
+        }
+        $this->assertCount(6, $beforeMap);
+
+        // Prime cache, soft-delete Pipeline (cascading to stages), then restoreDeleted:
+        $pipelinesParam = $this->getInjectableFactory()->create(Pipelines::class);
+        $pipelinesParam->get();
+
+        $pipelineService->delete($pipeline->getId(), DeleteParams::create());
+        $pipelineService->restoreDeleted($pipeline->getId());
+
+        $restoredStages = $em->getRDBRepositoryByClass(PipelineStage::class)
+            ->where([PipelineStage::ATTR_PIPELINE_ID => $pipeline->getId()])
+            ->order(PipelineStage::FIELD_ORDER, 'ASC')
+            ->find();
+
+        $afterMap = [];
+        $afterOrderList = [];
+        foreach ($restoredStages as $stage) {
+            $afterMap[$stage->getId()] = [
+                'order' => $stage->get(PipelineStage::FIELD_ORDER),
+                'status' => $stage->getMappedStatus(),
+            ];
+            $afterOrderList[] = $stage->get(PipelineStage::FIELD_ORDER);
+        }
+
+        $this->assertSame($beforeMap, $afterMap, 'BUG-19: Restored stages must keep exact original ID -> order/status mapping.');
+        $this->assertSame([0, 1, 2, 3, 4, 5], $afterOrderList);
+
+        $cachedPipelines = $pipelinesParam->get()[Opportunity::ENTITY_TYPE] ?? [];
+        $cachedFound = null;
+        foreach ($cachedPipelines as $item) {
+            if (($item->id ?? null) === $pipeline->getId()) {
+                $cachedFound = $item;
+                break;
+            }
+        }
+        $this->assertNotNull($cachedFound, 'BUG-19: Restored Pipeline must reappear in cached Pipelines param.');
+        $this->assertCount(6, $cachedFound->stages ?? []);
+        $cachedIds = array_map(static fn (object $s): string => (string) ($s->id ?? ''), $cachedFound->stages);
+        $this->assertSame(array_keys($beforeMap), $cachedIds, 'BUG-19: Cached stage order must match original order.');
+    }
+
+    /**
      * @noinspection PhpUnhandledExceptionInspection
      * @noinspection PhpArrayKeyDoesNotMatchArrayShapeInspection
      * @noinspection PhpSameParameterValueInspection

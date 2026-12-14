@@ -29,11 +29,13 @@
 
 namespace Espo\Classes\Record\Pipeline;
 
+use Espo\Classes\Record\PipelineStage\DeletedRestorer as PipelineStageDeletedRestorer;
 use Espo\Core\Di\EntityManagerAware;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Record\Deleted\DefaultRestorer;
 use Espo\Core\Record\Deleted\Restorer;
 use Espo\Entities\Pipeline;
+use Espo\Entities\PipelineStage;
 use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
@@ -165,7 +167,40 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                 }
             }
 
-            $this->defaultRestorer->restore($entity);
+            $pipelineId = $entity->getId();
+            PipelineStageDeletedRestorer::beginCascadeRestore($pipelineId);
+            $restoredStageCount = 0;
+
+            try {
+                $this->defaultRestorer->restore($entity);
+            } finally {
+                $restoredStageCount = PipelineStageDeletedRestorer::endCascadeRestore($pipelineId);
+            }
+
+            if ($restoredStageCount > 0) {
+                $activeStages = $entityManager
+                    ->getRDBRepositoryByClass(PipelineStage::class)
+                    ->clone(
+                        SelectBuilder::create()
+                            ->from(PipelineStage::ENTITY_TYPE)
+                            ->select([Attribute::ID, PipelineStage::FIELD_ORDER])
+                            ->where([PipelineStage::ATTR_PIPELINE_ID => $pipelineId])
+                            ->order(Attribute::ID)
+                            ->forUpdate()
+                            ->build()
+                    )
+                    ->find();
+
+                $stageOrders = [];
+
+                foreach ($activeStages as $activeStage) {
+                    $stageOrders[] = $activeStage->get(PipelineStage::FIELD_ORDER);
+                }
+
+                if (!PipelineStageDeletedRestorer::isValidContiguousOrderList($stageOrders)) {
+                    $this->moveService->reOrder(PipelineStage::class, $pipelineId);
+                }
+            }
 
             if ($needsReorder) {
                 $this->moveService->reOrder(Pipeline::class);

@@ -356,6 +356,7 @@ class Wave214ImportEmlHardeningTest extends TestCase
         $contactSb = $this->createMock(RDBSelectBuilder::class);
         $contactSb->method('where')->willReturnSelf();
         $contactSb->method('order')->willReturnSelf();
+        $contactSb->method('sth')->willReturnSelf();
         $contactSb->method('findOne')->willReturn($secretContact);
         $contactSb->method('find')->willReturn(new EntityCollection([$secretContact, $ownContact], Contact::ENTITY_TYPE));
 
@@ -365,6 +366,7 @@ class Wave214ImportEmlHardeningTest extends TestCase
         $emptySb = $this->createMock(RDBSelectBuilder::class);
         $emptySb->method('where')->willReturnSelf();
         $emptySb->method('order')->willReturnSelf();
+        $emptySb->method('sth')->willReturnSelf();
         $emptySb->method('findOne')->willReturn(null);
         $emptySb->method('find')->willReturn(new EntityCollection([]));
         $emptyRepo = $this->createMock(RDBRepository::class);
@@ -473,6 +475,7 @@ class Wave214ImportEmlHardeningTest extends TestCase
         $contactSb2 = $this->createMock(RDBSelectBuilder::class);
         $contactSb2->method('where')->willReturnSelf();
         $contactSb2->method('order')->willReturnSelf();
+        $contactSb2->method('sth')->willReturnSelf();
         $contactSb2->method('find')->willReturn(new EntityCollection([$contactWithSecretAcc], Contact::ENTITY_TYPE));
         $contactRepo2 = $this->createMock(RDBRepository::class);
         $contactRepo2->method('where')->willReturn($contactSb2);

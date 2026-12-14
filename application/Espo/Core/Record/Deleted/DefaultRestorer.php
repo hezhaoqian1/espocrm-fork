@@ -39,6 +39,7 @@ use Espo\ORM\Defs\RelationDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Repository\Util;
 
@@ -140,6 +141,25 @@ class DefaultRestorer implements Restorer
         $builder = SelectBuilder::create()
             ->from($foreignEntityType)
             ->withDeleted();
+
+        $orderBy = $relation->getParam(RelationParam::ORDER_BY);
+
+        if (
+            is_string($orderBy) &&
+            $orderBy !== '' &&
+            $this->entityManager->getDefs()->tryGetEntity($foreignEntityType)?->hasAttribute($orderBy)
+        ) {
+            $rawOrder = $relation->getParam(RelationParam::ORDER);
+            $direction = is_string($rawOrder) && strtoupper($rawOrder) === Order::DESC
+                ? Order::DESC
+                : Order::ASC;
+
+            $builder->order($orderBy, $direction);
+        }
+
+        if ($orderBy !== Attribute::ID) {
+            $builder->order(Attribute::ID, Order::ASC);
+        }
 
         $collection = $this->entityManager
             ->getRelation($entity, $link)

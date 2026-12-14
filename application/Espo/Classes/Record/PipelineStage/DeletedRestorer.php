@@ -52,6 +52,12 @@ use WeakReference;
  */
 class DeletedRestorer implements Restorer, EntityManagerAware
 {
+    /** @var array<string, int> */
+    private static array $cascadeRestoreDepth = [];
+
+    /** @var array<string, int> */
+    private static array $cascadeRestoredCount = [];
+
     private ?EntityManager $entityManager = null;
 
     public function __construct(
@@ -59,6 +65,82 @@ class DeletedRestorer implements Restorer, EntityManagerAware
         private CacheClearer $cacheClearer,
         private MoveService $moveService,
     ) {}
+
+    /**
+     * @internal
+     */
+    public static function beginCascadeRestore(string $pipelineId): void
+    {
+        self::$cascadeRestoreDepth[$pipelineId] = (self::$cascadeRestoreDepth[$pipelineId] ?? 0) + 1;
+
+        if (self::$cascadeRestoreDepth[$pipelineId] === 1) {
+            self::$cascadeRestoredCount[$pipelineId] = 0;
+        }
+    }
+
+    /**
+     * @internal
+     * @return int Number of PipelineStage rows restored during the cascade scope.
+     */
+    public static function endCascadeRestore(string $pipelineId): int
+    {
+        $depth = (self::$cascadeRestoreDepth[$pipelineId] ?? 0) - 1;
+
+        if ($depth <= 0) {
+            $count = self::$cascadeRestoredCount[$pipelineId] ?? 0;
+            unset(self::$cascadeRestoreDepth[$pipelineId], self::$cascadeRestoredCount[$pipelineId]);
+
+            return $count;
+        }
+
+        self::$cascadeRestoreDepth[$pipelineId] = $depth;
+
+        return self::$cascadeRestoredCount[$pipelineId] ?? 0;
+    }
+
+    /**
+     * Whether raw active orders form a valid contiguous 0-based [0..N-1] or 1-based [1..N] sequence.
+     *
+     * @internal
+     * @param list<mixed> $rawOrders
+     */
+    public static function isValidContiguousOrderList(array $rawOrders): bool
+    {
+        $count = count($rawOrders);
+
+        if ($count === 0) {
+            return true;
+        }
+
+        /** @var array<int, true> $seen */
+        $seen = [];
+        $min = PHP_INT_MAX;
+        $max = PHP_INT_MIN;
+
+        foreach ($rawOrders as $raw) {
+            if ($raw === null || !is_numeric($raw)) {
+                return false;
+            }
+
+            $val = (int) $raw;
+
+            if ($val < 0 || isset($seen[$val])) {
+                return false;
+            }
+
+            $seen[$val] = true;
+
+            if ($val < $min) {
+                $min = $val;
+            }
+
+            if ($val > $max) {
+                $max = $val;
+            }
+        }
+
+        return ($min === 0 && $max === $count - 1) || ($min === 1 && $max === $count);
+    }
 
     public function setEntityManager(EntityManager $entityManager): void
     {
@@ -171,22 +253,33 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                 return;
             }
 
-            $needsReorder = $hasSiblingAnomaly ||
-                $liveOrder === null ||
-                !is_numeric($liveOrder) ||
-                (int) $liveOrder < 0 ||
-                (int) $liveOrder > $activeCount ||
-                isset($activeOrderSet[(int) $liveOrder]);
-
-            if (!$needsReorder && $activeOrderSet !== []) {
-                $combinedMax = max((int) $liveOrder, max(array_keys($activeOrderSet)));
-
-                if ($combinedMax > $activeCount) {
-                    $needsReorder = true;
-                }
-            }
+            $inCascadeRestore = (self::$cascadeRestoreDepth[$pipelineId] ?? 0) > 0;
 
             $this->defaultRestorer->restore($entity);
+
+            if ($inCascadeRestore) {
+                self::$cascadeRestoredCount[$pipelineId] = (self::$cascadeRestoredCount[$pipelineId] ?? 0) + 1;
+
+                $this->syncEntityAttributes(
+                    $entity,
+                    [
+                        Attribute::DELETED => false,
+                        PipelineStage::FIELD_ORDER => $liveOrder,
+                    ],
+                    $txManager
+                );
+
+                $txManager->addAfterCommitCallback(function (): void {
+                    $this->cacheClearer->clear();
+                });
+
+                return;
+            }
+
+            $combinedOrders = array_keys($activeOrderSet);
+            $combinedOrders[] = $liveOrder;
+
+            $needsReorder = $hasSiblingAnomaly || !self::isValidContiguousOrderList($combinedOrders);
 
             if ($needsReorder) {
                 $this->moveService->reOrder(PipelineStage::class, $pipelineId);

@@ -179,53 +179,81 @@ class DefaultImporter implements Importer, AclManagerAware
         }
 
         $inlineAttachmentList = [];
+        $parentFound = null;
 
-        if (!$data->fetchOnlyHeader()) {
-            $inlineAttachmentList = $parser->getInlineAttachmentList($message, $email);
+        try {
+            if (!$data->fetchOnlyHeader()) {
+                $inlineAttachmentList = $parser->getInlineAttachmentList($message, $email);
 
-            $this->stripForeignInlineAttachments($email, $inlineAttachmentList);
+                if ($importingUser !== null) {
+                    $canCreateAttachments = $importingUserAcl !== null &&
+                        $importingUserAcl->checkScope(Attachment::ENTITY_TYPE, Table::ACTION_CREATE) &&
+                        $importingUserAcl->checkField(Email::ENTITY_TYPE, 'attachments', Table::ACTION_EDIT);
 
-            $toSkip = $this->processFilters($email, $data->getFilterList());
+                    if (!$canCreateAttachments) {
+                        $hasRegularAttachments = is_array($email->get('attachmentsIds')) && $email->get('attachmentsIds') !== [];
 
-            if ($toSkip) {
-                $this->cleanupAttachments($inlineAttachmentList, $email);
+                        if ($inlineAttachmentList !== [] || $hasRegularAttachments) {
+                            $this->cleanupAttachments($inlineAttachmentList, $email);
+                            $inlineAttachmentList = [];
 
-                return null;
+                            if ($hasRegularAttachments) {
+                                $email->set('attachmentsIds', []);
+                            }
+                        }
+                    } else {
+                        $this->stampRegularAttachmentsCreatedBy($email, $importingUser->getId());
+                    }
+                }
+
+                $this->stripForeignInlineAttachments($email, $inlineAttachmentList);
+
+                $toSkip = $this->processFilters($email, $data->getFilterList());
+
+                if ($toSkip) {
+                    $this->cleanupAttachments($inlineAttachmentList, $email);
+
+                    return null;
+                }
+            } else {
+                $email->setBody('Not fetched. The email size exceeds the limit.');
+                $email->setIsHtml(false);
             }
-        } else {
-            $email->setBody('Not fetched. The email size exceeds the limit.');
-            $email->setIsHtml(false);
-        }
 
-        $this->processInReplyTo($parser, $message, $email, $importingUser, $importingUserAcl);
+            $this->processInReplyTo($parser, $message, $email, $importingUser, $importingUserAcl);
 
-        if ($importingUser !== null) {
-            $parentFound = $this->parentFinder instanceof DefaultParentFinder
-                ? $this->parentFinder->findForUser($email, $message, $importingUser)
-                : $this->parentFinder->find($email, $message);
+            if ($importingUser !== null) {
+                $parentFound = $this->parentFinder instanceof DefaultParentFinder
+                    ? $this->parentFinder->findForUser($email, $message, $importingUser)
+                    : $this->parentFinder->find($email, $message);
 
-            if (
-                $parentFound !== null &&
-                (
-                    $importingUserAcl === null ||
-                    !$this->isParentEntityTypeAllowed($parentFound->getEntityType()) ||
-                    !$importingUserAcl->checkEntityRead($parentFound) ||
-                    !$importingUserAcl->checkField(Email::ENTITY_TYPE, Field::PARENT, Table::ACTION_EDIT)
-                )
-            ) {
-                $parentFound = null;
+                if (
+                    $parentFound !== null &&
+                    (
+                        $importingUserAcl === null ||
+                        !$this->isParentEntityTypeAllowed($parentFound->getEntityType()) ||
+                        !$importingUserAcl->checkEntityRead($parentFound) ||
+                        !$importingUserAcl->checkField(Email::ENTITY_TYPE, Field::PARENT, Table::ACTION_EDIT)
+                    )
+                ) {
+                    $parentFound = null;
+                }
+            } else {
+                $parentFound = $this->parentFinder->find($email, $message);
             }
-        } else {
-            $parentFound = $this->parentFinder->find($email, $message);
-        }
 
-        if ($parentFound) {
-            $email->setParent($parentFound);
-        }
+            if ($parentFound) {
+                $email->setParent($parentFound);
+            }
 
-        // @todo Consider refactoring so that the same logic is not called again for a duplicate.
-        if ($email->getGroupFolder()) {
-            $this->applyGroupFolder($email, $email->getGroupFolder()->getId());
+            // @todo Consider refactoring so that the same logic is not called again for a duplicate.
+            if ($email->getGroupFolder()) {
+                $this->applyGroupFolder($email, $email->getGroupFolder()->getId());
+            }
+        } catch (Throwable $e) {
+            $this->cleanupAttachments($inlineAttachmentList, $email);
+
+            throw $e;
         }
 
         $locked = false;
@@ -268,12 +296,16 @@ class DefaultImporter implements Importer, AclManagerAware
         }
 
         if ($duplicate) {
-            $this->copyAttributesToDuplicate($email, $duplicate);
-            $this->getEmailRepository()->fillAccount($duplicate);
+            try {
+                $this->copyAttributesToDuplicate($email, $duplicate);
+                $this->getEmailRepository()->fillAccount($duplicate, $importingUser !== null, $importingUserAcl);
 
-            $this->processDuplicate($duplicate, $data, $email->getGroupFolder()?->getId());
+                $this->processDuplicate($duplicate, $data, $email->getGroupFolder()?->getId());
 
-            return $duplicate;
+                return $duplicate;
+            } finally {
+                $this->cleanupAttachments($inlineAttachmentList, $email);
+            }
         }
 
         if (!$email->getMessageId()) {
@@ -329,7 +361,7 @@ class DefaultImporter implements Importer, AclManagerAware
 
             $finalized = true;
 
-            $this->processAttachmentSave($inlineAttachmentList, $email);
+            $this->processAttachmentSave($inlineAttachmentList, $email, $importingUser);
         } catch (Throwable $e) {
             if (!$finalized) {
                 $this->cleanupAttachments($inlineAttachmentList, $email);
@@ -450,6 +482,36 @@ class DefaultImporter implements Importer, AclManagerAware
         }
 
         return false;
+    }
+
+    /**
+     * Stamp importing user as createdById on regular attachments created by the MIME parser.
+     */
+    private function stampRegularAttachmentsCreatedBy(Email $email, string $userId): void
+    {
+        $regularIds = $email->get('attachmentsIds');
+
+        if (!is_array($regularIds) || $regularIds === []) {
+            return;
+        }
+
+        foreach ($regularIds as $id) {
+            if (!is_string($id) || $id === '') {
+                continue;
+            }
+
+            $loaded = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $id);
+
+            if (!$loaded instanceof Attachment) {
+                continue;
+            }
+
+            $loaded->set('createdById', $userId);
+            $this->entityManager->saveEntity($loaded, [
+                SaveOption::CREATED_BY_ID => $userId,
+                SaveOption::SKIP_MODIFIED_BY => true,
+            ]);
+        }
     }
 
     /**
@@ -802,7 +864,11 @@ class DefaultImporter implements Importer, AclManagerAware
         }
 
         if ($importingUser !== null) {
-            if ($importingUserAcl === null || !$importingUserAcl->checkEntityRead($replied)) {
+            if (
+                $importingUserAcl === null ||
+                !$importingUserAcl->checkEntityRead($replied) ||
+                !$importingUserAcl->checkField(Email::ENTITY_TYPE, 'replied', Table::ACTION_EDIT)
+            ) {
                 return;
             }
         }
@@ -858,13 +924,39 @@ class DefaultImporter implements Importer, AclManagerAware
     /**
      * @param Attachment[] $inlineAttachmentList
      */
-    private function processAttachmentSave(array $inlineAttachmentList, Email $email): void
-    {
-        foreach ($inlineAttachmentList as $attachment) {
-            $attachment->setTargetField('body');
-            $attachment->setRelated(LinkParent::fromEntity($email));
+    private function processAttachmentSave(
+        array $inlineAttachmentList,
+        Email $email,
+        ?User $importingUser = null,
+    ): void {
+        $list = array_values($inlineAttachmentList);
 
-            $this->entityManager->saveEntity($attachment, [SaveOption::SKIP_MODIFIED_BY => true]);
+        foreach ($list as $index => $attachment) {
+            try {
+                $attachment->setTargetField('body');
+                $attachment->setRelated(LinkParent::fromEntity($email));
+
+                $options = [SaveOption::SKIP_MODIFIED_BY => true];
+
+                if ($importingUser !== null) {
+                    $attachment->set('createdById', $importingUser->getId());
+                    $options[SaveOption::CREATED_BY_ID] = $importingUser->getId();
+                }
+
+                $this->entityManager->saveEntity($attachment, $options);
+            } catch (Throwable $e) {
+                for ($i = $index; $i < count($list); $i++) {
+                    try {
+                        if ($list[$i]->hasId()) {
+                            $this->entityManager->removeEntity($list[$i]);
+                        }
+                    } catch (Throwable) {
+                        // Best-effort cleanup of remaining unlinked inline attachments.
+                    }
+                }
+
+                throw $e;
+            }
         }
     }
 

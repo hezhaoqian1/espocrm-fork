@@ -583,7 +583,9 @@ class Wave200AuditFixesTest extends TestCase
         $rel->method('clone')->willReturn($relSb);
 
         $relDefs = $this->createMock(RelationDefs::class);
-        $relDefs->method('getParam')->with(RelationParam::CASCADE_REMOVAL)->willReturn(true);
+        $relDefs->method('getParam')->willReturnCallback(
+            static fn (string $param): mixed => $param === RelationParam::CASCADE_REMOVAL ? true : null
+        );
         $relDefs->method('tryGetForeignEntityType')->willReturn(PipelineStage::ENTITY_TYPE);
         $relDefs->method('tryGetForeignRelationName')->willReturn('pipeline');
         $relDefs->method('getType')->willReturn(Entity::HAS_MANY);
