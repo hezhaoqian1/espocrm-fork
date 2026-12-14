@@ -266,6 +266,7 @@ else {
         $effectiveEnd = -1
         $effectiveSlice = ''
         $reportCount = 0
+        $lastAnyStart = -1
 
         if (-not [string]::IsNullOrWhiteSpace($StdoutText)) {
             $len = $StdoutText.Length
@@ -273,9 +274,6 @@ else {
             $lastReportStart = -1
             $lastReportEnd = -1
             $lastReportSlice = ''
-            $lastAnyStart = -1
-            $lastAnyEnd = -1
-            $lastAnySlice = ''
 
             while ($i -lt $len) {
                 if ($StdoutText[$i] -ne '{') {
@@ -322,8 +320,6 @@ else {
                         if ($null -ne $parsedSpan -and $parsedSpan -is [PSCustomObject]) {
                             $parsedOk = $true
                             $lastAnyStart = $i
-                            $lastAnyEnd = $spanEnd
-                            $lastAnySlice = $candSpan
                             if (& $isCheckEnvObject $parsedSpan) {
                                 $reportCount++
                                 $lastReportStart = $i
@@ -351,16 +347,23 @@ else {
                 $effectiveEnd = $lastReportEnd
                 $effectiveSlice = $lastReportSlice
             }
-            elseif ($reportCount -eq 0 -and $lastAnyStart -ge 0) {
-                $effectiveStart = $lastAnyStart
-                $effectiveEnd = $lastAnyEnd
-                $effectiveSlice = $lastAnySlice
-            }
         }
 
         if ($reportCount -gt 1) {
             $multiMsg = "Multiple check-env JSON report objects detected on stdout ($reportCount); failing closed."
             $combinedNoise = (@($StderrText, $multiMsg) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' | '
+            return [PSCustomObject]@{
+                JsonSlice     = ''
+                LeadingNoise  = ''
+                TrailingNoise = ''
+                StartupNoise  = $combinedNoise
+                NoiseStatus   = 'FAIL'
+            }
+        }
+
+        if ($reportCount -eq 0 -and $lastAnyStart -ge 0) {
+            $schemaMsg = 'Stdout contained JSON object(s) failing check-env report schema; failing closed.'
+            $combinedNoise = (@($StderrText, $schemaMsg) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' | '
             return [PSCustomObject]@{
                 JsonSlice     = ''
                 LeadingNoise  = ''
@@ -420,11 +423,17 @@ else {
         if (-not $phpMeta.PSObject.Properties['checks'] -or $null -eq $phpMeta.checks -or ($phpMeta.checks -isnot [System.Array])) {
             throw 'check-env.php returned missing or non-array checks field.'
         }
+        if ($phpMeta.PSObject.Properties['phpVersion'] -and (($phpMeta.phpVersion -isnot [string]) -or [string]::IsNullOrWhiteSpace($phpMeta.phpVersion))) {
+            throw 'check-env.php returned invalid non-string or blank phpVersion.'
+        }
         $phpChecksArr = @($phpMeta.checks)
         $phpFailCount = 0
         foreach ($c in $phpChecksArr) {
             if ($null -eq $c -or $c -isnot [PSCustomObject]) {
                 throw 'check-env.php returned non-object check entry.'
+            }
+            if (-not $c.PSObject.Properties['name'] -or ($c.name -isnot [string]) -or [string]::IsNullOrWhiteSpace($c.name)) {
+                throw 'check-env.php returned missing or invalid non-string check name.'
             }
             $cStatus = if ($c.PSObject.Properties['status'] -and $c.status -is [string]) { $c.status } else { '' }
             if ($cStatus -cnotin @('PASS', 'WARN', 'FAIL')) {

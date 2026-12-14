@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -29930,6 +29930,186 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T115-AUDIT-8201' -Name 'AUDIT-8201+8101 Env/Bootstrap/Tester/Verify-Repro/Harness Hardening' -Passed $false -Detail $_.Exception.Message
+}
+
+# T116-AUDIT-8301:
+#   Q83T-01: check-env.ps1 ConvertFrom-QaCheckEnvOutput fails closed (NoiseStatus=FAIL, empty JsonSlice) on standalone schema-invalid JSON objects (no $lastAnySlice bypass), and consumer loop validates phpVersion & non-empty string c.name.
+#   Q83T-02: run-live-repros.ps1 Test-LiveReproStdoutNoise always scans full stdout (even with caller JsonStart/JsonEnd), fails closed on multiple primary reports or multiple error reports, and requires integer summary.total in $isPrimaryReportObject so minimal debug stubs cannot beat genuine Tier-2 error reports.
+#   Q83T-03: common.ps1 Resolve-QaOutputFilePath rejects provider-prefixed drive-relative paths (FileSystem::D:out.md), nonexistent trailing separators (sub\dir\, sub/dir/), and trailing . / .. segments, while preserving valid relative & fully-qualified FileSystem:: paths.
+#   Q83T-04: docs/QA.md aligns on 116 项 T1..T116.
+try {
+    $t116Dir = Join-Path $defaults.TmpRoot ("qa-harness-t116-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t116Dir -Force | Out-Null
+    try {
+        # Q83T-01: check-env.ps1 standalone malformed JSON fail-closed + consumer loop strict phpVersion & c.name
+        $q83t01Fail = [System.Collections.Generic.List[string]]::new()
+        $cePath116 = Join-Path $PSScriptRoot 'check-env.ps1'
+        $fnCe116 = Get-AstFunctionDefinition -ScriptPath $cePath116 -FunctionName 'ConvertFrom-QaCheckEnvOutput'
+        if ($null -eq $fnCe116) {
+            $q83t01Fail.Add('missing-ConvertFrom-QaCheckEnvOutput')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnCe116.Extent.Text))
+                foreach ($bad in @(
+                    @{ Tag = 'phpver-int';  Txt = '{"ok":true,"phpVersion":123,"checks":[{"name":"PHP","status":"PASS"}]}' },
+                    @{ Tag = 'name-blank';  Txt = '{"ok":true,"checks":[{"name":"","status":"PASS"}]}' },
+                    @{ Tag = 'name-int';    Txt = '{"ok":true,"checks":[{"name":42,"status":"PASS"}]}' },
+                    @{ Tag = 'ok-str';      Txt = '{"ok":"true","checks":[]}' },
+                    @{ Tag = 'checks-obj';  Txt = '{"ok":true,"checks":{}}' }
+                )) {
+                    $rb = ConvertFrom-QaCheckEnvOutput -StdoutText $bad.Txt -StderrText ''
+                    if ($rb.NoiseStatus -cne 'FAIL' -or (-not [string]::IsNullOrWhiteSpace($rb.JsonSlice))) {
+                        $q83t01Fail.Add("ce-standalone-$($bad.Tag)-bypassed(status=$($rb.NoiseStatus),slice=$($rb.JsonSlice))")
+                    }
+                }
+                $good116 = '{"ok":true,"phpVersion":"8.4.28","checks":[{"name":"PHP","status":"PASS"}]}'
+                $rg = ConvertFrom-QaCheckEnvOutput -StdoutText $good116 -StderrText ''
+                if ($rg.NoiseStatus -cne 'NONE' -or $rg.JsonSlice -cne $good116) {
+                    $q83t01Fail.Add("ce-valid-standalone-regressed(status=$($rg.NoiseStatus))")
+                }
+                # Empty / whitespace stdout under Set-StrictMode -Version Latest must never throw on uninitialized $lastAnyStart
+                $rEmptyFatal = ConvertFrom-QaCheckEnvOutput -StdoutText '' -StderrText 'PHP Fatal error: crash'
+                if ($rEmptyFatal.NoiseStatus -cne 'FAIL' -or $rEmptyFatal.JsonSlice -cne '') {
+                    $q83t01Fail.Add("ce-empty-stdout-fatal-regressed(status=$($rEmptyFatal.NoiseStatus))")
+                }
+                $rWsFatal = ConvertFrom-QaCheckEnvOutput -StdoutText "  `n  " -StderrText 'PHP Fatal error: crash'
+                if ($rWsFatal.NoiseStatus -cne 'FAIL') {
+                    $q83t01Fail.Add("ce-ws-stdout-fatal-regressed(status=$($rWsFatal.NoiseStatus))")
+                }
+                $rEmptyClean = ConvertFrom-QaCheckEnvOutput -StdoutText '' -StderrText ''
+                if ($rEmptyClean.NoiseStatus -cne 'NONE' -or $rEmptyClean.JsonSlice -cne '') {
+                    $q83t01Fail.Add("ce-empty-clean-regressed(status=$($rEmptyClean.NoiseStatus))")
+                }
+            }
+        }
+        $ceAst116 = Parse-PowerShellAst -ScriptPath $cePath116
+        $ceHasConsumerPhpVer = @($ceAst116.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.BinaryExpressionAst] -and
+            $n.Operator -eq [System.Management.Automation.Language.TokenKind]::IsNot -and
+            $n.Left.Extent.Text -eq '$phpMeta.phpVersion' -and
+            $n.Right.Extent.Text -eq '[string]'
+        }, $true)).Count -gt 0
+        $ceHasConsumerNameGuard = @($ceAst116.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.BinaryExpressionAst] -and
+            $n.Operator -eq [System.Management.Automation.Language.TokenKind]::IsNot -and
+            $n.Left.Extent.Text -eq '$c.name' -and
+            $n.Right.Extent.Text -eq '[string]'
+        }, $true)).Count -gt 0
+        if (-not $ceHasConsumerPhpVer) { $q83t01Fail.Add('check-env-consumer-missing-phpVersion-guard') }
+        if (-not $ceHasConsumerNameGuard) { $q83t01Fail.Add('check-env-consumer-missing-c-name-string-guard') }
+        $q83t01Ok = ($q83t01Fail.Count -eq 0)
+
+        # Q83T-02: run-live-repros.ps1 multi-report fail-closed + strict summary.total primary schema
+        $q83t02Fail = [System.Collections.Generic.List[string]]::new()
+        $rlrPath116 = Join-Path $PSScriptRoot 'run-live-repros.ps1'
+        $fnNoise116 = Get-AstFunctionDefinition -ScriptPath $rlrPath116 -FunctionName 'Test-LiveReproStdoutNoise'
+        if ($null -eq $fnNoise116) {
+            $q83t02Fail.Add('missing-Test-LiveReproStdoutNoise')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnNoise116.Extent.Text))
+                $pErr116 = '{"ok":false,"results":[{"bugId":"BUG-01","status":"ERROR"}],"summary":{"total":1}}'
+                $pOk116  = '{"ok":true,"results":[],"summary":{"total":0}}'
+                $twoPrim = "$pErr116`n$pOk116"
+                # Multi-primary MUST fail closed both without and with caller JsonStart/JsonEnd pointing to second report
+                $rMp1 = Test-LiveReproStdoutNoise -StdoutText $twoPrim -JsonStart -1 -JsonEnd -1 -StderrText ''
+                if (-not $rMp1.HasFatalNoise -or (-not [string]::IsNullOrWhiteSpace($rMp1.JsonSlice))) {
+                    $q83t02Fail.Add("rlr-multi-primary-no-span-bypassed(fatal=$($rMp1.HasFatalNoise),slice=$($rMp1.JsonSlice))")
+                }
+                $s2Idx = $twoPrim.IndexOf($pOk116)
+                $rMp2 = Test-LiveReproStdoutNoise -StdoutText $twoPrim -JsonStart $s2Idx -JsonEnd ($s2Idx + $pOk116.Length - 1) -StderrText ''
+                if (-not $rMp2.HasFatalNoise -or (-not [string]::IsNullOrWhiteSpace($rMp2.JsonSlice))) {
+                    $q83t02Fail.Add("rlr-multi-primary-caller-span-bypassed(fatal=$($rMp2.HasFatalNoise),slice=$($rMp2.JsonSlice))")
+                }
+                # Two standalone Tier-2 error objects MUST fail closed
+                $twoErr = '{"ok":false,"error":"err1"}' + "`n" + '{"ok":false,"error":"err2"}'
+                $rMe = Test-LiveReproStdoutNoise -StdoutText $twoErr -JsonStart -1 -JsonEnd -1 -StderrText ''
+                if (-not $rMe.HasFatalNoise -or (-not [string]::IsNullOrWhiteSpace($rMe.JsonSlice))) {
+                    $q83t02Fail.Add("rlr-multi-error-bypassed(fatal=$($rMe.HasFatalNoise),slice=$($rMe.JsonSlice))")
+                }
+                # Minimal debug stub with empty summary:{} MUST NOT beat genuine Tier-2 error report
+                $errReal116 = '{"ok":false,"error":"DB init failure"}'
+                $dbgVsErr = "DEBUG {`"ok`":true,`"results`":[],`"summary`":{}}`n$errReal116"
+                $rDbg = Test-LiveReproStdoutNoise -StdoutText $dbgVsErr -JsonStart $dbgVsErr.IndexOf('{') -JsonEnd $dbgVsErr.LastIndexOf('}') -StderrText ''
+                if ($rDbg.JsonSlice -cne $errReal116) {
+                    $q83t02Fail.Add("rlr-debug-stub-beat-tier2-error(slice=$($rDbg.JsonSlice))")
+                }
+                # Positive controls: single primary with integer summary.total + trailing notice fake error; Tier-3 compat
+                $pPlusNotice = "$pOk116`nPHP Notice: trailing {`"ok`":false,`"error`":`"fake`"}"
+                $rPos1 = Test-LiveReproStdoutNoise -StdoutText $pPlusNotice -JsonStart $pPlusNotice.IndexOf('{') -JsonEnd $pPlusNotice.LastIndexOf('}') -StderrText ''
+                if ($rPos1.HasFatalNoise -or $rPos1.JsonSlice -cne $pOk116) {
+                    $q83t02Fail.Add("rlr-single-primary-pos-regressed(fatal=$($rPos1.HasFatalNoise),slice=$($rPos1.JsonSlice))")
+                }
+                $rPos3 = Test-LiveReproStdoutNoise -StdoutText '{"ok":true}' -JsonStart 0 -JsonEnd 10 -StderrText ''
+                if ($rPos3.HasNoise -or $rPos3.JsonSlice -cne '{"ok":true}') {
+                    $q83t02Fail.Add("rlr-tier3-pos-regressed(noise=$($rPos3.HasNoise))")
+                }
+            }
+        }
+        $q83t02Ok = ($q83t02Fail.Count -eq 0)
+
+        # Q83T-03: Resolve-QaOutputFilePath provider-prefixed drive-relative, trailing separators, and . / .. segments
+        $q83t03Fail = [System.Collections.Generic.List[string]]::new()
+        $drv116 = (Split-Path -Qualifier $repoRoot)
+        Push-Location $t116Dir
+        try {
+            foreach ($badPath in @(
+                @{ Tag = 'prov-drive-rel';      Val = "FileSystem::${drv116}out83.md" },
+                @{ Tag = 'full-prov-drive-rel'; Val = "Microsoft.PowerShell.Core\FileSystem::${drv116}out83.md" },
+                @{ Tag = 'trail-backslash';     Val = 'sub83\dir\' },
+                @{ Tag = 'trail-slash';         Val = 'sub83/dir/' },
+                @{ Tag = 'trail-dot';           Val = 'sub83\.' },
+                @{ Tag = 'trail-dotdot';        Val = 'sub83\..' }
+            )) {
+                $threw116 = $false
+                $gotRes = ''
+                try { $gotRes = Resolve-QaOutputFilePath -Path $badPath.Val -ParameterName 'ReportPath' }
+                catch { $threw116 = $true }
+                if (-not $threw116) {
+                    $q83t03Fail.Add("resolve-accepted-$($badPath.Tag)(got=$gotRes)")
+                }
+            }
+            # Positive controls: clean relative path & fully qualified FileSystem:: path
+            $goodRel116 = Resolve-QaOutputFilePath -Path 'sub83\ok.json' -ParameterName 'OutputJson'
+            $expRel116 = Join-Path $t116Dir 'sub83\ok.json'
+            if (-not [string]::Equals($goodRel116, $expRel116, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $q83t03Fail.Add("resolve-rel-pos-mismatch(got=$goodRel116,exp=$expRel116)")
+            }
+            $goodProv116 = Resolve-QaOutputFilePath -Path "FileSystem::$expRel116" -ParameterName 'OutputJson'
+            if (-not [string]::Equals($goodProv116, $expRel116, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $q83t03Fail.Add("resolve-prov-pos-mismatch(got=$goodProv116,exp=$expRel116)")
+            }
+        }
+        finally { Pop-Location }
+        $q83t03Ok = ($q83t03Fail.Count -eq 0)
+
+        # Q83T-04: docs/QA.md aligned on 116 T1..T116
+        $q83t04Fail = [System.Collections.Generic.List[string]]::new()
+        $qaDoc116 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        if ($qaDoc116 -notmatch '(?:11[6-9]|1[2-9][0-9])\s*项\s*`?T1\.\.T(?:11[6-9]|1[2-9][0-9])`?') {
+            $q83t04Fail.Add('qa-doc-missing-116-count')
+        }
+        $q83t04Ok = ($q83t04Fail.Count -eq 0)
+
+        $ok116 = $q83t01Ok -and $q83t02Ok -and $q83t03Ok -and $q83t04Ok
+        Add-HarnessTestResult `
+            -Id 'T116-AUDIT-8301' `
+            -Name 'AUDIT-8301 Q83-01..Q83-03 Scripts Fail-Closed Hardening (check-env standalone malformed JSON fail-closed & consumer phpVersion/c.name guards; run-live-repros multi-primary/multi-error fail-closed & strict summary.total; Resolve-QaOutputFilePath provider drive-relative & trailing separator/. rejection; docs 116)' `
+            -Passed $ok116 `
+            -Detail "q83t01=$q83t01Ok([$($q83t01Fail -join ';')]), q83t02=$q83t02Ok([$($q83t02Fail -join ';')]), q83t03=$q83t03Ok([$($q83t03Fail -join ';')]), q83t04=$q83t04Ok([$($q83t04Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t116Dir) { Remove-QaDirectorySafe -Path $t116Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T116-AUDIT-8301' -Name 'AUDIT-8301 Q83-01..Q83-03 Scripts Fail-Closed Hardening' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

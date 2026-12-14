@@ -151,6 +151,9 @@ function Resolve-QaOutputFilePath {
         return ''
     }
     $trimmed = $Path.Trim()
+    if ($trimmed.EndsWith('\') -or $trimmed.EndsWith('/') -or ($trimmed -match '(?:^|[\\/])\.\.?$')) {
+        throw "Parameter -$ParameterName '$Path' must specify a file path, not a directory path or trailing separator."
+    }
     if ([System.IO.Path]::IsPathRooted($trimmed) -and (-not [System.IO.Path]::IsPathFullyQualified($trimmed))) {
         throw "Parameter -$ParameterName '$Path' must be a relative or fully qualified filesystem path (drive-relative paths are not allowed)."
     }
@@ -160,6 +163,12 @@ function Resolve-QaOutputFilePath {
     if ($null -eq $provider -or $provider.ImplementingType -ne [Microsoft.PowerShell.Commands.FileSystemProvider]) {
         $provName = if ($null -ne $provider) { $provider.Name } else { '<unknown>' }
         throw "Parameter -$ParameterName '$Path' must target the FileSystem provider (got provider '$provName')."
+    }
+    if (-not [System.IO.Path]::IsPathFullyQualified($resolved)) {
+        throw "Parameter -$ParameterName '$Path' resolved to non-fully-qualified path '$resolved' (drive-relative paths are not allowed)."
+    }
+    if ($resolved.EndsWith('\') -or $resolved.EndsWith('/')) {
+        throw "Parameter -$ParameterName '$resolved' must specify a file path, not a directory path."
     }
     if (Test-Path -LiteralPath $resolved -PathType Container) {
         throw "Parameter -$ParameterName '$resolved' refers to an existing directory."

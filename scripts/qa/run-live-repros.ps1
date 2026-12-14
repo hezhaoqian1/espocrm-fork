@@ -200,11 +200,20 @@ function Test-LiveReproStdoutNoise {
         if ($null -eq $Obj -or $Obj -isnot [PSCustomObject]) {
             return $false
         }
-        return [bool](
-            $Obj.PSObject.Properties['ok'] -and ($Obj.ok -is [bool]) `
+        if (-not ($Obj.PSObject.Properties['ok'] -and ($Obj.ok -is [bool]) `
             -and $Obj.PSObject.Properties['results'] -and ($Obj.results -is [System.Array]) `
-            -and $Obj.PSObject.Properties['summary'] -and ($Obj.summary -is [PSCustomObject])
-        )
+            -and $Obj.PSObject.Properties['summary'] -and ($Obj.summary -is [PSCustomObject]))) {
+            return $false
+        }
+        if (-not $Obj.summary.PSObject.Properties['total'] -or -not ($Obj.summary.total -is [int] -or $Obj.summary.total -is [long])) {
+            return $false
+        }
+        foreach ($optKey in @('reproduced', 'fixed', 'errors')) {
+            if ($Obj.summary.PSObject.Properties[$optKey] -and -not ($Obj.summary.$optKey -is [int] -or $Obj.summary.$optKey -is [long])) {
+                return $false
+            }
+        }
+        return $true
     }
     $isErrorOnlyReportObject = {
         param([object]$Obj)
@@ -217,26 +226,12 @@ function Test-LiveReproStdoutNoise {
         )
     }
 
-    # Validate caller-supplied span first; if invalid or non-primary-report-shaped (e.g. PHP stack trace `#0 {main}`,
-    # leading `{"debug":1}` warning, or trailing `{"ok":false,"error":"..."}` noise), scan all balanced
-    # JSON-string-aware top-level `{...}` spans with 3-tier priority:
-    # Tier 1 primary (ok:bool + results:array + summary:object) > Tier 2 error-only (ok:false + error:string) > Tier 3 fallback object.
-    if ($JsonStart -ge 0 -and $JsonEnd -ge $JsonStart -and $JsonEnd -lt $StdoutText.Length) {
-        $cand = $StdoutText.Substring($JsonStart, $JsonEnd - $JsonStart + 1)
-        try {
-            $parsedCand = $cand | ConvertFrom-Json -ErrorAction Stop
-            if (& $isPrimaryReportObject $parsedCand) {
-                $effectiveStart = $JsonStart
-                $effectiveEnd = $JsonEnd
-                $effectiveSlice = $cand
-            }
-        }
-        catch {
-            $effectiveStart = -1
-        }
-    }
-
-    if ($effectiveStart -lt 0 -and -not [string]::IsNullOrWhiteSpace($StdoutText)) {
+    # Always scan all balanced JSON-string-aware top-level `{...}` spans across full stdout so duplicate
+    # primary/error reports cannot slip past a caller-supplied JsonStart/JsonEnd span.
+    # 3-tier priority: Tier 1 primary (ok:bool + results:array + summary.total:int) > Tier 2 error-only (ok:false + error:string) > Tier 3 fallback object.
+    $primaryCount = 0
+    $errorCount = 0
+    if (-not [string]::IsNullOrWhiteSpace($StdoutText)) {
         $len = $StdoutText.Length
         $i = 0
         $lastPrimaryStart = -1
@@ -296,11 +291,13 @@ function Test-LiveReproStdoutNoise {
                         $lastAnyEnd = $spanEnd
                         $lastAnySlice = $candSpan
                         if (& $isPrimaryReportObject $parsedSpan) {
+                            $primaryCount++
                             $lastPrimaryStart = $i
                             $lastPrimaryEnd = $spanEnd
                             $lastPrimarySlice = $candSpan
                         }
                         elseif (& $isErrorOnlyReportObject $parsedSpan) {
+                            $errorCount++
                             $lastErrorStart = $i
                             $lastErrorEnd = $spanEnd
                             $lastErrorSlice = $candSpan
@@ -320,12 +317,36 @@ function Test-LiveReproStdoutNoise {
                 $i++
             }
         }
-        if ($lastPrimaryStart -ge 0) {
+        if ($primaryCount -gt 1) {
+            $multiMsg = "Multiple live-repro primary JSON report objects detected on stdout ($primaryCount); failing closed."
+            $multiNoise = (@($multiMsg, $StderrText.Trim()) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
+            return [PSCustomObject]@{
+                HasNoise      = $true
+                HasFatalNoise = $true
+                NoiseExcerpt  = if ($multiNoise.Length -gt 400) { $multiNoise.Substring(0, 400) + '...' } else { $multiNoise }
+                JsonStart     = -1
+                JsonEnd       = -1
+                JsonSlice     = ''
+            }
+        }
+        if ($primaryCount -eq 0 -and $errorCount -gt 1) {
+            $multiErrMsg = "Multiple live-repro error JSON report objects detected on stdout ($errorCount); failing closed."
+            $multiErrNoise = (@($multiErrMsg, $StderrText.Trim()) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
+            return [PSCustomObject]@{
+                HasNoise      = $true
+                HasFatalNoise = $true
+                NoiseExcerpt  = if ($multiErrNoise.Length -gt 400) { $multiErrNoise.Substring(0, 400) + '...' } else { $multiErrNoise }
+                JsonStart     = -1
+                JsonEnd       = -1
+                JsonSlice     = ''
+            }
+        }
+        if ($primaryCount -eq 1 -and $lastPrimaryStart -ge 0) {
             $effectiveStart = $lastPrimaryStart
             $effectiveEnd = $lastPrimaryEnd
             $effectiveSlice = $lastPrimarySlice
         }
-        elseif ($lastErrorStart -ge 0) {
+        elseif ($errorCount -eq 1 -and $lastErrorStart -ge 0) {
             $effectiveStart = $lastErrorStart
             $effectiveEnd = $lastErrorEnd
             $effectiveSlice = $lastErrorSlice
