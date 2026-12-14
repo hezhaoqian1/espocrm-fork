@@ -30,6 +30,7 @@
 namespace Espo\Core\Mail\Importer;
 
 use Espo\Entities\EmailFilter;
+use Espo\Entities\User;
 
 /**
  * Immutable.
@@ -47,6 +48,8 @@ class Data
     /** @var array<string, string> */
     private array $folderData = [];
     private ?string $groupEmailFolderId = null;
+    private ?User $user = null;
+    private bool $rejectDuplicates = false;
 
     public static function create(): self
     {
@@ -98,6 +101,16 @@ class Data
     public function getGroupEmailFolderId(): ?string
     {
         return $this->groupEmailFolderId;
+    }
+
+    public function getUser(): ?User
+    {
+        return $this->user;
+    }
+
+    public function rejectDuplicates(): bool
+    {
+        return $this->rejectDuplicates;
     }
 
     public function withAssignedUserId(?string $assignedUserId): self
@@ -166,6 +179,22 @@ class Data
     {
         $obj = clone $this;
         $obj->groupEmailFolderId = $groupEmailFolderId;
+
+        return $obj;
+    }
+
+    public function withUser(?User $user): self
+    {
+        $obj = clone $this;
+        $obj->user = $user;
+
+        return $obj;
+    }
+
+    public function withRejectDuplicates(bool $rejectDuplicates = true): self
+    {
+        $obj = clone $this;
+        $obj->rejectDuplicates = $rejectDuplicates;
 
         return $obj;
     }

@@ -29,21 +29,28 @@
 
 namespace Espo\Tools\Email;
 
+use Espo\Core\AclManager;
+use Espo\Core\Di\AclManagerAware;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Error;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\FileStorage\Manager;
 use Espo\Core\Mail\Exceptions\ImapError;
 use Espo\Core\Mail\Importer;
 use Espo\Core\Mail\Importer\Data;
+use Espo\Core\Mail\Importer\Exceptions\DuplicateException;
 use Espo\Core\Mail\MessageWrapper;
 use Espo\Core\Mail\Parsers\MailMimeParser;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
+use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use RuntimeException;
 
-class ImportEmlService
+class ImportEmlService implements AclManagerAware
 {
+    private ?AclManager $aclManager = null;
+
     public function __construct(
         private Importer $importer,
         private Importer\DuplicateFinder $duplicateFinder,
@@ -52,15 +59,22 @@ class ImportEmlService
         private MailMimeParser $parser,
     ) {}
 
+    public function setAclManager(AclManager $aclManager): void
+    {
+        $this->aclManager = $aclManager;
+    }
+
     /**
      * Import an EML.
      *
      * @param ?string $userId A user ID to relate an email with.
+     * @param ?User $user The importing user for ACL enforcement.
      * @return Email An Email.
      * @throws Error
      * @throws Conflict
+     * @throws Forbidden
      */
-    public function import(Attachment $attachment, ?string $userId = null): Email
+    public function import(Attachment $attachment, ?string $userId = null, ?User $user = null): Email
     {
         $contents = $this->fileStorageManager->getContents($attachment);
 
@@ -70,15 +84,41 @@ class ImportEmlService
             throw new RuntimeException(previous: $e);
         }
 
-        $this->checkDuplicate($message);
+        $effectiveUser = $user;
 
-        $email = $this->importer->import($message, Data::create());
+        if ($effectiveUser === null && is_string($userId) && $userId !== '') {
+            $loadedUser = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
+
+            if (!$loadedUser instanceof User) {
+                throw new Forbidden('User not found.');
+            }
+
+            $effectiveUser = $loadedUser;
+        }
+
+        $this->checkDuplicate($message, $effectiveUser);
+
+        $data = Data::create()->withRejectDuplicates(true);
+
+        if ($effectiveUser !== null) {
+            $data = $data->withUser($effectiveUser);
+        }
+
+        if (is_string($userId) && $userId !== '') {
+            $data = $data->withUserIdList([$userId]);
+        }
+
+        try {
+            $email = $this->importer->import($message, $data);
+        } catch (DuplicateException $e) {
+            $this->throwDuplicateConflict($e->getDuplicate(), $effectiveUser);
+        }
 
         if (!$email) {
             throw new Error("Could not import.");
         }
 
-        if ($userId) {
+        if ($userId && !in_array($userId, $email->getUsers()->getIdList(), true)) {
             $this->entityManager->getRDBRepositoryByClass(Email::class)
                 ->getRelation($email, 'users')
                 ->relateById($userId);
@@ -92,7 +132,7 @@ class ImportEmlService
     /**
      * @throws Conflict
      */
-    private function checkDuplicate(MessageWrapper $message): void
+    private function checkDuplicate(MessageWrapper $message, ?User $user): void
     {
         $messageId = $this->parser->getMessageId($message);
 
@@ -107,6 +147,31 @@ class ImportEmlService
 
         if (!$duplicate) {
             return;
+        }
+
+        $this->throwDuplicateConflict($duplicate, $user);
+    }
+
+    /**
+     * @return never
+     * @throws Conflict
+     */
+    private function throwDuplicateConflict(Email $duplicate, ?User $user): never
+    {
+        $canReadDuplicate = false;
+
+        if ($user === null) {
+            $canReadDuplicate = true;
+        } elseif ($this->aclManager !== null) {
+            $fullDuplicate = $this->entityManager->getEntityById(Email::ENTITY_TYPE, $duplicate->getId());
+
+            if ($fullDuplicate !== null) {
+                $canReadDuplicate = $this->aclManager->createUserAcl($user)->checkEntityRead($fullDuplicate);
+            }
+        }
+
+        if (!$canReadDuplicate) {
+            throw new Conflict('Email is already imported.');
         }
 
         throw Conflict::createWithBody(

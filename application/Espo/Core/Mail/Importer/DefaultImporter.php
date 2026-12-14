@@ -29,6 +29,10 @@
 
 namespace Espo\Core\Mail\Importer;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
+use Espo\Core\Di\AclManagerAware;
 use Espo\Core\Field\DateTime as DateTimeField;
 use Espo\Core\Field\Link;
 use Espo\Core\Field\LinkMultiple;
@@ -37,6 +41,7 @@ use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Job\JobSchedulerFactory;
 use Espo\Core\Mail\FiltersMatcher;
 use Espo\Core\Mail\Importer;
+use Espo\Core\Mail\Importer\Exceptions\DuplicateException;
 use Espo\Core\Mail\Message;
 use Espo\Core\Mail\MessageWrapper;
 use Espo\Core\Mail\Parser;
@@ -55,7 +60,10 @@ use Espo\Core\Utils\InlineAttachment\InlineAttachmentUtil;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\EmailFilter;
+use Espo\Entities\Team;
+use Espo\Entities\User;
 use Espo\ORM\Defs\Params\AttributeParam;
+use Espo\ORM\Entity;
 use Espo\Repositories\Email as EmailRepository;
 use Espo\ORM\EntityManager;
 use Espo\Tools\Email\GroupFolderApplier;
@@ -63,8 +71,9 @@ use Espo\Tools\Stream\Jobs\ProcessNoteAcl;
 
 use DateTime;
 use Exception;
+use Throwable;
 
-class DefaultImporter implements Importer
+class DefaultImporter implements Importer, AclManagerAware
 {
     private const int SUBJECT_MAX_LENGTH = 255;
     private const string PROCESS_ACL_DELAY_PERIOD = '5 seconds';
@@ -72,6 +81,7 @@ class DefaultImporter implements Importer
     /** @var AssignmentNotificator<Email>  */
     private AssignmentNotificator $notificator;
     private FiltersMatcher $filtersMatcher;
+    private ?AclManager $aclManager = null;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -88,6 +98,11 @@ class DefaultImporter implements Importer
     ) {
         $this->notificator = $notificatorFactory->createByClass(Email::class);
         $this->filtersMatcher = new FiltersMatcher();
+    }
+
+    public function setAclManager(AclManager $aclManager): void
+    {
+        $this->aclManager = $aclManager;
     }
 
     public function import(Message $message, Data $data): ?Email
@@ -136,7 +151,16 @@ class DefaultImporter implements Importer
 
         $this->processDate($parser, $message, $email);
 
+        $importingUser = $data->getUser();
+        $importingUserAcl = $importingUser !== null && $this->aclManager !== null
+            ? $this->aclManager->createUserAcl($importingUser)
+            : null;
+
         $duplicate = $this->findDuplicate($email, $message);
+
+        if ($duplicate && $data->rejectDuplicates()) {
+            throw new DuplicateException($duplicate);
+        }
 
         if ($duplicate && $duplicate->getStatus() !== Email::STATUS_BEING_IMPORTED) {
             $this->entityManager->refreshEntity($duplicate);
@@ -164,6 +188,8 @@ class DefaultImporter implements Importer
             $toSkip = $this->processFilters($email, $data->getFilterList());
 
             if ($toSkip) {
+                $this->cleanupAttachments($inlineAttachmentList, $email);
+
                 return null;
             }
         } else {
@@ -171,9 +197,27 @@ class DefaultImporter implements Importer
             $email->setIsHtml(false);
         }
 
-        $this->processInReplyTo($parser, $message, $email);
+        $this->processInReplyTo($parser, $message, $email, $importingUser, $importingUserAcl);
 
-        $parentFound = $this->parentFinder->find($email, $message);
+        if ($importingUser !== null) {
+            $parentFound = $this->parentFinder instanceof DefaultParentFinder
+                ? $this->parentFinder->findForUser($email, $message, $importingUser)
+                : $this->parentFinder->find($email, $message);
+
+            if (
+                $parentFound !== null &&
+                (
+                    $importingUserAcl === null ||
+                    !$this->isParentEntityTypeAllowed($parentFound->getEntityType()) ||
+                    !$importingUserAcl->checkEntityRead($parentFound) ||
+                    !$importingUserAcl->checkField(Email::ENTITY_TYPE, Field::PARENT, Table::ACTION_EDIT)
+                )
+            ) {
+                $parentFound = null;
+            }
+        } else {
+            $parentFound = $this->parentFinder->find($email, $message);
+        }
 
         if ($parentFound) {
             $email->setParent($parentFound);
@@ -184,21 +228,42 @@ class DefaultImporter implements Importer
             $this->applyGroupFolder($email, $email->getGroupFolder()->getId());
         }
 
+        $locked = false;
+
         if (!$duplicate) {
             $this->entityManager->getLocker()->lockExclusive(Email::ENTITY_TYPE);
+            $locked = true;
 
-            $duplicate = $this->findDuplicate($email, $message);
+            try {
+                $duplicate = $this->findDuplicate($email, $message);
 
-            if ($duplicate) {
-                $this->entityManager->getLocker()->rollback();
+                if ($duplicate) {
+                    $this->entityManager->getLocker()->rollback();
+                    $locked = false;
 
-                if ($duplicate->getStatus() !== Email::STATUS_BEING_IMPORTED) {
-                    $this->entityManager->refreshEntity($duplicate);
+                    if ($data->rejectDuplicates()) {
+                        $this->cleanupAttachments($inlineAttachmentList, $email);
 
-                    $this->processDuplicate($duplicate, $data, $email->getGroupFolder()?->getId());
+                        throw new DuplicateException($duplicate);
+                    }
 
-                    return $duplicate;
+                    if ($duplicate->getStatus() !== Email::STATUS_BEING_IMPORTED) {
+                        $this->cleanupAttachments($inlineAttachmentList, $email);
+                        $this->entityManager->refreshEntity($duplicate);
+
+                        $this->processDuplicate($duplicate, $data, $email->getGroupFolder()?->getId());
+
+                        return $duplicate;
+                    }
                 }
+            } catch (Throwable $e) {
+                if ($locked) {
+                    $this->entityManager->getLocker()->rollback();
+                }
+
+                $this->cleanupAttachments($inlineAttachmentList, $email);
+
+                throw $e;
             }
         }
 
@@ -219,22 +284,60 @@ class DefaultImporter implements Importer
             ->setStatus(Email::STATUS_BEING_IMPORTED)
             ->setIsImported(true);
 
-        $this->entityManager->saveEntity($email, [
-            SaveOption::SKIP_ALL => true,
-            SaveOption::KEEP_NEW => true,
-        ]);
-
-        $this->entityManager->getLocker()->commit();
-
-        if ($parentFound) {
-            $this->processEmailWithParent($email);
+        if ($importingUser !== null) {
+            $email->set('createdById', $importingUser->getId());
         }
 
-        $email->setStatus(Email::STATUS_ARCHIVED);
+        try {
+            $this->entityManager->saveEntity($email, [
+                SaveOption::SKIP_ALL => true,
+                SaveOption::KEEP_NEW => true,
+            ]);
 
-        $this->emailSaver->save($email);
+            $this->entityManager->getLocker()->commit();
+            $locked = false;
+        } catch (Throwable $e) {
+            if ($locked) {
+                $this->entityManager->getLocker()->rollback();
+            }
 
-        $this->processAttachmentSave($inlineAttachmentList, $email);
+            $this->cleanupAttachments($inlineAttachmentList, $email);
+
+            throw $e;
+        }
+
+        $finalized = false;
+
+        try {
+            if ($parentFound) {
+                $this->processEmailWithParent($email, $parentFound, $importingUser, $importingUserAcl);
+            }
+
+            $email->setStatus(Email::STATUS_ARCHIVED);
+
+            if ($importingUser !== null) {
+                $this->emailSaver->save($email, [
+                    'skipAddressUserLinking' => true,
+                    'importingUserId' => $importingUser->getId(),
+                    'importingUserAcl' => $importingUserAcl,
+                    'enforceImportingAccountAcl' => true,
+                    SaveOption::CREATED_BY_ID => $importingUser->getId(),
+                ]);
+            } else {
+                $this->emailSaver->save($email);
+            }
+
+            $finalized = true;
+
+            $this->processAttachmentSave($inlineAttachmentList, $email);
+        } catch (Throwable $e) {
+            if (!$finalized) {
+                $this->cleanupAttachments($inlineAttachmentList, $email);
+                $this->cleanupFailedImportStub($email);
+            }
+
+            throw $e;
+        }
 
         return $email;
     }
@@ -260,8 +363,12 @@ class DefaultImporter implements Importer
         ]);
     }
 
-    private function processEmailWithParent(Email $email): void
-    {
+    private function processEmailWithParent(
+        Email $email,
+        ?Entity $parent = null,
+        ?User $importingUser = null,
+        ?Acl $importingUserAcl = null,
+    ): void {
         $parentType = $email->get(Field::PARENT . 'Type');
         $parentId = $email->get(Field::PARENT . 'Id');
 
@@ -278,7 +385,7 @@ class DefaultImporter implements Importer
             return;
         }
 
-        $parent = $email->getParent();
+        $parent ??= $email->getParent();
 
         if (!$parent) {
             return;
@@ -288,8 +395,121 @@ class DefaultImporter implements Importer
             return;
         }
 
+        if ($importingUser !== null) {
+            if (
+                $importingUserAcl === null ||
+                !$importingUserAcl->checkField(Email::ENTITY_TYPE, Field::TEAMS, Table::ACTION_EDIT)
+            ) {
+                return;
+            }
+        }
+
         foreach ($parent->getLinkMultipleIdList(Field::TEAMS) as $parentTeamId) {
+            if ($importingUser !== null) {
+                if (!$this->canUserAssignTeam($importingUser, $importingUserAcl, $parentTeamId)) {
+                    continue;
+                }
+            }
+
             $email->addTeamId($parentTeamId);
+        }
+    }
+
+    private function isParentEntityTypeAllowed(string $entityType): bool
+    {
+        $entityList = $this->entityManager
+            ->getDefs()
+            ->getEntity(Email::ENTITY_TYPE)
+            ->getField(Field::PARENT)
+            ->getParam('entityList') ?? [];
+
+        return is_array($entityList) && in_array($entityType, $entityList, true);
+    }
+
+    private function canUserAssignTeam(?User $user, ?Acl $acl, string $teamId): bool
+    {
+        if ($user === null || $acl === null) {
+            return false;
+        }
+
+        $team = $this->entityManager->getEntityById(Team::ENTITY_TYPE, $teamId);
+
+        if ($team === null || !$acl->checkEntityRead($team)) {
+            return false;
+        }
+
+        $assignmentPermission = $acl->getPermissionLevel('assignmentPermission');
+
+        if ($assignmentPermission === Table::LEVEL_ALL) {
+            return true;
+        }
+
+        if ($assignmentPermission === Table::LEVEL_TEAM) {
+            return in_array($teamId, $user->getTeamIdList(), true);
+        }
+
+        return false;
+    }
+
+    /**
+     * Remove attachments persisted during parsing when an import aborts before finalization.
+     *
+     * @param Attachment[] $inlineAttachmentList
+     */
+    private function cleanupAttachments(array $inlineAttachmentList, Email $email): void
+    {
+        /** @var array<string, Attachment> $byId */
+        $byId = [];
+
+        foreach ($inlineAttachmentList as $attachment) {
+            if ($attachment->hasId()) {
+                $byId[$attachment->getId()] = $attachment;
+            }
+        }
+
+        $regularIds = $email->get('attachmentsIds');
+
+        if (is_array($regularIds)) {
+            foreach ($regularIds as $id) {
+                if (!is_string($id) || $id === '' || isset($byId[$id])) {
+                    continue;
+                }
+
+                $loaded = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $id);
+
+                if ($loaded instanceof Attachment) {
+                    $byId[$id] = $loaded;
+                }
+            }
+        }
+
+        foreach ($byId as $attachment) {
+            try {
+                $this->entityManager->removeEntity($attachment);
+            } catch (Throwable) {
+                // Best-effort cleanup; preserve original import error.
+            }
+        }
+    }
+
+    /**
+     * Remove a committed STATUS_BEING_IMPORTED stub row if finalization fails before STATUS_ARCHIVED,
+     * preventing permanent 409 Conflict lockout on retry.
+     */
+    private function cleanupFailedImportStub(Email $email): void
+    {
+        if (!$email->hasId()) {
+            return;
+        }
+
+        try {
+            $fresh = $this->entityManager->getEntityById(Email::ENTITY_TYPE, $email->getId());
+
+            if ($fresh instanceof Email && $fresh->getStatus() === Email::STATUS_BEING_IMPORTED) {
+                $this->entityManager->removeEntity($fresh, [SaveOption::SILENT => true]);
+            }
+        } catch (Throwable) {
+            // Best-effort cleanup; preserve original import error.
         }
     }
 
@@ -542,8 +762,13 @@ class DefaultImporter implements Importer
         $email->setDeliveryDate($deliveryDate);
     }
 
-    private function processInReplyTo(Parser $parser, Message $message, Email $email): void
-    {
+    private function processInReplyTo(
+        Parser $parser,
+        Message $message,
+        Email $email,
+        ?User $importingUser = null,
+        ?Acl $importingUserAcl = null,
+    ): void {
         if (!$parser->hasHeader($message, 'in-Reply-To')) {
             return;
         }
@@ -575,9 +800,26 @@ class DefaultImporter implements Importer
             return;
         }
 
+        if ($importingUser !== null) {
+            if ($importingUserAcl === null || !$importingUserAcl->checkEntityRead($replied)) {
+                return;
+            }
+        }
+
         $email->setReplied($replied);
 
+        $canCopyTeams = $importingUser === null ||
+            ($importingUserAcl !== null && $importingUserAcl->checkField(Email::ENTITY_TYPE, Field::TEAMS, Table::ACTION_EDIT));
+
+        if (!$canCopyTeams) {
+            return;
+        }
+
         foreach ($replied->getTeams()->getIdList() as $teamId) {
+            if ($importingUser !== null && !$this->canUserAssignTeam($importingUser, $importingUserAcl, $teamId)) {
+                continue;
+            }
+
             $email->addTeamId($teamId);
         }
     }

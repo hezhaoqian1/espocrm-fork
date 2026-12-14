@@ -43,9 +43,17 @@ class EmailSaver
         private EntityManager $entityManager,
     ) {}
 
-    public function save(Email $email): void
+    /**
+     * @param array<string, mixed> $options
+     */
+    public function save(Email $email, array $options = []): void
     {
-        $this->entityManager->getTransactionManager()->run(function () use ($email) {
+        $saveOptions = array_merge($options, [
+            Email::SAVE_OPTION_IS_BEING_IMPORTED => true,
+            Saver::SAVE_OPTION_SKIP_INLINE_ATTACHMENTS => true,
+        ]);
+
+        $this->entityManager->getTransactionManager()->run(function () use ($email, $saveOptions) {
             $this->entityManager
                 ->getRDBRepositoryByClass(Email::class)
                 ->forUpdate()
@@ -53,10 +61,7 @@ class EmailSaver
                 ->where([Attribute::ID => $email->getId()])
                 ->findOne();
 
-            $this->entityManager->saveEntity($email, [
-                Email::SAVE_OPTION_IS_BEING_IMPORTED => true,
-                Saver::SAVE_OPTION_SKIP_INLINE_ATTACHMENTS => true,
-            ]);
+            $this->entityManager->saveEntity($email, $saveOptions);
         });
     }
 }

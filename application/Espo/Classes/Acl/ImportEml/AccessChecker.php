@@ -31,17 +31,38 @@ namespace Espo\Classes\Acl\ImportEml;
 
 use Espo\Core\Acl\AccessCreateChecker;
 use Espo\Core\Acl\ScopeData;
+use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
+use Espo\Entities\Email;
 use Espo\Entities\User;
 
 class AccessChecker implements AccessCreateChecker
 {
+    public function __construct(
+        private ?AclManager $aclManager = null,
+    ) {}
+
     public function check(User $user, ScopeData $data): bool
     {
-        return $data->isTrue();
+        return $this->canImportEml($user, $data);
     }
 
     public function checkCreate(User $user, ScopeData $data): bool
     {
-        return $data->isTrue();
+        return $this->canImportEml($user, $data);
+    }
+
+    private function canImportEml(User $user, ScopeData $data): bool
+    {
+        if ($user->isPortal() || !$data->isTrue()) {
+            return false;
+        }
+
+        if ($this->aclManager === null) {
+            return false;
+        }
+
+        return $this->aclManager->checkScope($user, 'Import') &&
+            $this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_CREATE);
     }
 }

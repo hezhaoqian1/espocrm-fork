@@ -69,7 +69,7 @@ class PostImportEml implements Action
 
         $attachment = $this->getAttachment($fileId);
 
-        $email = $this->service->import($attachment, $this->user->getId());
+        $email = $this->service->import($attachment, $this->user->getId(), $this->user);
 
         return ResponseComposer::json(['id' => $email->getId()]);
     }
@@ -98,6 +98,22 @@ class PostImportEml implements Action
             throw new Forbidden("Attachment is not for import EML.");
         }
 
+        if ($attachment->getRole() !== Attachment::ROLE_ATTACHMENT) {
+            throw new Forbidden("Attachment role is not allowed for import EML.");
+        }
+
+        if ($attachment->isBeingUploaded()) {
+            throw new Forbidden("Attachment is being uploaded.");
+        }
+
+        if (
+            $attachment->getParentType() !== null ||
+            $attachment->getParentId() !== null ||
+            $attachment->getRelatedId() !== null
+        ) {
+            throw new Forbidden("Attachment is already linked.");
+        }
+
         return $attachment;
     }
 
@@ -106,11 +122,15 @@ class PostImportEml implements Action
      */
     private function checkAccess(): void
     {
+        if ($this->user->isPortal()) {
+            throw new Forbidden("Portal user cannot import EML.");
+        }
+
         if (!$this->acl->checkScope(Email::ENTITY_TYPE, Acl\Table::ACTION_CREATE)) {
             throw new Forbidden("No 'create' access.");
         }
 
-        if (!$this->acl->checkScope('Import')) {
+        if (!$this->acl->checkScope('Import') || !$this->acl->checkScope(self::RELATED_TYPE)) {
             throw new Forbidden("No access to 'Import'.");
         }
     }

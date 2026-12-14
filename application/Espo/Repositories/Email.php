@@ -29,6 +29,7 @@
 
 namespace Espo\Repositories;
 
+use Espo\Core\Acl;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Entities\EmailFilter;
@@ -335,7 +336,12 @@ class Email extends Database implements
             }
         }
 
-        $this->processBeforeSaveAddresses($entity);
+        $skipAddressUserLinking = !empty($options['skipAddressUserLinking']);
+        $importingUserId = is_string($options['importingUserId'] ?? null)
+            ? $options['importingUserId']
+            : null;
+
+        $this->processBeforeSaveAddresses($entity, $skipAddressUserLinking, $importingUserId);
 
         if ($entity->getAssignedUser()) {
             $entity->addUserId($entity->getAssignedUser()->getId());
@@ -349,7 +355,11 @@ class Email extends Database implements
         }
 
         if ($entity->isNew() || $entity->isAttributeChanged('parentId')) {
-            $this->fillAccount($entity);
+            $enforceAccountAcl = !empty($options['enforceImportingAccountAcl']);
+            $importingUserAcl = ($options['importingUserAcl'] ?? null) instanceof Acl
+                ? $options['importingUserAcl']
+                : null;
+            $this->fillAccount($entity, $enforceAccountAcl, $importingUserAcl);
         }
 
         if (
@@ -371,8 +381,11 @@ class Email extends Database implements
     /**
      * @internal
      */
-    public function fillAccount(EmailEntity $entity): void
-    {
+    public function fillAccount(
+        EmailEntity $entity,
+        bool $enforceAccountAcl = false,
+        ?Acl $importingUserAcl = null,
+    ): void {
         if (!$entity->isNew()) {
             $entity->setAccount(null);
         }
@@ -402,6 +415,10 @@ class Email extends Database implements
             $account = $this->entityManager->getRDBRepositoryByClass(Account::class)->getById($accountId);
 
             if ($account) {
+                if ($enforceAccountAcl && ($importingUserAcl === null || !$importingUserAcl->checkEntityRead($account))) {
+                    return;
+                }
+
                 $entity->setAccount($account);
             }
         }
@@ -534,8 +551,11 @@ class Email extends Database implements
         }
     }
 
-    private function processBeforeSaveAddresses(EmailEntity $entity): void
-    {
+    private function processBeforeSaveAddresses(
+        EmailEntity $entity,
+        bool $skipAddressUserLinking = false,
+        ?string $importingUserId = null,
+    ): void {
         $hasOne =
             $entity->has(self::ADDRESS_FROM) ||
             $entity->has(self::ADDRESS_TO) ||
@@ -552,19 +572,19 @@ class Email extends Database implements
         }
 
         if ($entity->has(self::ADDRESS_FROM)) {
-            $this->processBeforeSaveFrom($entity);
+            $this->processBeforeSaveFrom($entity, $skipAddressUserLinking, $importingUserId);
         }
 
         if ($entity->has(self::ADDRESS_TO)) {
-            $this->prepareAddresses($entity, self::ADDRESS_TO, true);
+            $this->prepareAddresses($entity, self::ADDRESS_TO, !$skipAddressUserLinking, $skipAddressUserLinking);
         }
 
         if ($entity->has(self::ADDRESS_CC)) {
-            $this->prepareAddresses($entity, self::ADDRESS_CC);
+            $this->prepareAddresses($entity, self::ADDRESS_CC, false, $skipAddressUserLinking);
         }
 
         if ($entity->has(self::ADDRESS_BCC)) {
-            $this->prepareAddresses($entity, self::ADDRESS_BCC);
+            $this->prepareAddresses($entity, self::ADDRESS_BCC, false, $skipAddressUserLinking);
         }
 
         if ($entity->has(self::ADDRESS_REPLY_TO)) {
@@ -572,8 +592,11 @@ class Email extends Database implements
         }
     }
 
-    private function processBeforeSaveFrom(EmailEntity $entity): void
-    {
+    private function processBeforeSaveFrom(
+        EmailEntity $entity,
+        bool $skipAddressUserLinking = false,
+        ?string $importingUserId = null,
+    ): void {
         $from = trim($entity->getFromAddress() ?? '');
 
         if (!$from) {
@@ -591,7 +614,9 @@ class Email extends Database implements
         $entity->set(self::ATTR_FROM_EMAIL_ADDRESS_ID, $ids[0]);
         $entity->set(self::ATTR_FROM_EMAIL_ADDRESS_NAME, $from);
 
-        $this->addUserByEmailAddressId($entity, $ids[0], true);
+        if (!$skipAddressUserLinking) {
+            $this->addUserByEmailAddressId($entity, $ids[0], true);
+        }
 
         if ($entity->getSentBy()) {
             return;
@@ -602,7 +627,8 @@ class Email extends Database implements
         if (
             $user instanceof UserEntity &&
             $entity->getStatus() !== EmailEntity::STATUS_DRAFT &&
-            $user->getType() !== UserEntity::TYPE_PORTAL
+            $user->getType() !== UserEntity::TYPE_PORTAL &&
+            (!$skipAddressUserLinking || ($importingUserId !== null && $user->getId() === $importingUserId))
         ) {
             $entity->setSentBy($user);
         }

@@ -29,6 +29,10 @@
 
 namespace Espo\Core\Mail\Importer;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
+use Espo\Core\Di\AclManagerAware;
 use Espo\Core\Mail\Message;
 use Espo\Core\Name\Field;
 use Espo\Core\Templates\Entities\Company;
@@ -37,17 +41,20 @@ use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Email;
 use Espo\Entities\EmailAddress;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
 
-class DefaultParentFinder implements ParentFinder
+class DefaultParentFinder implements ParentFinder, AclManagerAware
 {
     /** @var string[] */
     private array $entityTypeList;
+    private ?AclManager $aclManager = null;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -61,22 +68,56 @@ class DefaultParentFinder implements ParentFinder
             ->getParam('entityList') ?? [];
     }
 
+    public function setAclManager(AclManager $aclManager): void
+    {
+        $this->aclManager = $aclManager;
+    }
+
     public function find(Email $email, Message $message): ?Entity
     {
+        return $this->findInternal($email, $message, null);
+    }
+
+    public function findForUser(Email $email, Message $message, User $user): ?Entity
+    {
+        if ($this->aclManager === null) {
+            return null;
+        }
+
+        $acl = $this->aclManager->createUserAcl($user);
+
+        return $this->findInternal($email, $message, $acl);
+    }
+
+    private function findInternal(Email $email, Message $message, ?Acl $acl): ?Entity
+    {
         return
-            $this->getByReferences($message) ??
-            $this->getFromReplied($email) ??
-            $this->getByFromAddress($email) ??
-            $this->getByReplyToAddress($email) ??
-            $this->getByToAddress($email);
+            $this->getByReferences($message, $acl) ??
+            $this->getFromReplied($email, $acl) ??
+            $this->getByFromAddress($email, $acl) ??
+            $this->getByReplyToAddress($email, $acl) ??
+            $this->getByToAddress($email, $acl);
     }
 
     private function isEntityTypeAllowed(string $entityType): bool
     {
-        return in_array($entityType, $this->entityTypeList);
+        return in_array($entityType, $this->entityTypeList, true);
     }
 
-    private function getByFromAddress(Email $email): ?Entity
+    private function canLinkParent(Entity $parent, ?Acl $acl): bool
+    {
+        if (!$this->isEntityTypeAllowed($parent->getEntityType())) {
+            return false;
+        }
+
+        if ($acl !== null && !$acl->checkEntityRead($parent)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function getByFromAddress(Email $email, ?Acl $acl): ?Entity
     {
         $from = $email->getFromAddress();
 
@@ -84,10 +125,10 @@ class DefaultParentFinder implements ParentFinder
             return null;
         }
 
-        return $this->getByAddress($from);
+        return $this->getByAddress($from, $acl);
     }
 
-    private function getByReplyToAddress(Email $email): ?Entity
+    private function getByReplyToAddress(Email $email, ?Acl $acl): ?Entity
     {
         $list = $email->getReplyToAddressList();
 
@@ -95,10 +136,10 @@ class DefaultParentFinder implements ParentFinder
             return null;
         }
 
-        return $this->getByAddress($list[0]);
+        return $this->getByAddress($list[0], $acl);
     }
 
-    private function getByToAddress(Email $email): ?Entity
+    private function getByToAddress(Email $email, ?Acl $acl): ?Entity
     {
         $list = $email->getToAddressList();
 
@@ -106,11 +147,15 @@ class DefaultParentFinder implements ParentFinder
             return null;
         }
 
-        return $this->getByAddress($list[0]);
+        return $this->getByAddress($list[0], $acl);
     }
 
-    private function getByAddress(string $emailAddress): ?Entity
+    private function getByAddress(string $emailAddress, ?Acl $acl): ?Entity
     {
+        if ($acl !== null) {
+            return $this->getByAddressForAcl($emailAddress, $acl);
+        }
+
         $contact = $this->entityManager
             ->getRDBRepositoryByClass(Contact::class)
             ->where(['emailAddress' => $emailAddress])
@@ -152,20 +197,7 @@ class DefaultParentFinder implements ParentFinder
             }
         }
 
-        $entityTypeList = array_filter(
-            $this->entityTypeList,
-            function ($entityType) {
-                return
-                    !in_array(
-                        $entityType,
-                        [Account::ENTITY_TYPE, Contact::ENTITY_TYPE, Lead::ENTITY_TYPE]
-                    ) &&
-                    in_array(
-                        $this->metadata->get(['scopes', $entityType, 'type']),
-                        [Company::TEMPLATE_TYPE, Person::TEMPLATE_TYPE]
-                    );
-            }
-        );
+        $entityTypeList = $this->getCustomPersonOrCompanyEntityTypeList();
 
         /** @var EmailAddressRepository $emailAddressRepository */
         $emailAddressRepository = $this->entityManager->getRepository(EmailAddress::ENTITY_TYPE);
@@ -181,14 +213,164 @@ class DefaultParentFinder implements ParentFinder
         return null;
     }
 
-    private function getFromReplied(Email $email): ?Entity
+    private function getByAddressForAcl(string $emailAddress, Acl $acl): ?Entity
+    {
+        if (
+            $acl->checkScope(Contact::ENTITY_TYPE, Table::ACTION_READ) &&
+            $acl->checkField(Contact::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ)
+        ) {
+            $contacts = $this->entityManager
+                ->getRDBRepositoryByClass(Contact::class)
+                ->where(['emailAddress' => $emailAddress])
+                ->order(Attribute::ID)
+                ->find();
+
+            foreach ($contacts as $contact) {
+                if (!$acl->checkEntityRead($contact)) {
+                    continue;
+                }
+
+                if (
+                    !$this->config->get('b2cMode') &&
+                    $this->isEntityTypeAllowed(Account::ENTITY_TYPE) &&
+                    $acl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ) &&
+                    $acl->checkField(Contact::ENTITY_TYPE, 'account', Table::ACTION_READ)
+                ) {
+                    $contactAccount = $contact->getAccount();
+
+                    if ($contactAccount !== null) {
+                        $fullAccount = $this->entityManager->getEntityById(
+                            Account::ENTITY_TYPE,
+                            $contactAccount->getId()
+                        );
+
+                        if ($fullAccount !== null && $acl->checkEntityRead($fullAccount)) {
+                            return $fullAccount;
+                        }
+                    }
+                }
+
+                if ($this->isEntityTypeAllowed(Contact::ENTITY_TYPE)) {
+                    return $contact;
+                }
+            }
+        }
+
+        if (
+            $this->isEntityTypeAllowed(Account::ENTITY_TYPE) &&
+            $acl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ) &&
+            $acl->checkField(Account::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ)
+        ) {
+            $accounts = $this->entityManager
+                ->getRDBRepositoryByClass(Account::class)
+                ->where(['emailAddress' => $emailAddress])
+                ->order(Attribute::ID)
+                ->find();
+
+            foreach ($accounts as $account) {
+                if ($acl->checkEntityRead($account)) {
+                    return $account;
+                }
+            }
+        }
+
+        if (
+            $this->isEntityTypeAllowed(Lead::ENTITY_TYPE) &&
+            $acl->checkScope(Lead::ENTITY_TYPE, Table::ACTION_READ) &&
+            $acl->checkField(Lead::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ)
+        ) {
+            $leads = $this->entityManager
+                ->getRDBRepositoryByClass(Lead::class)
+                ->where(['emailAddress' => $emailAddress])
+                ->order(Attribute::ID)
+                ->find();
+
+            foreach ($leads as $lead) {
+                if ($acl->checkEntityRead($lead)) {
+                    return $lead;
+                }
+            }
+        }
+
+        $entityTypeList = $this->getCustomPersonOrCompanyEntityTypeList();
+
+        if ($entityTypeList !== []) {
+            /** @var EmailAddressRepository $emailAddressRepository */
+            $emailAddressRepository = $this->entityManager->getRepository(EmailAddress::ENTITY_TYPE);
+            $emailAddressEntity = $emailAddressRepository->getByAddress($emailAddress);
+
+            if ($emailAddressEntity !== null) {
+                foreach ($entityTypeList as $entityType) {
+                    if (
+                        !$acl->checkScope($entityType, Table::ACTION_READ) ||
+                        !$acl->checkField($entityType, 'emailAddress', Table::ACTION_READ)
+                    ) {
+                        continue;
+                    }
+
+                    $candidates = $emailAddressRepository->getEntityListByAddressId(
+                        $emailAddressEntity->getId(),
+                        null,
+                        $entityType
+                    );
+
+                    foreach ($candidates as $candidate) {
+                        if ($acl->checkEntityRead($candidate)) {
+                            return $candidate;
+                        }
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getCustomPersonOrCompanyEntityTypeList(): array
+    {
+        return array_values(array_filter(
+            $this->entityTypeList,
+            function (string $entityType): bool {
+                return
+                    !in_array(
+                        $entityType,
+                        [Account::ENTITY_TYPE, Contact::ENTITY_TYPE, Lead::ENTITY_TYPE],
+                        true
+                    ) &&
+                    in_array(
+                        $this->metadata->get(['scopes', $entityType, 'type']),
+                        [Company::TEMPLATE_TYPE, Person::TEMPLATE_TYPE],
+                        true
+                    );
+            }
+        ));
+    }
+
+    private function getFromReplied(Email $email, ?Acl $acl): ?Entity
     {
         $replied = $email->getReplied();
 
-        return $replied?->getParent();
+        if (!$replied) {
+            return null;
+        }
+
+        if ($acl !== null && !$acl->checkEntityRead($replied)) {
+            return null;
+        }
+
+        $parent = $replied->getParent();
+
+        if (!$parent || !$this->canLinkParent($parent, $acl)) {
+            return null;
+        }
+
+        return $parent;
     }
 
-    private function getByReferences(Message $message): ?Entity
+    private function getByReferences(Message $message, ?Acl $acl): ?Entity
     {
         $references = $message->getHeader('References');
 
@@ -201,7 +383,7 @@ class DefaultParentFinder implements ParentFinder
         foreach (explode($delimiter, $references) as $reference) {
             $reference = str_replace(['/', '@'], ' ', trim(trim($reference), '<>'));
 
-            $parent = $this->getByReferencesItem($reference);
+            $parent = $this->getByReferencesItem($reference, $acl);
 
             if ($parent) {
                 return $parent;
@@ -211,7 +393,7 @@ class DefaultParentFinder implements ParentFinder
         return null;
     }
 
-    private function getByReferencesItem(string $reference): ?Entity
+    private function getByReferencesItem(string $reference, ?Acl $acl): ?Entity
     {
         $parentType = null;
         $parentId = null;
@@ -236,14 +418,28 @@ class DefaultParentFinder implements ParentFinder
             return null;
         }
 
-        if (!$this->entityManager->hasRepository($parentType)) {
+        if (!$this->isEntityTypeAllowed($parentType) || !$this->entityManager->hasRepository($parentType)) {
             return null;
         }
 
         $parent = $this->entityManager->getEntityById($parentType, $parentId);
 
+        if ($parent === null) {
+            return null;
+        }
+
+        if ($acl !== null && !$acl->checkEntityRead($parent)) {
+            return null;
+        }
+
         if ($parent instanceof Lead) {
-            return $this->getFromLead($parent) ?? $parent;
+            $converted = $this->getFromLead($parent);
+
+            if ($converted !== null && $this->canLinkParent($converted, $acl)) {
+                return $converted;
+            }
+
+            return $parent;
         }
 
         return $parent;
