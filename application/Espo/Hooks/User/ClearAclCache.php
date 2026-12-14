@@ -90,21 +90,17 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
             return;
         }
 
-        $previousType = null;
+        $clearBothScopes = false;
 
         if ($entity->isAttributeChanged(User::FIELD_TYPE)) {
             $hasFetchedType = $entity->hasFetched(User::FIELD_TYPE);
             $fetchedType = $hasFetchedType ? $entity->getFetched(User::FIELD_TYPE) : null;
-            $switchedPortalScope = !$hasFetchedType ||
+            $clearBothScopes = !$hasFetchedType ||
                 $fetchedType === null ||
                 (($fetchedType === User::TYPE_PORTAL) !== $entity->isPortal());
-
-            if ($switchedPortalScope) {
-                $previousType = $entity->isPortal() ? User::TYPE_REGULAR : User::TYPE_PORTAL;
-            }
         }
 
-        $this->clearForUser($entity, $previousType);
+        $this->clearForUser($entity, $clearBothScopes);
     }
 
     public function afterRemove(Entity $entity, RemoveOptions $options): void
@@ -269,7 +265,7 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
         $this->clearForUser($user);
     }
 
-    private function clearForUser(User $user, ?string $previousType = null): void
+    private function clearForUser(User $user, bool $clearBothScopes = false): void
     {
         $userId = $user->getId();
         $capturedType = $user->has(User::FIELD_TYPE) ? $user->getType() : null;
@@ -277,7 +273,7 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
         $fallbackInternalUser = clone $user;
         $fallbackInternalUser->set(User::FIELD_TYPE, User::TYPE_REGULAR);
 
-        $this->runOrDefer(function () use ($fallbackInternalUser, $userId, $capturedSnapshot, $previousType): void {
+        $this->runOrDefer(function () use ($fallbackInternalUser, $userId, $capturedSnapshot, $clearBothScopes): void {
             $targetUser = $capturedSnapshot;
             $reloadedUser = null;
 
@@ -295,6 +291,7 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
 
             if ($targetUser !== null) {
                 $this->clearer->clearForUser($targetUser);
+                $clearedOppositeScope = false;
 
                 if (
                     $reloadedUser !== null &&
@@ -302,12 +299,16 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
                     $reloadedUser->isPortal() !== $targetUser->isPortal()
                 ) {
                     $this->clearer->clearForUser($reloadedUser);
+                    $clearedOppositeScope = true;
                 }
 
-                if ($previousType !== null) {
-                    $previousScopeUser = clone $targetUser;
-                    $previousScopeUser->set(User::FIELD_TYPE, $previousType);
-                    $this->clearer->clearForUser($previousScopeUser);
+                if ($clearBothScopes && !$clearedOppositeScope) {
+                    $oppositeScopeUser = clone $targetUser;
+                    $oppositeScopeUser->set(
+                        User::FIELD_TYPE,
+                        $targetUser->isPortal() ? User::TYPE_REGULAR : User::TYPE_PORTAL
+                    );
+                    $this->clearer->clearForUser($oppositeScopeUser);
                 }
             } else {
                 $this->clearer->clearForUser($fallbackInternalUser);

@@ -78,18 +78,17 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
 
     public function checkEntityRead(User $user, Entity $entity, ScopeData $data): bool
     {
-        if (
-            $entity->getRelatedType() === Settings::ENTITY_TYPE &&
-            $entity->getTargetField() === Settings::FIELD_COMPANY_LOGO
-        ) {
-            return true;
-        }
-
         if ($user->isSuperAdmin() && $user->isEffectiveAdmin() && !$user->isPortal()) {
             return true;
         }
 
-        $parent = null;
+        $hydrated = $this->hydrateAttachmentForAcl($entity);
+
+        if ($hydrated === null) {
+            return false;
+        }
+
+        $entity = $hydrated;
 
         $parentType = $entity->getParentType();
         $parentId = $entity->getParentId() ?? $entity->getParent()?->getId();
@@ -101,6 +100,17 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         $hasParentType = is_string($parentType) && $parentType !== '';
         $hasRelatedId = is_string($relatedId) && $relatedId !== '';
         $hasRelatedType = is_string($relatedType) && $relatedType !== '';
+
+        if (
+            $relatedType === Settings::ENTITY_TYPE &&
+            $entity->getTargetField() === Settings::FIELD_COMPANY_LOGO &&
+            (!$hasParentType || $parentType === Settings::ENTITY_TYPE) &&
+            (!$hasParentId || $parentType === Settings::ENTITY_TYPE)
+        ) {
+            return true;
+        }
+
+        $parent = null;
 
         if (
             $user->isEffectiveAdmin() &&
@@ -156,6 +166,21 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                 return false;
             }
         } else {
+            if ($user->isEffectiveAdmin() && !$user->isPortal()) {
+                $creatorId = $this->resolveAttachmentCreatorId($entity);
+
+                if ($creatorId !== null && $creatorId !== $user->getId()) {
+                    $creator = $this->entityManager->getEntityById(User::ENTITY_TYPE, $creatorId);
+
+                    if (
+                        $creator === null ||
+                        (!$creator->isSystem() && !$this->aclManager->tryCheck($user, $creator, Table::ACTION_READ))
+                    ) {
+                        return false;
+                    }
+                }
+            }
+
             return $this->defaultAccessChecker->checkEntityRead($user, $entity, $data);
         }
 
@@ -204,6 +229,155 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         }
 
         return false;
+    }
+
+    public function checkEntityEdit(User $user, Entity $entity, ScopeData $data): bool
+    {
+        return $this->checkEntityModify($user, $entity, $data, Table::ACTION_EDIT);
+    }
+
+    public function checkEntityDelete(User $user, Entity $entity, ScopeData $data): bool
+    {
+        return $this->checkEntityModify($user, $entity, $data, Table::ACTION_DELETE);
+    }
+
+    /**
+     * @param Table::ACTION_EDIT|Table::ACTION_DELETE $action
+     */
+    private function checkEntityModify(User $user, Attachment $entity, ScopeData $data, string $action): bool
+    {
+        if ($user->isSuperAdmin() && $user->isEffectiveAdmin() && !$user->isPortal()) {
+            return true;
+        }
+
+        $hydrated = $this->hydrateAttachmentForAcl($entity);
+
+        if ($hydrated === null) {
+            return false;
+        }
+
+        $entity = $hydrated;
+
+        $baseAllowed = $action === Table::ACTION_EDIT
+            ? $this->defaultAccessChecker->checkEntityEdit($user, $entity, $data)
+            : $this->defaultAccessChecker->checkEntityDelete($user, $entity, $data);
+
+        if (!$baseAllowed) {
+            return false;
+        }
+
+        if (!$user->isEffectiveAdmin() || $user->isPortal()) {
+            return true;
+        }
+
+        $parentType = $entity->getParentType();
+        $parentId = $entity->getParentId() ?? $entity->getParent()?->getId();
+
+        $relatedType = $entity->getRelatedType();
+        $relatedId = $entity->getRelatedId() ?? $entity->getRelated()?->getId();
+
+        $hasParentId = is_string($parentId) && $parentId !== '';
+        $hasParentType = is_string($parentType) && $parentType !== '';
+        $hasRelatedId = is_string($relatedId) && $relatedId !== '';
+        $hasRelatedType = is_string($relatedType) && $relatedType !== '';
+
+        if (
+            ($parentType === Settings::ENTITY_TYPE || $relatedType === Settings::ENTITY_TYPE) &&
+            (!$hasParentType || $parentType === Settings::ENTITY_TYPE) &&
+            (!$hasParentId || $parentType === Settings::ENTITY_TYPE) &&
+            (!$hasRelatedType || $relatedType === Settings::ENTITY_TYPE) &&
+            (!$hasRelatedId || $relatedType === Settings::ENTITY_TYPE)
+        ) {
+            return true;
+        }
+
+        if (!$this->checkEntityRead($user, $entity, $data)) {
+            return false;
+        }
+
+        if ($hasParentId) {
+            if (!$hasParentType || !$this->isValidRdbEntityType($parentType)) {
+                return false;
+            }
+
+            $parent = $this->entityManager->getEntityById($parentType, $parentId);
+            $parentAction = $parent instanceof Note ? $action : Table::ACTION_EDIT;
+
+            if (!$parent || !$this->aclManager->tryCheck($user, $parent, $parentAction)) {
+                return false;
+            }
+
+            if ($hasRelatedId && ($relatedType !== $parentType || $relatedId !== $parentId)) {
+                if (!$hasRelatedType || !$this->isValidRdbEntityType($relatedType)) {
+                    return false;
+                }
+
+                $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+                $relatedAction = $related instanceof Note ? $action : Table::ACTION_EDIT;
+
+                if (!$related || !$this->aclManager->tryCheck($user, $related, $relatedAction)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if ($hasRelatedId) {
+            if (!$hasRelatedType || !$this->isValidRdbEntityType($relatedType)) {
+                return false;
+            }
+
+            $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+            $relatedAction = $related instanceof Note ? $action : Table::ACTION_EDIT;
+
+            return $related !== null && $this->aclManager->tryCheck($user, $related, $relatedAction);
+        }
+
+        $creatorId = $this->resolveAttachmentCreatorId($entity);
+
+        if ($creatorId !== null && $creatorId !== $user->getId()) {
+            $creator = $this->entityManager->getEntityById(User::ENTITY_TYPE, $creatorId);
+
+            if (
+                $creator === null ||
+                (!$creator->isSystem() && !$this->aclManager->tryCheck($user, $creator, Table::ACTION_EDIT))
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function hydrateAttachmentForAcl(Attachment $entity): ?Attachment
+    {
+        if (!$entity->hasId() || $entity->getId() === '') {
+            return $entity;
+        }
+
+        $needsReload = !$entity->has('parentId') ||
+            !$entity->has('parentType') ||
+            !$entity->has('relatedId') ||
+            !$entity->has('relatedType') ||
+            !$entity->has('field') ||
+            !$entity->has('role') ||
+            !$entity->has('createdById');
+
+        if (!$needsReload) {
+            return $entity;
+        }
+
+        $loaded = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $entity->getId());
+
+        return $loaded instanceof Attachment ? $loaded : null;
+    }
+
+    private function resolveAttachmentCreatorId(Attachment $entity): ?string
+    {
+        $creatorId = $entity->get('createdById');
+
+        return is_string($creatorId) && $creatorId !== '' ? $creatorId : null;
     }
 
     private function checkEntityReadNoteParent(User $user, Note $note, ?Attachment $attachment = null): bool

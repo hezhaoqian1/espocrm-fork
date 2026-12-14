@@ -311,7 +311,7 @@ class GlobalRecordService
                     return false;
                 }
             } elseif (!$this->isValidRdbEntityType(Email::ENTITY_TYPE)) {
-                if (!$this->isEffectiveCrmAdmin()) {
+                if (!$this->user->isSuperAdmin() || !$this->isEffectiveCrmAdmin()) {
                     return false;
                 }
             } else {
@@ -319,7 +319,7 @@ class GlobalRecordService
                     $email = $this->entityManager->getEntityById(Email::ENTITY_TYPE, $emailId);
 
                     if (!$email) {
-                        if (!$this->isEffectiveCrmAdmin()) {
+                        if (!$this->user->isSuperAdmin() || !$this->isEffectiveCrmAdmin()) {
                             return false;
                         }
 

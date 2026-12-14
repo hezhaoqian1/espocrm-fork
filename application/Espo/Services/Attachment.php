@@ -29,16 +29,30 @@
 
 namespace Espo\Services;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table as AclTable;
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\FieldProcessing\ListLoadProcessor;
+use Espo\Core\FieldProcessing\Loader\Params as FieldLoaderParams;
+use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\DeleteResult;
+use Espo\Core\Record\FindParams;
+use Espo\Core\Record\Select\ApplierClassNameListProvider;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Record\UpdateResult;
+use Espo\Core\Select\SearchParams;
+use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Entities\Attachment as AttachmentEntity;
+use Espo\Entities\User;
 use Espo\Hooks\Attachment\EmailModifiedBy;
+use Espo\ORM\EntityCollection;
+use Espo\ORM\Name\Attribute;
 use stdClass;
 
 /**
@@ -51,6 +65,167 @@ use stdClass;
  */
 class Attachment extends Record
 {
+    private const int ACL_FIND_BATCH_SIZE = 200;
+
+    /**
+     * Enforces per-entity `Acl\Attachment\AccessChecker::checkEntityRead()` on list queries
+     * for non-super-admins (since `selectDefs/Attachment` has no SQL ACL filter) while
+     * preserving accurate pagination and readable total counts without leaking hidden rows.
+     *
+     * @return RecordCollection<AttachmentEntity>
+     * @throws BadRequest
+     * @throws Forbidden
+     */
+    public function find(SearchParams $searchParams, ?FindParams $params = null): RecordCollection
+    {
+        if (
+            $this->user->isSuperAdmin() &&
+            $this->user->isEffectiveAdmin() &&
+            !$this->user->isPortal()
+        ) {
+            return parent::find($searchParams, $params);
+        }
+
+        if (!$this->acl->check($this->entityType, AclTable::ACTION_READ)) {
+            throw new ForbiddenSilent("No read access.");
+        }
+
+        if (!$params) {
+            $params = FindParams::create();
+        }
+
+        $disableCount = $params->noTotal() ||
+            $this->metadata->get(['entityDefs', $this->entityType, 'collection', 'countDisabled']);
+
+        $preparedSearchParams = $this->prepareSearchParams($searchParams);
+        $offset = max(0, $preparedSearchParams->getOffset() ?? 0);
+        $rawMaxSize = $preparedSearchParams->getMaxSize();
+        $maxSize = $rawMaxSize !== null ? max(0, $rawMaxSize) : null;
+
+        $batchSearchParams = $preparedSearchParams->withOffset(null)->withMaxSize(null);
+
+        $select = $batchSearchParams->getSelect();
+
+        if ($select !== null && $select !== [] && !in_array('*', $select, true)) {
+            $requiredAclAttrs = [
+                Attribute::ID,
+                'parentId',
+                'parentType',
+                'relatedId',
+                'relatedType',
+                'field',
+                'role',
+                'createdById',
+            ];
+            $batchSearchParams = $batchSearchParams->withSelect(
+                array_values(array_unique(array_merge($select, $requiredAclAttrs)))
+            );
+        }
+
+        $binding = BindingContainerBuilder::create()
+            ->bindInstance(User::class, $this->user)
+            ->bindInstance(Acl::class, $this->acl)
+            ->build();
+
+        $selectBuilder = $this->injectableFactory
+            ->createWithBinding(SelectBuilderFactory::class, $binding)
+            ->create();
+
+        $applierProvider = $this->injectableFactory->create(ApplierClassNameListProvider::class);
+
+        try {
+            $baseQueryBuilder = $selectBuilder
+                ->from($this->entityType)
+                ->withStrictAccessControl()
+                ->withSearchParams($batchSearchParams)
+                ->withAdditionalApplierClassNameList($applierProvider->get($this->entityType))
+                ->buildQueryBuilder();
+        } catch (Forbidden $e) {
+            // Mirror Core\Record\Service::find() contract: SelectBuilder Forbidden maps to BadRequest (400).
+            throw new BadRequest($e->getMessage(), 400, $e);
+        }
+
+        $baseQuery = $baseQueryBuilder->build();
+        $hasIdOrder = false;
+
+        foreach ($baseQuery->getOrder() as $orderItem) {
+            if ($orderItem->getExpression()->getValue() === Attribute::ID) {
+                $hasIdOrder = true;
+
+                break;
+            }
+        }
+
+        if (!$hasIdOrder) {
+            $baseQueryBuilder->order(Attribute::ID, 'ASC');
+        }
+
+        $listLoadProcessor = $this->injectableFactory->createWithBinding(ListLoadProcessor::class, $binding);
+        $loaderParams = new FieldLoaderParams();
+
+        if ($preparedSearchParams->getSelect()) {
+            $loaderParams = $loaderParams->withSelect($preparedSearchParams->getSelect());
+        }
+
+        $repository = $this->getRepository();
+        $scanOffset = 0;
+        $readableCount = 0;
+        $hasMore = false;
+        /** @var list<AttachmentEntity> $pageItems */
+        $pageItems = [];
+
+        while (true) {
+            $batchQuery = (clone $baseQueryBuilder)
+                ->limit($scanOffset, self::ACL_FIND_BATCH_SIZE)
+                ->build();
+
+            $batch = $repository->clone($batchQuery)->find();
+            $fetchedInBatch = 0;
+
+            foreach ($batch as $entity) {
+                $fetchedInBatch++;
+
+                if (!$this->acl->checkEntityRead($entity)) {
+                    continue;
+                }
+
+                if ($readableCount >= $offset) {
+                    if ($maxSize === null || count($pageItems) < $maxSize) {
+                        $listLoadProcessor->process($entity, $loaderParams);
+                        $this->prepareEntityForOutput($entity);
+                        $pageItems[] = $entity;
+                    } else {
+                        $hasMore = true;
+
+                        if ($disableCount) {
+                            break 2;
+                        }
+                    }
+                }
+
+                $readableCount++;
+            }
+
+            if ($fetchedInBatch < self::ACL_FIND_BATCH_SIZE) {
+                break;
+            }
+
+            $scanOffset += self::ACL_FIND_BATCH_SIZE;
+        }
+
+        /** @var EntityCollection<AttachmentEntity> $collection */
+        $collection = new EntityCollection($pageItems, $this->entityType);
+
+        if ($disableCount) {
+            return new RecordCollection(
+                $collection,
+                $hasMore ? RecordCollection::TOTAL_HAS_MORE : RecordCollection::TOTAL_HAS_NO_MORE
+            );
+        }
+
+        return RecordCollection::create($collection, $readableCount);
+    }
+
     /**
      * @throws BadRequest
      * @throws Forbidden

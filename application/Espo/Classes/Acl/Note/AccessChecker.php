@@ -492,15 +492,40 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
 
     private function canRegularAdminModifyNote(User $user, Note $entity, ScopeData $data): bool
     {
-        if (!$this->checkEntityRead($user, $entity, $data)) {
+        $hydrated = $entity;
+
+        if (
+            (
+                !$entity->has(Note::FIELD_TYPE) ||
+                !$entity->has('targetType') ||
+                !$entity->has('parentId') ||
+                !$entity->has('parentType') ||
+                !$entity->has('relatedId') ||
+                !$entity->has('relatedType') ||
+                !$entity->has('data') ||
+                !$entity->has('createdById')
+            ) &&
+            $entity->hasId() &&
+            $entity->getId() !== ''
+        ) {
+            $loaded = $this->entityManager->getEntityById(Note::ENTITY_TYPE, $entity->getId());
+
+            if (!$loaded instanceof Note) {
+                return false;
+            }
+
+            $hydrated = $loaded;
+        }
+
+        if (!$this->checkEntityRead($user, $hydrated, $data)) {
             return false;
         }
 
-        $parentId = $entity->getParentId();
-        $parentType = $entity->getParentType();
+        $parentId = $hydrated->getParentId();
+        $parentType = $hydrated->getParentType();
         $hasParent = is_string($parentId) && $parentId !== '' && is_string($parentType) && $parentType !== '';
-        $creatorId = $this->resolveCreatorId($entity);
-        $noteType = $entity->getType();
+        $creatorId = $this->resolveCreatorId($hydrated);
+        $noteType = $hydrated->getType();
         $isPostOrUnknownType = $noteType === null || $noteType === '' || $noteType === Note::TYPE_POST;
 
         if ($creatorId === null) {
@@ -523,26 +548,30 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             }
         }
 
-        if (
-            !$hasParent &&
-            $entity->getType() === Note::TYPE_POST &&
-            $entity->getTargetType() === Note::TARGET_USERS
-        ) {
-            $targetUserIds = $this->getAllTargetUserIds($entity);
+        if (!$hasParent && $isPostOrUnknownType) {
+            $targetType = $hydrated->getTargetType();
 
-            if ($targetUserIds === []) {
+            if (!is_string($targetType) || $targetType === '') {
                 return false;
             }
 
-            foreach ($targetUserIds as $targetUserId) {
-                if ($targetUserId === $user->getId()) {
-                    continue;
+            if ($targetType === Note::TARGET_USERS) {
+                $targetUserIds = $this->getAllTargetUserIds($hydrated);
+
+                if ($targetUserIds === []) {
+                    return false;
                 }
 
-                $targetUser = $this->entityManager->getEntityById(User::ENTITY_TYPE, $targetUserId);
+                foreach ($targetUserIds as $targetUserId) {
+                    if ($targetUserId === $user->getId()) {
+                        continue;
+                    }
 
-                if ($targetUser === null || !$this->aclManager->tryCheck($user, $targetUser, Table::ACTION_READ)) {
-                    return false;
+                    $targetUser = $this->entityManager->getEntityById(User::ENTITY_TYPE, $targetUserId);
+
+                    if ($targetUser === null || !$this->aclManager->tryCheck($user, $targetUser, Table::ACTION_READ)) {
+                        return false;
+                    }
                 }
             }
         }

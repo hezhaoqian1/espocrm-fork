@@ -305,6 +305,7 @@ class Wave208AuditFixesTest extends TestCase
         $regToRegNote = $this->createMock(Note::class);
         $regToRegNote->method('hasId')->willReturn(true);
         $regToRegNote->method('getId')->willReturn('note-reg-to-reg');
+        $regToRegNote->method('has')->willReturn(true);
         $regToRegNote->method('getType')->willReturn(Note::TYPE_POST);
         $regToRegNote->method('getData')->willReturn((object) []);
         $regToRegNote->method('getTargetType')->willReturn(Note::TARGET_USERS);

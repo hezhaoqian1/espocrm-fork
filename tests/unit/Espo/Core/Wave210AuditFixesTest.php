@@ -609,7 +609,7 @@ class Wave210AuditFixesTest extends TestCase
         $partialSaGlobalNote->method('getData')->willReturn((object) []);
         $partialSaGlobalNote->method('getTargetType')->willReturn(Note::TARGET_ALL);
         $partialSaGlobalNote->method('isGlobal')->willReturn(true);
-        $partialSaGlobalNote->method('has')->with('createdById')->willReturn(false);
+        $partialSaGlobalNote->method('has')->willReturnCallback(static fn (string $a): bool => $a !== 'createdById');
         $partialSaGlobalNote->method('getCreatedById')->willReturn(null);
 
         $this->assertFalse(

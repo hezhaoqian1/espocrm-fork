@@ -22,5 +22,14 @@
     ],
     "beforeDeleteHookClassNameList": [
         "Espo\\Classes\\RecordHooks\\Attachment\\BeforeDelete"
+    ],
+    "mandatoryAttributeList": [
+        "parentId",
+        "parentType",
+        "relatedId",
+        "relatedType",
+        "field",
+        "role",
+        "createdById"
     ]
 }

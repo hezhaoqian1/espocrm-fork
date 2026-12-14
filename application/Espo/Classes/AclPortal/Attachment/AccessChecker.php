@@ -76,14 +76,13 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
 
     public function checkEntityRead(User $user, Entity $entity, ScopeData $data): bool
     {
-        if (
-            $entity->getRelatedType() === Settings::ENTITY_TYPE &&
-            $entity->getTargetField() === Settings::FIELD_COMPANY_LOGO
-        ) {
-            return true;
+        $hydrated = $this->hydrateAttachmentForAcl($entity);
+
+        if ($hydrated === null) {
+            return false;
         }
 
-        $parent = null;
+        $entity = $hydrated;
 
         $parentType = $entity->getParentType();
         $parentId = $entity->getParentId() ?? $entity->getParent()?->getId();
@@ -95,6 +94,17 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         $hasParentType = is_string($parentType) && $parentType !== '';
         $hasRelatedId = is_string($relatedId) && $relatedId !== '';
         $hasRelatedType = is_string($relatedType) && $relatedType !== '';
+
+        if (
+            $relatedType === Settings::ENTITY_TYPE &&
+            $entity->getTargetField() === Settings::FIELD_COMPANY_LOGO &&
+            (!$hasParentType || $parentType === Settings::ENTITY_TYPE) &&
+            (!$hasParentId || $parentType === Settings::ENTITY_TYPE)
+        ) {
+            return true;
+        }
+
+        $parent = null;
 
         if (
             ($hasParentId && $hasRelatedType && !$hasRelatedId) ||
@@ -190,6 +200,29 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         }
 
         return false;
+    }
+
+    private function hydrateAttachmentForAcl(Attachment $entity): ?Attachment
+    {
+        if (!$entity->hasId() || $entity->getId() === '') {
+            return $entity;
+        }
+
+        $needsReload = !$entity->has('parentId') ||
+            !$entity->has('parentType') ||
+            !$entity->has('relatedId') ||
+            !$entity->has('relatedType') ||
+            !$entity->has('field') ||
+            !$entity->has('role') ||
+            !$entity->has('createdById');
+
+        if (!$needsReload) {
+            return $entity;
+        }
+
+        $loaded = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $entity->getId());
+
+        return $loaded instanceof Attachment ? $loaded : null;
     }
 
     private function checkEntityReadNoteParent(User $user, Note $note, ?Attachment $attachment = null): bool

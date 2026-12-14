@@ -1716,6 +1716,25 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             ? 'portalAccessControlFilterResolverClassName'
             : 'accessControlFilterResolverClassName';
         $allFilterKey = $isPortalAcl ? 'portalAll' : 'all';
+        $levelFilterKeyMap = $isPortalAcl
+            ? [
+                Table::LEVEL_ALL => 'portalAll',
+                Table::LEVEL_OWN => 'portalOnlyOwn',
+                PortalTable::LEVEL_ACCOUNT => 'portalOnlyAccount',
+                PortalTable::LEVEL_CONTACT => 'portalOnlyContact',
+            ]
+            : [
+                Table::LEVEL_ALL => 'all',
+                Table::LEVEL_TEAM => 'onlyTeam',
+                Table::LEVEL_OWN => 'onlyOwn',
+            ];
+        // Exact built-in CRM checkers whose checkEntityRead() delegates LEVEL_ALL directly to DefaultAccessChecker (always true).
+        // Never skip by scope name alone so custom AccessChecker overrides on Meeting/Call/MassEmail still route to Rest.
+        $sqlParityLevelAllCheckerMap = [
+            'Meeting' => 'Espo\\Modules\\Crm\\Classes\\Acl\\Meeting\\AccessChecker',
+            'Call' => 'Espo\\Modules\\Crm\\Classes\\Acl\\Call\\AccessChecker',
+            'MassEmail' => 'Espo\\Modules\\Crm\\Classes\\Acl\\MassEmail\\AccessChecker',
+        ];
 
         foreach ($scopes as $scope => $item) {
             if (
@@ -1739,7 +1758,14 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 continue;
             }
 
-            if ($level !== Table::LEVEL_NO && $level !== Table::LEVEL_ALL) {
+            $checkerClass = $this->metadata->get(['aclDefs', $scope, $checkerKey]);
+
+            if (
+                !$isPortalAcl &&
+                $level === Table::LEVEL_ALL &&
+                isset($sqlParityLevelAllCheckerMap[$scope]) &&
+                $checkerClass === $sqlParityLevelAllCheckerMap[$scope]
+            ) {
                 continue;
             }
 
@@ -1748,12 +1774,14 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             }
 
             $filterMap = $this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap']);
+            $levelFilterKey = $levelFilterKeyMap[$level] ?? null;
             $hasLevelSqlFilter = is_array($filterMap) && (
-                !empty($filterMap[$allFilterKey]) ||
-                ($level === Table::LEVEL_ALL && !empty($filterMap['mandatory']))
+                ($levelFilterKey !== null && !empty($filterMap[$levelFilterKey])) ||
+                ($level === Table::LEVEL_NO && !empty($filterMap[$allFilterKey])) ||
+                ($level !== Table::LEVEL_NO && !empty($filterMap['mandatory']))
             );
 
-            if (!$hasLevelSqlFilter && $this->metadata->get(['aclDefs', $scope, $checkerKey])) {
+            if (!$hasLevelSqlFilter && $checkerClass) {
                 $phpOnly[] = $scope;
             }
         }
@@ -1927,7 +1955,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
     private function shouldPartitionUnsafeEmailNoteData(User $user): bool
     {
-        if ($user->isEffectiveAdmin() && !$user->isPortal()) {
+        if ($user->isSuperAdmin() && $user->isEffectiveAdmin() && !$user->isPortal()) {
             return false;
         }
 
@@ -2354,6 +2382,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
         // Branch 2: parented Note requiring live parent existence + ACTION_READ (+ ACTION_STREAM for non-admins).
         $scopes = $this->metadata->get('scopes', []);
+        $phpOnlyScopeMap = array_fill_keys($this->getPhpOnlyRestrictedScopes($user), true);
 
         if (is_array($scopes)) {
             foreach ($scopes as $scope => $item) {
@@ -2362,7 +2391,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                     !is_array($item) ||
                     empty($item['entity']) ||
                     !empty($item['skipRebuild']) ||
-                    $scope === Note::ENTITY_TYPE
+                    $scope === Note::ENTITY_TYPE ||
+                    isset($phpOnlyScopeMap[$scope])
                 ) {
                     continue;
                 }
@@ -2398,7 +2428,17 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                     continue;
                 }
 
-                if ($readLevel === Table::LEVEL_NO || (!$isRegularAdmin && $streamLevel === Table::LEVEL_NO)) {
+                // Boolean / non-level ACL scopes (e.g. Import, Webhook) use ScopeData::fromRaw(true),
+                // where canReadScope() is true while getLevel(ACTION_READ) returns LEVEL_NO.
+                $scopeAclMode = $user->isPortal()
+                    ? ($item['aclPortal'] ?? $item['acl'] ?? null)
+                    : ($item['acl'] ?? null);
+                $isBooleanScope = in_array($scopeAclMode, ['boolean', false, null], true);
+
+                if (
+                    (!$isBooleanScope && $readLevel === Table::LEVEL_NO) ||
+                    (!$isRegularAdmin && !$isBooleanScope && $streamLevel === Table::LEVEL_NO)
+                ) {
                     continue;
                 }
 
@@ -2411,7 +2451,12 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                     ),
                 ];
 
-                if (!$isRegularAdmin && $streamLevel !== Table::LEVEL_ALL && $streamLevel !== $readLevel) {
+                if (
+                    !$isRegularAdmin &&
+                    !$isBooleanScope &&
+                    $streamLevel !== Table::LEVEL_ALL &&
+                    $streamLevel !== $readLevel
+                ) {
                     $streamSubQuery = $this->buildStreamableEntityIdSubQuery($scope, $user, $streamLevel);
 
                     if ($streamSubQuery === null) {
