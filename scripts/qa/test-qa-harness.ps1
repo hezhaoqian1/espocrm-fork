@@ -1667,9 +1667,9 @@ try {
         # Run Initialize-VcUnitWorkDir in a clean child scope bound to $fakeRepo
         $fnInvokeGit = Get-AstFunctionDefinition -ScriptPath $vcPath -FunctionName 'Invoke-VcGit'
         $fnExportBlob = Get-AstFunctionDefinition -ScriptPath $vcPath -FunctionName 'Export-VcGitBlob'
-        $fnTestObj = Get-AstFunctionDefinition -ScriptPath $vcPath -FunctionName 'Test-VcGitObjectExists'
+        $fnObjType = Get-AstFunctionDefinition -ScriptPath $vcPath -FunctionName 'Get-VcGitObjectType'
         $fnInitUnit = Get-AstFunctionDefinition -ScriptPath $vcPath -FunctionName 'Initialize-VcUnitWorkDir'
-        if ($null -eq $fnInvokeGit -or $null -eq $fnExportBlob -or $null -eq $fnTestObj -or $null -eq $fnInitUnit) {
+        if ($null -eq $fnInvokeGit -or $null -eq $fnExportBlob -or $null -eq $fnObjType -or $null -eq $fnInitUnit) {
             throw 'Required verify-change.ps1 unit-workdir helper functions not found.'
         }
 
@@ -1678,7 +1678,7 @@ try {
             function Write-VcLog { param([string]$Message, [string]$Color = 'White') }
             Invoke-Expression $fnInvokeGit.Extent.Text
             Invoke-Expression $fnExportBlob.Extent.Text
-            Invoke-Expression $fnTestObj.Extent.Text
+            Invoke-Expression $fnObjType.Extent.Text
             Invoke-Expression $fnInitUnit.Extent.Text
             Initialize-VcUnitWorkDir `
                 -PackageSourceDir $fakePkg `
@@ -3856,17 +3856,17 @@ try {
         $vcPath30 = Join-Path $PSScriptRoot 'verify-change.ps1'
         $fnVcGit30 = Get-AstFunctionDefinition -ScriptPath $vcPath30 -FunctionName 'Invoke-VcGit'
         $fnVcBlob30 = Get-AstFunctionDefinition -ScriptPath $vcPath30 -FunctionName 'Export-VcGitBlob'
-        $fnVcExists30 = Get-AstFunctionDefinition -ScriptPath $vcPath30 -FunctionName 'Test-VcGitObjectExists'
+        $fnVcObjType30 = Get-AstFunctionDefinition -ScriptPath $vcPath30 -FunctionName 'Get-VcGitObjectType'
         $fnVcInitUnit30 = Get-AstFunctionDefinition -ScriptPath $vcPath30 -FunctionName 'Initialize-VcUnitWorkDir'
 
         $vcPhpunitSynced = $false
-        if ($null -ne $fnVcGit30 -and $null -ne $fnVcBlob30 -and $null -ne $fnVcExists30 -and $null -ne $fnVcInitUnit30) {
+        if ($null -ne $fnVcGit30 -and $null -ne $fnVcBlob30 -and $null -ne $fnVcObjType30 -and $null -ne $fnVcInitUnit30) {
             $vcPhpunitSynced = & {
                 $repoRoot = $fakeRepo30
                 function Write-VcLog { param([string]$Message, [string]$Color = 'White') }
                 Invoke-Expression $fnVcGit30.Extent.Text
                 Invoke-Expression $fnVcBlob30.Extent.Text
-                Invoke-Expression $fnVcExists30.Extent.Text
+                Invoke-Expression $fnVcObjType30.Extent.Text
                 Invoke-Expression $fnVcInitUnit30.Extent.Text
                 Initialize-VcUnitWorkDir `
                     -PackageSourceDir $fakePkg30 `
@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -6038,15 +6038,15 @@ try {
 
             $fnVcGit38 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Invoke-VcGit'
             $fnVcBlob38 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Export-VcGitBlob'
-            $fnVcObj38 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Test-VcGitObjectExists'
+            $fnVcObjType38 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Get-VcGitObjectType'
             $fnVcBuildOvl38 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Build-VcOverlayPackage'
-            if ($fnVcGit38 -and $fnVcBlob38 -and $fnVcObj38 -and $fnVcBuildOvl38) {
+            if ($fnVcGit38 -and $fnVcBlob38 -and $fnVcObjType38 -and $fnVcBuildOvl38) {
                 $ovlTest38 = & {
                     $repoRoot = $ovlRepo38
                     function Write-VcLog { param([string]$Message, [string]$Color = 'White') }
                     Invoke-Expression $fnVcGit38.Extent.Text
                     Invoke-Expression $fnVcBlob38.Extent.Text
-                    Invoke-Expression $fnVcObj38.Extent.Text
+                    Invoke-Expression $fnVcObjType38.Extent.Text
                     Invoke-Expression $fnVcBuildOvl38.Extent.Text
 
                     # Case A: RefSha != HeadSha on clean tree -> must write isOverlay=true, overlay public/ & index.php, & fail -RejectOverlay
@@ -30110,6 +30110,516 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T116-AUDIT-8301' -Name 'AUDIT-8301 Q83-01..Q83-03 Scripts Fail-Closed Hardening' -Passed $false -Detail $_.Exception.Message
+}
+
+# T117-AUDIT-8401:
+#   Q84T-01: generate-report.ps1 redacts secrets via Protect-QaSecretText (incl. optional -RedactSecrets, -Command, JUnit failure message/trace, EspoCRM log tails loaded via Get-QaLogTailSafe, parseErrors, and proof outputExcerpts).
+#   Q84T-02: verify-change.ps1 redacts secrets in Write-VcLog, Invoke-VcLiveBugReproOnPackage (runner-output.log & thrown excerpts), and Failure Details Markdown rendered via dynamic backtick fence helper Append-VcMdCodeBlock.
+#   Q84T-03: verify-change.ps1 Build-VcOverlayPackage and Initialize-VcUnitWorkDir check Get-VcGitObjectType == 'blob' (never Test-VcGitObjectExists / cat-file -e) so git tree/submodule collisions cannot overwrite files with tree listings.
+#   Q84T-04: router.php blocks public/ dotfiles & .phtml/.phar/.inc (403), rejects /client/test.php/ trailing-slash 403 bypass, and suppresses error response bodies on HEAD requests while preserving safe static serving.
+#   Q84T-05: docs/QA.md aligns on 117 T1..T117.
+try {
+    $t117Dir = Join-Path $defaults.TmpRoot ("qa-harness-t117-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t117Dir -Force | Out-Null
+    try {
+        # Q84T-01: generate-report.ps1 full secret redaction + Get-QaLogTailSafe
+        $q84t01Fail = [System.Collections.Generic.List[string]]::new()
+        $grPath117 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $grAst117 = Parse-PowerShellAst -ScriptPath $grPath117
+        $grCallsRedact = @($grAst117.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Protect-QaSecretText'
+        }, $true)).Count -gt 0
+        $grCallsLogTail = @($grAst117.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-QaLogTailSafe'
+        }, $true)).Count -gt 0
+        if (-not $grCallsRedact) { $q84t01Fail.Add('generate-report-missing-Protect-QaSecretText') }
+        if (-not $grCallsLogTail) { $q84t01Fail.Add('generate-report-missing-Get-QaLogTailSafe') }
+
+        $grJunit117 = Join-Path $t117Dir 'fail117.xml'
+        $grLogDir117 = Join-Path $t117Dir 'logs'
+        New-Item -ItemType Directory -Path $grLogDir117 -Force | Out-Null
+        $grLogFile117 = Join-Path $grLogDir117 'espo-117.log'
+        $grProof117 = Join-Path $t117Dir 'proof117.json'
+        $grSmoke117 = Join-Path $t117Dir 'smoke117.json'
+        $grOut117 = Join-Path $t117Dir 'report117.md'
+        $grOutTail1 = Join-Path $t117Dir 'report117-tail1.md'
+
+        $xml117 = @'
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="Q84SecretSuite" tests="1" assertions="1" errors="0" failures="1" skipped="0" time="0.10">
+    <testcase name="testSecretLeak" class="Q84SecretSuite" time="0.10">
+      <failure type="AssertionFailedError">Authorization: Bearer SECRET_BEARER_999 ESPO_QA_DB_PASSWORD=DbPassSecret42! --db-password=CliDbSecret77 {"password":"JsonPass88"} CustomLitSec84!</failure>
+    </testcase>
+  </testsuite>
+</testsuites>
+'@
+        [System.IO.File]::WriteAllText($grJunit117, $xml117, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($grLogFile117, "ERROR Espo-Authorization: dXNlcjpzZWNyZXQ= mysql://root:UriSecret55@127.0.0.1:3307/db`n", [System.Text.UTF8Encoding]::new($false))
+        $proofObj117 = [ordered]@{
+            fixCommit = '1111111111111111111111111111111111111111'
+            fixShortSha = '1111111111'
+            fixSubject = 'fix: test proof'
+            parentCommit = '0000000000000000000000000000000000000000'
+            testPath = 'tests/unit/ExampleTest.php'
+            filter = ''
+            repeatFixed = 1
+            allowUnfixedError = $false
+            expectedErrorPattern = ''
+            touchedApplicationFiles = @('application/Espo/Core/Example.php')
+            verified = $true
+            unfixed = [ordered]@{
+                exitCode = 1; total = 1; passed = 0; failed = 1; errors = 0; skipped = 0; durationSec = 0.2
+                parseError = $false; testCountParity = $true; actualFailed = $true; expectedFailure = $true
+                failures = @([ordered]@{ test = 'ExampleTest::testA'; type = 'Failure'; message = 'fail' })
+                outputExcerpt = 'Authorization: Bearer ProofToken99!'
+            }
+            fixed = [ordered]@{
+                allPassed = $true; deterministic = $true
+                runs = @([ordered]@{
+                    run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1
+                    parseError = $false; signature = '1:1:0:0:0|ExampleTest::testA=PASS'
+                    testOutcomes = @([ordered]@{ test = 'ExampleTest::testA'; status = 'PASS' })
+                })
+                outputExcerpt = 'OK Authorization: Bearer ProofFixedTok88!'
+            }
+        }
+        [System.IO.File]::WriteAllText($grProof117, ($proofObj117 | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))
+        $smokeObj117 = [ordered]@{
+            installed = $true
+            version = '10.1.4'
+            adminUserId = '1'
+            elapsedMs = 42
+            httpProbes = @(
+                [ordered]@{
+                    name = 'probe-url-sec'
+                    url = 'http://admin:UrlSecret117!@127.0.0.1:8081/api/v1/App/user'
+                    statusCode = 200
+                    expected = '200'
+                    ok = $true
+                }
+            )
+        }
+        [System.IO.File]::WriteAllText($grSmoke117, ($smokeObj117 | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+
+        # Direct Get-QaLogTailSafe trailing-newline boundary check (TailLines=1 on newline-terminated single-line log)
+        $tail1Direct = Get-QaLogTailSafe -Path $grLogFile117 -TailLines 1
+        if ([string]::IsNullOrWhiteSpace($tail1Direct) -or -not $tail1Direct.Contains('Espo-Authorization')) {
+            $q84t01Fail.Add("Get-QaLogTailSafe-tail1-dropped-line(got='$tail1Direct')")
+        }
+
+        $grHasRedactParam = @($grAst117.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.ParameterAst] -and
+            $n.Name.VariablePath.UserPath -eq 'RedactSecrets'
+        }, $true)).Count -gt 0
+        if (-not $grHasRedactParam) { $q84t01Fail.Add('generate-report-missing-RedactSecrets-param') }
+
+        $grCmdArgs = @{
+            JunitFiles = @($grJunit117)
+            OutputPath = $grOut117
+            Command = 'run-regression.ps1 -DbPassword CmdDbSecret11! -AdminPassword CmdAdmSecret22!'
+            LogDir = $grLogDir117
+            ProofJson = @($grProof117)
+            InstallSmokeJson = $grSmoke117
+        }
+        if ($grHasRedactParam) {
+            $grCmdArgs['RedactSecrets'] = @('CustomLitSec84!')
+        }
+        try {
+            & $grPath117 @grCmdArgs *>&1 | Out-Null
+            if (-not (Test-Path -LiteralPath $grOut117 -PathType Leaf)) {
+                $q84t01Fail.Add('generate-report-did-not-write-output')
+            }
+            else {
+                $md117 = Get-Content -LiteralPath $grOut117 -Raw -Encoding UTF8
+                if ($md117 -notmatch '<REDACTED>') {
+                    $q84t01Fail.Add('generate-report-missing-REDACTED-marker')
+                }
+                if ($md117 -notmatch 'Commit-Gate Proof' -or $md117 -match '(?m)^> Error:') {
+                    $q84t01Fail.Add('generate-report-proof-section-did-not-render-cleanly')
+                }
+                foreach ($rawSec in @(
+                    'CmdDbSecret11!', 'CmdAdmSecret22!', 'SECRET_BEARER_999', 'DbPassSecret42!',
+                    'CliDbSecret77', 'JsonPass88', 'dXNlcjpzZWNyZXQ=', 'UriSecret55',
+                    'ProofToken99!', 'ProofFixedTok88!', 'CustomLitSec84!', 'UrlSecret117!'
+                )) {
+                    if ($md117.Contains($rawSec)) {
+                        $q84t01Fail.Add("generate-report-leaked-$rawSec")
+                    }
+                }
+            }
+            # Verify -LogTailLines 1 on a newline-terminated single-line log does NOT render '(empty log file)'
+            $grCmdTail1 = @{
+                JunitFiles = @($grJunit117)
+                OutputPath = $grOutTail1
+                LogDir = $grLogDir117
+                LogTailLines = 1
+            }
+            if ($grHasRedactParam) { $grCmdTail1['RedactSecrets'] = @('CustomLitSec84!') }
+            & $grPath117 @grCmdTail1 *>&1 | Out-Null
+            $mdTail1 = if (Test-Path -LiteralPath $grOutTail1 -PathType Leaf) { Get-Content -LiteralPath $grOutTail1 -Raw -Encoding UTF8 } else { '' }
+            if ($mdTail1 -match '\(empty log file\)' -or $mdTail1 -notmatch 'Espo-Authorization' -or $mdTail1.Contains('UriSecret55')) {
+                $q84t01Fail.Add('generate-report-logtail1-dropped-or-leaked')
+            }
+        }
+        catch {
+            $q84t01Fail.Add("generate-report-threw($($_.Exception.Message))")
+        }
+        $q84t01Ok = ($q84t01Fail.Count -eq 0)
+
+        # Q84T-02: verify-change.ps1 secret redaction (Write-VcLog, Invoke-VcLiveBugReproOnPackage, Failure Details) + dynamic fence Append-VcMdCodeBlock
+        $q84t02Fail = [System.Collections.Generic.List[string]]::new()
+        $vcPath117 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $vcAst117 = Parse-PowerShellAst -ScriptPath $vcPath117
+        $fnWriteVcLog117 = Get-AstFunctionDefinition -ScriptPath $vcPath117 -FunctionName 'Write-VcLog'
+        if ($null -eq $fnWriteVcLog117) {
+            $q84t02Fail.Add('missing-Write-VcLog')
+        }
+        else {
+            $wvlCallsRedact = @($fnWriteVcLog117.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Protect-QaSecretText'
+            }, $true)).Count -gt 0
+            if (-not $wvlCallsRedact) {
+                $q84t02Fail.Add('Write-VcLog-missing-Protect-QaSecretText')
+            }
+            else {
+                $vcLogFile117 = Join-Path $t117Dir 'vc-console-117.log'
+                & {
+                    Set-StrictMode -Version Latest
+                    $consoleLogPath = $vcLogFile117
+                    $DbPassword = 'VcDbSecret117!'
+                    $vcRedactSecrets = @($DbPassword, 'QaRepro123!')
+                    . ([scriptblock]::Create($fnWriteVcLog117.Extent.Text))
+                    Write-VcLog -Message "Failed with VcDbSecret117! and QaRepro123! and Authorization: Bearer VcTok117!" -Color 'Yellow'
+                } *>&1 | Out-Null
+                $vcLogTxt = if (Test-Path -LiteralPath $vcLogFile117) { Get-Content -LiteralPath $vcLogFile117 -Raw -Encoding UTF8 } else { '' }
+                foreach ($leak in @('VcDbSecret117!', 'QaRepro123!', 'VcTok117!')) {
+                    if ($vcLogTxt.Contains($leak)) { $q84t02Fail.Add("Write-VcLog-leaked-$leak") }
+                }
+                if ($vcLogTxt -notmatch '<REDACTED>') { $q84t02Fail.Add('Write-VcLog-missing-REDACTED') }
+
+                # Standalone StrictMode check: Write-VcLog without $vcRedactSecrets set must NOT throw
+                $vcLogNoVar117 = Join-Path $t117Dir 'vc-console-novar-117.log'
+                try {
+                    & {
+                        Set-StrictMode -Version Latest
+                        $consoleLogPath = $vcLogNoVar117
+                        . ([scriptblock]::Create($fnWriteVcLog117.Extent.Text))
+                        Write-VcLog -Message 'Authorization: Bearer StandaloneTok117!' -Color 'Yellow'
+                    } *>&1 | Out-Null
+                    $vcNoVarTxt = Get-Content -LiteralPath $vcLogNoVar117 -Raw -Encoding UTF8
+                    if ($vcNoVarTxt.Contains('StandaloneTok117!') -or $vcNoVarTxt -notmatch '<REDACTED>') {
+                        $q84t02Fail.Add('Write-VcLog-standalone-failed-to-redact')
+                    }
+                }
+                catch {
+                    $q84t02Fail.Add("Write-VcLog-standalone-threw($($_.Exception.Message))")
+                }
+            }
+        }
+        $fnLiveVc117 = Get-AstFunctionDefinition -ScriptPath $vcPath117 -FunctionName 'Invoke-VcLiveBugReproOnPackage'
+        if ($null -eq $fnLiveVc117) {
+            $q84t02Fail.Add('missing-Invoke-VcLiveBugReproOnPackage')
+        }
+        else {
+            $liveRedactCalls = @($fnLiveVc117.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Protect-QaSecretText'
+            }, $true)).Count
+            if ($liveRedactCalls -lt 2) {
+                $q84t02Fail.Add("Invoke-VcLiveBugReproOnPackage-missing-Protect-QaSecretText(count=$liveRedactCalls)")
+            }
+            # Runtime redaction check under StrictMode without $vcRedactSecrets defined
+            $liveApp117 = Join-Path $t117Dir 'live-redact-117'
+            $livePkg117 = Join-Path $liveApp117 'pkg'
+            $liveSnap117 = Join-Path $liveApp117 'snap'
+            $liveStub117 = Join-Path $liveApp117 'stub-live-117.php'
+            New-Item -ItemType Directory -Path $livePkg117 -Force | Out-Null
+            [System.IO.File]::WriteAllText($liveStub117, @'
+<?php
+fwrite(STDERR, "PHP Fatal error: failed with LiveDbPass117! QaRepro123! Authorization: Bearer LiveTok117!\n");
+exit(1);
+'@, [System.Text.UTF8Encoding]::new($false))
+            try {
+                $liveErrMsg117 = [string](& {
+                    Set-StrictMode -Version Latest
+                    $repoRoot = $liveApp117
+                    $ReproDbName = 'espocrm_qa_repro_t117'
+                    $DbHost = '127.0.0.1'; $DbPort = 3307; $DbUser = 'root'; $DbPassword = 'LiveDbPass117!'
+                    function Reset-QaDatabase { param($Toolchain, $DatabaseName, $DbHost, $DbPort, $DbUser, $DbPassword) }
+                    function Remove-QaDirectorySafe { param([string]$Path) if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue } }
+                    function Invoke-QaRobocopy { param([string]$SourceDir, [string]$DestinationDir, [switch]$Mirror) New-Item -ItemType Directory -Path $DestinationDir -Force | Out-Null }
+                    . ([scriptblock]::Create($fnLiveVc117.Extent.Text))
+                    try {
+                        $null = Invoke-VcLiveBugReproOnPackage -RefLabel 't117' -PackageDirPath $livePkg117 -BugIds @('BUG-01') -ToolchainObj ([PSCustomObject]@{ PhpBin = $toolchain.PhpBin }) -VerifyLiveScript $liveStub117 -RunTag 'r117' -LogSnapshotDir $liveSnap117
+                        return ''
+                    }
+                    catch {
+                        return [string]$_.Exception.Message
+                    }
+                })
+                if ([string]::IsNullOrWhiteSpace($liveErrMsg117)) {
+                    $q84t02Fail.Add('Invoke-VcLive-did-not-throw-on-fatal-stderr')
+                }
+                $runnerLog117 = Join-Path $liveSnap117 'runner-output.log'
+                $runnerLogTxt117 = if (Test-Path -LiteralPath $runnerLog117 -PathType Leaf) { Get-Content -LiteralPath $runnerLog117 -Raw -Encoding UTF8 } else { '' }
+                foreach ($lk in @('LiveDbPass117!', 'QaRepro123!', 'LiveTok117!')) {
+                    if ($liveErrMsg117.Contains($lk)) { $q84t02Fail.Add("Invoke-VcLive-exception-leaked-$lk") }
+                    if ($runnerLogTxt117.Contains($lk)) { $q84t02Fail.Add("Invoke-VcLive-runner-log-leaked-$lk") }
+                }
+                if ($liveErrMsg117 -notmatch '<REDACTED>' -or $runnerLogTxt117 -notmatch '<REDACTED>') {
+                    $q84t02Fail.Add('Invoke-VcLive-missing-REDACTED-in-exception-or-runner-log')
+                }
+            }
+            catch {
+                $q84t02Fail.Add("Invoke-VcLive-runtime-threw($($_.Exception.Message))")
+            }
+        }
+        $fnRedFail117 = Get-AstFunctionDefinition -ScriptPath $vcPath117 -FunctionName 'Protect-VcFailureEntries'
+        if ($null -eq $fnRedFail117) {
+            $q84t02Fail.Add('verify-change-missing-Protect-VcFailureEntries')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnRedFail117.Extent.Text))
+                $redOut117 = @(Protect-VcFailureEntries -Entries @(
+                    [PSCustomObject]@{ test = 'T::a'; kind = 'failure'; type = 'Err'; message = 'SecretFail117! Authorization: Bearer JsonTok117!' }
+                ) -Secrets @('SecretFail117!'))
+                $redMsg117 = if ($redOut117.Count -eq 1) { [string]$redOut117[0].message } else { '' }
+                if ($redMsg117.Contains('SecretFail117!') -or $redMsg117.Contains('JsonTok117!') -or $redMsg117 -notmatch '<REDACTED>') {
+                    $q84t02Fail.Add("Protect-VcFailureEntries-failed(msg=$redMsg117)")
+                }
+            }
+        }
+        $fnParVc117 = Get-AstFunctionDefinition -ScriptPath $vcPath117 -FunctionName 'Invoke-VcIntegrationParallel'
+        $parRedactCalls117 = if ($null -ne $fnParVc117) {
+            @($fnParVc117.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Protect-QaSecretText'
+            }, $true)).Count
+        } else { 0 }
+        if ($parRedactCalls117 -lt 2) {
+            $q84t02Fail.Add("Invoke-VcIntegrationParallel-missing-worker-log-redaction(count=$parRedactCalls117)")
+        }
+        $vcRedactsBaseFail117 = @($vcAst117.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+            $n.Left.Extent.Text -eq '$explicitReproResult.BaseFailures' -and
+            $n.Right.Extent.Text -match 'Protect-VcFailureEntries'
+        }, $true)).Count -gt 0
+        $vcRedactsLiveActual117 = @($vcAst117.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+            ($n.Left.Extent.Text -in @('$lr.BaseActual', '$lr.TargetActual')) -and
+            $n.Right.Extent.Text -match 'Protect-QaSecretText'
+        }, $true)).Count -ge 2
+        if (-not $vcRedactsBaseFail117) { $q84t02Fail.Add('verify-change-missing-BaseFailures-redaction') }
+        if (-not $vcRedactsLiveActual117) { $q84t02Fail.Add('verify-change-missing-liveBugCompare-actual-redaction') }
+        $fnFenceVc117 = Get-AstFunctionDefinition -ScriptPath $vcPath117 -FunctionName 'Append-VcMdCodeBlock'
+        if ($null -eq $fnFenceVc117) {
+            $q84t02Fail.Add('verify-change-missing-Append-VcMdCodeBlock')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnFenceVc117.Extent.Text))
+                $sb117 = [System.Text.StringBuilder]::new()
+                $fenceInput117 = 'Expected ````json' + "`n" + '{"ok":1}' + "`n" + '```` end'
+                Append-VcMdCodeBlock -Builder $sb117 -Language 'text' -Text $fenceInput117
+                $rendered117 = $sb117.ToString()
+                if ($rendered117 -notmatch '(?m)^`````text\r?$') {
+                    $q84t02Fail.Add("Append-VcMdCodeBlock-did-not-widen-fence(out=$rendered117)")
+                }
+            }
+        }
+        $vcHasHardcodedFence = @($vcAst117.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -ceq '```text'
+        }, $true)).Count -gt 0
+        if ($vcHasHardcodedFence) { $q84t02Fail.Add('verify-change-still-has-hardcoded-triple-backtick-fence') }
+        $q84t02Ok = ($q84t02Fail.Count -eq 0)
+
+        # Q84T-03: verify-change.ps1 Build-VcOverlayPackage & Initialize-VcUnitWorkDir strict blob check (no cat-file -e)
+        $q84t03Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($fnName117 in @('Build-VcOverlayPackage', 'Initialize-VcUnitWorkDir')) {
+            $fnObj117 = Get-AstFunctionDefinition -ScriptPath $vcPath117 -FunctionName $fnName117
+            if ($null -eq $fnObj117) {
+                $q84t03Fail.Add("missing-$fnName117")
+            }
+            else {
+                $usesCatFileE = @($fnObj117.FindAll({
+                    param($n)
+                    $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Test-VcGitObjectExists'
+                }, $true)).Count -gt 0
+                $usesObjType = @($fnObj117.FindAll({
+                    param($n)
+                    $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-VcGitObjectType'
+                }, $true)).Count -gt 0
+                if ($usesCatFileE) { $q84t03Fail.Add("$fnName117-still-uses-Test-VcGitObjectExists") }
+                if (-not $usesObjType) { $q84t03Fail.Add("$fnName117-missing-Get-VcGitObjectType-blob-guard") }
+            }
+        }
+        # Runtime tree-vs-file collision test on real temp git repo:
+        # In HEAD, application/sub and tests/unit/sub are directories (git 'tree' objects); in the dirty working tree,
+        # they are replaced by files. Get-VcGitObjectType must return 'tree' (!= 'blob') so Build-VcOverlayPackage and
+        # Initialize-VcUnitWorkDir never write `tree <sha>:` listings as file contents.
+        $treeRepo117 = Join-Path $t117Dir 'tree-collide-repo'
+        $treeBasePkg117 = Join-Path $t117Dir 'tree-base-pkg'
+        $treeOvlDest117 = Join-Path $t117Dir 'tree-ovl-dest'
+        $treeUnitDest117 = Join-Path $t117Dir 'tree-unit-dest'
+        New-Item -ItemType Directory -Path (Join-Path $treeRepo117 'application\sub'), (Join-Path $treeRepo117 'tests\unit\sub'), (Join-Path $treeBasePkg117 'application') -Force | Out-Null
+        $prevNTree117 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $null = & git -C $treeRepo117 init -q 2>&1
+            $null = & git -C $treeRepo117 config user.email 'qa@test.local' 2>&1
+            $null = & git -C $treeRepo117 config user.name 'QA' 2>&1
+            [System.IO.File]::WriteAllText((Join-Path $treeRepo117 'application\sub\a.php'), "<?php // A`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $treeRepo117 'tests\unit\sub\BTest.php'), "<?php // B`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $treeRepo117 'phpunit.xml'), "<phpunit/>`n", [System.Text.UTF8Encoding]::new($false))
+            $null = & git -C $treeRepo117 add -A 2>&1
+            $null = & git -C $treeRepo117 commit -q -m 'init' 2>&1
+            $treeSha117 = ((& git -C $treeRepo117 rev-parse HEAD 2>&1) -join '').Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNTree117 }
+        # Replace directories with dirty leaf files in working tree and base package
+        Remove-Item -LiteralPath (Join-Path $treeRepo117 'application\sub') -Recurse -Force
+        Remove-Item -LiteralPath (Join-Path $treeRepo117 'tests\unit\sub') -Recurse -Force
+        [System.IO.File]::WriteAllText((Join-Path $treeRepo117 'application\sub'), "DIRTY_FILE_APP`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $treeRepo117 'tests\unit\sub'), "DIRTY_FILE_UNIT`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $treeBasePkg117 'application\sub'), "DIRTY_FILE_APP`n", [System.Text.UTF8Encoding]::new($false))
+        $fnGit117 = Get-AstFunctionDefinition -ScriptPath $vcPath117 -FunctionName 'Invoke-VcGit'
+        $fnBlob117 = Get-AstFunctionDefinition -ScriptPath $vcPath117 -FunctionName 'Export-VcGitBlob'
+        $fnType117 = Get-AstFunctionDefinition -ScriptPath $vcPath117 -FunctionName 'Get-VcGitObjectType'
+        $fnOvl117 = Get-AstFunctionDefinition -ScriptPath $vcPath117 -FunctionName 'Build-VcOverlayPackage'
+        $fnUnit117 = Get-AstFunctionDefinition -ScriptPath $vcPath117 -FunctionName 'Initialize-VcUnitWorkDir'
+        if ($fnGit117 -and $fnBlob117 -and $fnType117 -and $fnOvl117 -and $fnUnit117) {
+            & {
+                Set-StrictMode -Version Latest
+                $repoRoot = $treeRepo117
+                function Write-VcLog { param([string]$Message, [string]$Color = 'White') }
+                . ([scriptblock]::Create($fnGit117.Extent.Text))
+                . ([scriptblock]::Create($fnBlob117.Extent.Text))
+                . ([scriptblock]::Create($fnType117.Extent.Text))
+                . ([scriptblock]::Create($fnOvl117.Extent.Text))
+                . ([scriptblock]::Create($fnUnit117.Extent.Text))
+                $tAppType = Get-VcGitObjectType -GitSpec "${treeSha117}:application/sub"
+                if ($tAppType -cne 'tree') { $q84t03Fail.Add("expected-tree-object-type(got=$tAppType)") }
+                Build-VcOverlayPackage -RefSha $treeSha117 -HeadSha $treeSha117 -BasePackageDir $treeBasePkg117 -DestinationDir $treeOvlDest117 -EspoVersion '10.1.4'
+                if (Test-Path -LiteralPath (Join-Path $treeOvlDest117 'application\sub') -PathType Leaf) {
+                    $q84t03Fail.Add('Build-VcOverlayPackage-wrote-or-kept-leaf-for-git-tree')
+                }
+                $restoredAppA = Join-Path $treeOvlDest117 'application\sub\a.php'
+                if (-not (Test-Path -LiteralPath $restoredAppA -PathType Leaf) -or ((Get-Content -LiteralPath $restoredAppA -Raw -Encoding UTF8) -notmatch '\/\/ A')) {
+                    $q84t03Fail.Add('Build-VcOverlayPackage-did-not-restore-blob-under-tree-collision')
+                }
+                Initialize-VcUnitWorkDir -PackageSourceDir $treeOvlDest117 -DestinationDir $treeUnitDest117 -RefSha $treeSha117 -HeadSha $treeSha117
+                if (Test-Path -LiteralPath (Join-Path $treeUnitDest117 'tests\unit\sub') -PathType Leaf) {
+                    $q84t03Fail.Add('Initialize-VcUnitWorkDir-wrote-or-kept-leaf-for-git-tree')
+                }
+                $restoredUnitB = Join-Path $treeUnitDest117 'tests\unit\sub\BTest.php'
+                if (-not (Test-Path -LiteralPath $restoredUnitB -PathType Leaf) -or ((Get-Content -LiteralPath $restoredUnitB -Raw -Encoding UTF8) -notmatch '\/\/ B')) {
+                    $q84t03Fail.Add('Initialize-VcUnitWorkDir-did-not-restore-blob-under-tree-collision')
+                }
+            }
+        }
+        $q84t03Ok = ($q84t03Fail.Count -eq 0)
+
+        # Q84T-04: router.php public/ dotfiles & .phtml/.phar/.inc 403, /client/test.php/ trailing-slash 403, HEAD empty error body
+        $q84t04Fail = [System.Collections.Generic.List[string]]::new()
+        $routerPath117 = Join-Path $PSScriptRoot 'router.php'
+        $rApp117 = Join-Path $t117Dir 'router-app'
+        $rPub117 = Join-Path $rApp117 'public'
+        $rCli117 = Join-Path $rApp117 'client'
+        New-Item -ItemType Directory -Path $rPub117, $rCli117 -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $rPub117 '.env'), "SECRET=1`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rPub117 'shell.phtml'), "<?php echo 1;`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rPub117 'payload.phar'), "phar`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rPub117 'config.inc'), "<?php`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rPub117 'plain.txt'), "ok-public`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rCli117 'test.php'), "<?php echo 2;`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rCli117 'ok.txt'), "ok-client`n", [System.Text.UTF8Encoding]::new($false))
+
+        $probeRouter117 = Join-Path $t117Dir 'probe-router-117.php'
+        [System.IO.File]::WriteAllText($probeRouter117, @'
+<?php
+declare(strict_types=1);
+$router = $argv[1];
+$docRoot = $argv[2];
+$cases = [
+    ['tag' => 'pub-dotenv',       'method' => 'GET',  'uri' => '/.env',              'wantRet' => true,  'wantCode' => 403, 'wantEmpty' => false],
+    ['tag' => 'pub-phtml',        'method' => 'GET',  'uri' => '/shell.phtml',       'wantRet' => true,  'wantCode' => 403, 'wantEmpty' => false],
+    ['tag' => 'pub-phar',         'method' => 'GET',  'uri' => '/payload.phar',      'wantRet' => true,  'wantCode' => 403, 'wantEmpty' => false],
+    ['tag' => 'pub-inc',          'method' => 'GET',  'uri' => '/config.inc',        'wantRet' => true,  'wantCode' => 403, 'wantEmpty' => false],
+    ['tag' => 'client-php-slash', 'method' => 'GET',  'uri' => '/client/test.php/',  'wantRet' => true,  'wantCode' => 403, 'wantEmpty' => false],
+    ['tag' => 'head-dotenv',      'method' => 'HEAD', 'uri' => '/.env',              'wantRet' => true,  'wantCode' => 403, 'wantEmpty' => true],
+    ['tag' => 'head-client-php',  'method' => 'HEAD', 'uri' => '/client/test.php/',  'wantRet' => true,  'wantCode' => 403, 'wantEmpty' => true],
+    ['tag' => 'head-client-404',  'method' => 'HEAD', 'uri' => '/client/missing.js', 'wantRet' => true,  'wantCode' => 404, 'wantEmpty' => true],
+    ['tag' => 'pos-client-txt',   'method' => 'GET',  'uri' => '/client/ok.txt',     'wantRet' => true,  'wantCode' => 200, 'wantEmpty' => false],
+    ['tag' => 'pos-pub-txt',      'method' => 'GET',  'uri' => '/plain.txt',         'wantRet' => false, 'wantCode' => 200, 'wantEmpty' => true],
+];
+$fails = [];
+foreach ($cases as $c) {
+    $_SERVER['DOCUMENT_ROOT'] = $docRoot;
+    $_SERVER['REQUEST_URI'] = $c['uri'];
+    $_SERVER['REQUEST_METHOD'] = $c['method'];
+    chdir($docRoot);
+    http_response_code(200);
+    ob_start();
+    $ret = require $router;
+    $body = (string) ob_get_clean();
+    $code = http_response_code();
+    $isEmpty = ($body === '');
+    if ($ret !== $c['wantRet'] || $code !== $c['wantCode'] || $isEmpty !== $c['wantEmpty']) {
+        $fails[] = sprintf('%s(ret=%s,code=%d,len=%d)', $c['tag'], var_export($ret, true), (int) $code, strlen($body));
+    }
+}
+echo json_encode(['fails' => $fails]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevN117 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $rawR117 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probeRouter117 $routerPath117 $rPub117 2>&1)
+            $ecR117 = $LASTEXITCODE
+            $outR117 = (@($rawR117 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN117 }
+        $objR117 = try { if ($ecR117 -eq 0 -and $outR117.IndexOf('{') -ge 0) { $outR117.Substring($outR117.IndexOf('{')) | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+        if ($null -eq $objR117) {
+            $q84t04Fail.Add("router-probe-failed(ec=$ecR117,out=$outR117)")
+        }
+        else {
+            foreach ($rf in @($objR117.fails)) { $q84t04Fail.Add("router-$rf") }
+        }
+        $q84t04Ok = ($q84t04Fail.Count -eq 0)
+
+        # Q84T-05: docs/QA.md aligned on 117 T1..T117
+        $q84t05Fail = [System.Collections.Generic.List[string]]::new()
+        $qaDoc117 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        if ($qaDoc117 -notmatch '(?:11[7-9]|1[2-9][0-9])\s*项\s*`?T1\.\.T(?:11[7-9]|1[2-9][0-9])`?') {
+            $q84t05Fail.Add('qa-doc-missing-117-count')
+        }
+        $q84t05Ok = ($q84t05Fail.Count -eq 0)
+
+        $ok117 = $q84t01Ok -and $q84t02Ok -and $q84t03Ok -and $q84t04Ok -and $q84t05Ok
+        Add-HarnessTestResult `
+            -Id 'T117-AUDIT-8401' `
+            -Name 'AUDIT-8401 Q84-01/02/03/06 Scripts Secret-Redaction, Dynamic Fence, Overlay Blob-Strictness & Router Hardening' `
+            -Passed $ok117 `
+            -Detail "q84t01=$q84t01Ok([$($q84t01Fail -join ';')]), q84t02=$q84t02Ok([$($q84t02Fail -join ';')]), q84t03=$q84t03Ok([$($q84t03Fail -join ';')]), q84t04=$q84t04Ok([$($q84t04Fail -join ';')]), q84t05=$q84t05Ok([$($q84t05Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t117Dir) { Remove-QaDirectorySafe -Path $t117Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T117-AUDIT-8401' -Name 'AUDIT-8401 Q84-01/02/03/06 Scripts Secret-Redaction, Dynamic Fence, Overlay Blob-Strictness & Router Hardening' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

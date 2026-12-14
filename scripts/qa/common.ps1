@@ -2614,7 +2614,7 @@ function Get-QaLogTailSafe {
             return ''
         }
 
-        $lines = @($content -split "`r?`n")
+        $lines = @(($content -replace "(?:`r?`n)\z", '') -split "`r?`n")
         if ($lines.Count -gt $TailLines) {
             $lines = @($lines | Select-Object -Last $TailLines)
         }

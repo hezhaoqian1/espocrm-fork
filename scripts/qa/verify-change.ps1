@@ -162,15 +162,67 @@ New-Item -ItemType Directory -Path $runDir -Force | Out-Null
 
 $consoleLogPath = Join-Path $runDir 'console.log'
 $pipelineStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+$vcRedactSecrets = @($DbPassword, 'QaRepro123!')
 
 function Write-VcLog {
     param(
         [string]$Message,
         [string]$Color = 'White'
     )
-    $line = "[$(Get-Date -Format 'HH:mm:ss')] $Message"
+    $vcSecVar = Get-Variable -Name 'vcRedactSecrets' -ErrorAction SilentlyContinue
+    $vcSecrets = if ($null -ne $vcSecVar -and $null -ne $vcSecVar.Value) { @($vcSecVar.Value) } else { @() }
+    $safeMessage = Protect-QaSecretText -Text $Message -Secrets $vcSecrets
+    $line = "[$(Get-Date -Format 'HH:mm:ss')] $safeMessage"
     Write-Host $line -ForegroundColor $Color
     Add-Content -LiteralPath $consoleLogPath -Value $line -Encoding UTF8
+}
+
+function Append-VcMdCodeBlock {
+    param(
+        [System.Text.StringBuilder]$Builder,
+        [string]$Language,
+        [string]$Text
+    )
+
+    $normalized = if ($null -eq $Text) { '' } else { ($Text -replace "`r`n", "`n") -replace "`r", "`n" }
+    $maxTicks = 0
+    foreach ($m in [regex]::Matches($normalized, '`+')) {
+        if ($m.Length -gt $maxTicks) { $maxTicks = $m.Length }
+    }
+    $fence = '`' * [Math]::Max(3, $maxTicks + 1)
+    $null = $Builder.AppendLine("${fence}${Language}")
+    foreach ($line in ($normalized -split "`n")) {
+        $null = $Builder.AppendLine($line)
+    }
+    $null = $Builder.AppendLine($fence)
+}
+
+function Protect-VcFailureEntries {
+    param(
+        [AllowEmptyCollection()][object[]]$Entries = @(),
+        [AllowEmptyCollection()][string[]]$Secrets = @()
+    )
+
+    $out = [System.Collections.Generic.List[object]]::new()
+    foreach ($entry in @($Entries)) {
+        if ($null -eq $entry) { continue }
+        $safeType = if ($entry.PSObject.Properties['type'] -and $null -ne $entry.type) {
+            Protect-QaSecretText -Text ([string]$entry.type) -Secrets $Secrets
+        }
+        else { '' }
+        $safeMsg = if ($entry.PSObject.Properties['message'] -and $null -ne $entry.message) {
+            Protect-QaSecretText -Text ([string]$entry.message) -Secrets $Secrets
+        }
+        else { '' }
+        $clone = [PSCustomObject]@{
+            test    = if ($entry.PSObject.Properties['test']) { [string]$entry.test } else { '' }
+            kind    = if ($entry.PSObject.Properties['kind']) { [string]$entry.kind } else { '' }
+            type    = $safeType
+            message = $safeMsg
+        }
+        $out.Add($clone)
+    }
+    return @($out)
 }
 
 function Invoke-VcGit {
@@ -195,8 +247,24 @@ function Export-VcGitBlob {
         [Parameter(Mandatory = $true)][string]$GitSpec,
         [Parameter(Mandatory = $true)][string]$DestinationPath
     )
+    if (Test-Path -LiteralPath $DestinationPath -PathType Container) {
+        Remove-Item -LiteralPath $DestinationPath -Recurse -Force
+    }
     $parent = Split-Path -Parent $DestinationPath
     if (-not [string]::IsNullOrWhiteSpace($parent)) {
+        $cursor = $parent
+        while (-not [string]::IsNullOrWhiteSpace($cursor)) {
+            if (Test-Path -LiteralPath $cursor -PathType Container) {
+                break
+            }
+            if (Test-Path -LiteralPath $cursor -PathType Leaf) {
+                Remove-Item -LiteralPath $cursor -Force
+                break
+            }
+            $nextCursor = Split-Path -Parent $cursor
+            if ($nextCursor -eq $cursor) { break }
+            $cursor = $nextCursor
+        }
         New-Item -ItemType Directory -Path $parent -Force | Out-Null
     }
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -645,18 +713,22 @@ function Build-VcOverlayPackage {
         $dirtyPreview = ($dirtyInfo.Paths | Select-Object -First 8) -join ', '
         if ($dirtyInfo.Paths.Count -gt 8) { $dirtyPreview += ", ... (+$($dirtyInfo.Paths.Count - 8) more)" }
         Write-VcLog "[WARN] Dirty working tree detected under runtime overlay paths ($($dirtyInfo.Paths.Count) path(s): $dirtyPreview). Overlays diff against HEAD; syncing dirty path(s) in isolated overlay to $($RefSha.Substring(0, 10))." 'Yellow'
+        $dirtyBlobEntries = [System.Collections.Generic.List[object]]::new()
         foreach ($dirtyRel in $dirtyInfo.Paths) {
             $destFile = Join-Path $DestinationDir ($dirtyRel -replace '/', '\')
-            if (Test-VcGitObjectExists -GitSpec "${RefSha}:${dirtyRel}") {
-                Export-VcGitBlob -GitSpec "${RefSha}:${dirtyRel}" -DestinationPath $destFile
-                Format-QaOverlayExportedFile -RelativePath $dirtyRel -DestinationPath $destFile -EspoVersion $EspoVersion
-                [void]$syncedPaths.Add($dirtyRel)
-                $appliedCount++
+            if ((Get-VcGitObjectType -GitSpec "${RefSha}:${dirtyRel}") -ceq 'blob') {
+                $dirtyBlobEntries.Add([PSCustomObject]@{ Rel = $dirtyRel; Dest = $destFile })
             }
             elseif (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $DestinationDir -FilePath $destFile) {
                 [void]$syncedPaths.Add($dirtyRel)
                 $appliedCount++
             }
+        }
+        foreach ($entry in $dirtyBlobEntries) {
+            Export-VcGitBlob -GitSpec "${RefSha}:$($entry.Rel)" -DestinationPath $entry.Dest
+            Format-QaOverlayExportedFile -RelativePath $entry.Rel -DestinationPath $entry.Dest -EspoVersion $EspoVersion
+            [void]$syncedPaths.Add($entry.Rel)
+            $appliedCount++
         }
     }
 
@@ -755,34 +827,38 @@ function Initialize-VcUnitWorkDir {
     # Scrub any uncommitted tracked edits or untracked local files copied from the working tree
     # so ref-isolated unit runs never get contaminated by dirty local workspace changes.
     $dirtyStatusLines = Invoke-VcGit -GitArgs @('status', '--porcelain=v1', '-uall', '--', 'tests/unit/', 'tests/integration/testClasses/', 'phpunit.xml')
+    $dirtyUnitCandidates = [System.Collections.Generic.List[string]]::new()
     foreach ($dl in $dirtyStatusLines) {
         if ([string]::IsNullOrWhiteSpace($dl) -or $dl.Length -lt 4) { continue }
         $rawPath = $dl.Substring(3).Trim()
-        $candidatePaths = [System.Collections.Generic.List[string]]::new()
         if ($rawPath -match '^(.+?)\s+->\s+(.+)$') {
-            $candidatePaths.Add($Matches[1].Trim().Trim('"').Replace('\', '/'))
-            $candidatePaths.Add($Matches[2].Trim().Trim('"').Replace('\', '/'))
+            $dirtyUnitCandidates.Add($Matches[1].Trim().Trim('"').Replace('\', '/'))
+            $dirtyUnitCandidates.Add($Matches[2].Trim().Trim('"').Replace('\', '/'))
         }
         else {
-            $candidatePaths.Add($rawPath.Trim('"').Replace('\', '/'))
+            $dirtyUnitCandidates.Add($rawPath.Trim('"').Replace('\', '/'))
         }
-        foreach ($drel in $candidatePaths) {
-            if ([string]::IsNullOrWhiteSpace($drel)) { continue }
-            if (
-                -not [string]::IsNullOrWhiteSpace($preserveNorm) -and
-                ($drel -ieq $preserveNorm -or $drel.StartsWith("$preserveNorm/", [System.StringComparison]::OrdinalIgnoreCase))
-            ) {
-                Write-VcLog "Preserving local dirty -ReproTestPath '$drel' in isolated unit workdir." 'DarkGray'
-                continue
-            }
-            $ddest = Join-Path $DestinationDir ($drel -replace '/', '\')
-            if (Test-VcGitObjectExists -GitSpec "${effectiveTestRef}:${drel}") {
-                Export-VcGitBlob -GitSpec "${effectiveTestRef}:${drel}" -DestinationPath $ddest
-            }
-            elseif (Test-Path -LiteralPath $ddest -PathType Leaf) {
-                Remove-Item -LiteralPath $ddest -Force
-            }
+    }
+    $dirtyUnitBlobs = [System.Collections.Generic.List[object]]::new()
+    foreach ($drel in $dirtyUnitCandidates) {
+        if ([string]::IsNullOrWhiteSpace($drel)) { continue }
+        if (
+            -not [string]::IsNullOrWhiteSpace($preserveNorm) -and
+            ($drel -ieq $preserveNorm -or $drel.StartsWith("$preserveNorm/", [System.StringComparison]::OrdinalIgnoreCase))
+        ) {
+            Write-VcLog "Preserving local dirty -ReproTestPath '$drel' in isolated unit workdir." 'DarkGray'
+            continue
         }
+        $ddest = Join-Path $DestinationDir ($drel -replace '/', '\')
+        if ((Get-VcGitObjectType -GitSpec "${effectiveTestRef}:${drel}") -ceq 'blob') {
+            $dirtyUnitBlobs.Add([PSCustomObject]@{ Rel = $drel; Dest = $ddest })
+        }
+        elseif (Test-Path -LiteralPath $ddest -PathType Leaf) {
+            Remove-Item -LiteralPath $ddest -Force
+        }
+    }
+    foreach ($uBlob in $dirtyUnitBlobs) {
+        Export-VcGitBlob -GitSpec "${effectiveTestRef}:$($uBlob.Rel)" -DestinationPath $uBlob.Dest
     }
 }
 
@@ -3256,9 +3332,19 @@ function Invoke-VcIntegrationParallel {
         $failedWorkerLogDirs = [System.Collections.Generic.List[string]]::new()
         $allOk = $true
 
+        $vcParSecVar = Get-Variable -Name 'vcRedactSecrets' -ErrorAction SilentlyContinue
+        $parRedactSecrets = if ($null -ne $vcParSecVar -and $null -ne $vcParSecVar.Value) {
+            @($vcParSecVar.Value)
+        }
+        else {
+            $dbPwdParVar = Get-Variable -Name 'DbPassword' -ErrorAction SilentlyContinue
+            $dbPwdParVal = if ($null -ne $dbPwdParVar -and $null -ne $dbPwdParVar.Value) { [string]$dbPwdParVar.Value } else { '' }
+            @($dbPwdParVal, 'QaRepro123!')
+        }
+
         foreach ($w in $workers) {
-            $outText = $w.StdoutTask.GetAwaiter().GetResult()
-            $errText = $w.StderrTask.GetAwaiter().GetResult()
+            $outText = Protect-QaSecretText -Text ($w.StdoutTask.GetAwaiter().GetResult()) -Secrets $parRedactSecrets
+            $errText = Protect-QaSecretText -Text ($w.StderrTask.GetAwaiter().GetResult()) -Secrets $parRedactSecrets
             [System.IO.File]::WriteAllText($w.StdoutLog, $outText, [System.Text.UTF8Encoding]::new($false))
             [System.IO.File]::WriteAllText($w.StderrLog, $errText, [System.Text.UTF8Encoding]::new($false))
 
@@ -3370,6 +3456,15 @@ function Invoke-VcLiveBugReproOnPackage {
     $savedTmpDir = [Environment]::GetEnvironmentVariable('TMPDIR', 'Process')
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     $rawLines = @()
+    $vcLiveSecVar = Get-Variable -Name 'vcRedactSecrets' -ErrorAction SilentlyContinue
+    $liveRedactSecrets = if ($null -ne $vcLiveSecVar -and $null -ne $vcLiveSecVar.Value) {
+        @($vcLiveSecVar.Value)
+    }
+    else {
+        $dbPwdVar = Get-Variable -Name 'DbPassword' -ErrorAction SilentlyContinue
+        $dbPwdVal = if ($null -ne $dbPwdVar -and $null -ne $dbPwdVar.Value) { [string]$dbPwdVar.Value } else { '' }
+        @($dbPwdVal, 'QaRepro123!')
+    }
     try {
         New-Item -ItemType Directory -Path $liveTmpDir -Force | Out-Null
         Reset-QaDatabase -Toolchain $ToolchainObj -DatabaseName $ReproDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
@@ -3412,13 +3507,15 @@ function Invoke-VcLiveBugReproOnPackage {
         $stdout = (@($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
         $stderr = (@($raw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
         if ([string]::IsNullOrWhiteSpace($stdout)) {
-            throw "verify-live-bugs.php ($RefLabel) produced empty stdout (exit=$code): $stderr"
+            $safeStderr = Protect-QaSecretText -Text $stderr -Secrets $liveRedactSecrets
+            throw "verify-live-bugs.php ($RefLabel) produced empty stdout (exit=$code): $safeStderr"
         }
         $hasStderrFatal = (-not [string]::IsNullOrWhiteSpace($stderr)) -and (
             $stderr -match '(?i)(?:\b(?:Fatal error|Parse error|Core Error|Core Warning|Compile error|Unable to initialize module|Allowed memory size of \d+ bytes exhausted)\b|\b(?:PHP Startup|PHP Warning|PHP Notice|PHP Deprecated):|\bUncaught\s+[A-Za-z_\\][A-Za-z0-9_\\]*)'
         )
         if ($hasStderrFatal) {
-            $errExcerpt = if ($stderr.Length -gt 400) { $stderr.Substring(0, 400) + '...' } else { $stderr }
+            $safeStderrFull = Protect-QaSecretText -Text $stderr -Secrets $liveRedactSecrets
+            $errExcerpt = if ($safeStderrFull.Length -gt 400) { $safeStderrFull.Substring(0, 400) + '...' } else { $safeStderrFull }
             throw "verify-live-bugs.php ($RefLabel) emitted PHP startup/warning/fatal/uncaught error on stderr (exit=$code): $errExcerpt"
         }
         $obj = $null
@@ -3434,7 +3531,8 @@ function Invoke-VcLiveBugReproOnPackage {
             }
         }
         if ($null -eq $obj) {
-            $outExcerpt = if ($stdout.Length -gt 400) { $stdout.Substring(0, 400) + '...' } else { $stdout }
+            $safeStdoutFull = Protect-QaSecretText -Text $stdout -Secrets $liveRedactSecrets
+            $outExcerpt = if ($safeStdoutFull.Length -gt 400) { $safeStdoutFull.Substring(0, 400) + '...' } else { $safeStdoutFull }
             throw "verify-live-bugs.php ($RefLabel) emitted non-JSON stdout prefix/suffix or malformed JSON (exit=$code): $outExcerpt"
         }
         $obj | Add-Member -NotePropertyName '_exitCode' -NotePropertyValue $code -Force
@@ -3462,9 +3560,10 @@ function Invoke-VcLiveBugReproOnPackage {
                         }
                     }
                     if ($rawLines.Count -gt 0) {
+                        $safeRunnerOut = Protect-QaSecretText -Text (($rawLines -join "`n") + "`n") -Secrets $liveRedactSecrets
                         [System.IO.File]::WriteAllText(
                             (Join-Path $LogSnapshotDir 'runner-output.log'),
-                            ($rawLines -join "`n") + "`n",
+                            $safeRunnerOut,
                             [System.Text.UTF8Encoding]::new($false)
                         )
                     }
@@ -4914,7 +5013,8 @@ try {
             $null = $sb.AppendLine('### Base-Ref Before-Proof Gate Failures')
             $null = $sb.AppendLine('')
             foreach ($gr in $baseProofGateReasons) {
-                $null = $sb.AppendLine("- $gr")
+                $safeGr = Protect-QaSecretText -Text ([string]$gr) -Secrets $vcRedactSecrets
+                $null = $sb.AppendLine("- $safeGr")
             }
             $null = $sb.AppendLine('')
         }
@@ -4971,6 +5071,25 @@ try {
         $null = $sb.AppendLine('')
     }
 
+    $unitSummary.Failures = @(Protect-VcFailureEntries -Entries @($unitSummary.Failures) -Secrets $vcRedactSecrets)
+    $affectedIntegSummary.Failures = @(Protect-VcFailureEntries -Entries @($affectedIntegSummary.Failures) -Secrets $vcRedactSecrets)
+    foreach ($nr in $newTestsTargetResults) {
+        $nr.Failures = @(Protect-VcFailureEntries -Entries @($nr.Failures) -Secrets $vcRedactSecrets)
+    }
+    if ($null -ne $explicitReproResult) {
+        $explicitReproResult.BaseFailures = @(Protect-VcFailureEntries -Entries @($explicitReproResult.BaseFailures) -Secrets $vcRedactSecrets)
+        $explicitReproResult.TargetFailures = @(Protect-VcFailureEntries -Entries @($explicitReproResult.TargetFailures) -Secrets $vcRedactSecrets)
+    }
+    foreach ($lr in $liveBugCompareResults) {
+        if ($null -eq $lr) { continue }
+        if ($lr.PSObject.Properties['BaseActual'] -and $null -ne $lr.BaseActual) {
+            $lr.BaseActual = Protect-QaSecretText -Text ([string]$lr.BaseActual) -Secrets $vcRedactSecrets
+        }
+        if ($lr.PSObject.Properties['TargetActual'] -and $null -ne $lr.TargetActual) {
+            $lr.TargetActual = Protect-QaSecretText -Text ([string]$lr.TargetActual) -Secrets $vcRedactSecrets
+        }
+    }
+
     $allFailureEntries = [System.Collections.Generic.List[object]]::new()
     foreach ($f in @($unitSummary.Failures)) { $allFailureEntries.Add([PSCustomObject]@{ Section = 'Full Unit'; Entry = $f }) }
     foreach ($f in @($affectedIntegSummary.Failures)) { $allFailureEntries.Add([PSCustomObject]@{ Section = 'Affected Integration'; Entry = $f }) }
@@ -4987,9 +5106,8 @@ try {
         $null = $sb.AppendLine('')
         foreach ($fe in $allFailureEntries) {
             $null = $sb.AppendLine("### [$($fe.Section)] ``$($fe.Entry.test)``")
-            $null = $sb.AppendLine('```text')
-            $null = $sb.AppendLine("$($fe.Entry.type): $($fe.Entry.message)")
-            $null = $sb.AppendLine('```')
+            $safeFailureBody = Protect-QaSecretText -Text "$($fe.Entry.type): $($fe.Entry.message)" -Secrets $vcRedactSecrets
+            Append-VcMdCodeBlock -Builder $sb -Language 'text' -Text $safeFailureBody
             $null = $sb.AppendLine('')
         }
     }

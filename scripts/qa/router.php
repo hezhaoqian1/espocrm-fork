@@ -38,6 +38,16 @@ declare(strict_types=1);
 $requestUri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
 $rawPath = explode('#', explode('?', $requestUri, 2)[0], 2)[0];
 $decodedRawPath = rawurldecode($rawPath);
+$isHeadRequest = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'HEAD';
+
+$sendError = static function (int $statusCode, string $body) use ($isHeadRequest): bool {
+    http_response_code($statusCode);
+    if (!$isHeadRequest) {
+        echo $body;
+    }
+
+    return true;
+};
 
 $isDeniedConfigPath = static function (string $path): bool {
     $normalized = str_replace('\\', '/', $path);
@@ -57,17 +67,11 @@ if (
     || preg_match('/[\x00-\x1F\x7F]/', $decodedRawPath) === 1
     || ($requestUri !== '' && !str_starts_with($requestUri, '/'))
 ) {
-    http_response_code(400);
-    echo 'Bad Request';
-
-    return true;
+    return $sendError(400, 'Bad Request');
 }
 
 if ($isDeniedConfigPath($rawPath) || $isDeniedConfigPath($decodedRawPath)) {
-    http_response_code(403);
-    echo 'Forbidden';
-
-    return true;
+    return $sendError(403, 'Forbidden');
 }
 
 $normRawPath = str_replace('\\', '/', $rawPath);
@@ -85,10 +89,7 @@ if (
     || $hasDisallowedPathSegment($normDecodedRawPath)
     || ($rawPath !== '' && (!is_string($parsedPath) || $parsedPath === ''))
 ) {
-    http_response_code(400);
-    echo 'Bad Request';
-
-    return true;
+    return $sendError(400, 'Bad Request');
 }
 
 $uriPath = is_string($parsedPath) && $parsedPath !== '' ? $parsedPath : '/';
@@ -100,17 +101,11 @@ if (
     || str_contains($uriPath, "\0")
     || str_contains($decodedUriPath, "\0")
 ) {
-    http_response_code(400);
-    echo 'Bad Request';
-
-    return true;
+    return $sendError(400, 'Bad Request');
 }
 
 if ($isDeniedConfigPath($uriPath) || $isDeniedConfigPath($decodedUriPath)) {
-    http_response_code(403);
-    echo 'Forbidden';
-
-    return true;
+    return $sendError(403, 'Forbidden');
 }
 
 if (isset($_SERVER['HTTP_AUTHORIZATION'])) {
@@ -123,12 +118,9 @@ $cwd = getcwd() ?: '.';
 $docRoot = realpath((string) ($_SERVER['DOCUMENT_ROOT'] ?? $cwd)) ?: $cwd;
 $appRoot = dirname($docRoot);
 
-$dispatch = static function (string $scriptName, string $targetPath): bool {
+$dispatch = static function (string $scriptName, string $targetPath) use ($sendError): bool {
     if (!is_file($targetPath)) {
-        http_response_code(404);
-        echo 'Not Found';
-
-        return true;
+        return $sendError(404, 'Not Found');
     }
 
     $_SERVER['SCRIPT_NAME'] = $scriptName;
@@ -204,24 +196,18 @@ $isClientRoute = $isWindowsFs
     ? (stripos($decodedNormPath, '/client/') === 0)
     : str_starts_with($decodedNormPath, '/client/');
 if ($isClientRoute) {
-    $clientRelPath = ltrim(substr($decodedNormPath, strlen('/client/')), '/');
+    $clientRelPath = trim(substr($decodedNormPath, strlen('/client/')), '/');
     $clientSegments = $clientRelPath === '' ? [] : explode('/', $clientRelPath);
     foreach ($clientSegments as $seg) {
         if (str_starts_with($seg, '.')) {
-            http_response_code(403);
-            echo 'Forbidden';
-
-            return true;
+            return $sendError(403, 'Forbidden');
         }
     }
     $clientLeafRaw = $clientSegments !== [] ? $clientSegments[count($clientSegments) - 1] : '';
     $clientLeafSanitized = rtrim(explode(':', strtolower($clientLeafRaw), 2)[0], ". \t\r\n");
     $clientLeafExt = strtolower((string) pathinfo($clientLeafSanitized, PATHINFO_EXTENSION));
     if (in_array($clientLeafExt, ['php', 'phtml', 'phar', 'inc'], true)) {
-        http_response_code(403);
-        echo 'Forbidden';
-
-        return true;
+        return $sendError(403, 'Forbidden');
     }
 
     $clientBase = realpath($appRoot . DIRECTORY_SEPARATOR . 'client');
@@ -243,10 +229,7 @@ if ($isClientRoute) {
             || str_starts_with($candBase, '.')
             || in_array($candExt, ['php', 'phtml', 'phar', 'inc'], true)
         ) {
-            http_response_code(403);
-            echo 'Forbidden';
-
-            return true;
+            return $sendError(403, 'Forbidden');
         }
         $ext = $candExt;
         $mimeMap = [
@@ -276,17 +259,28 @@ if ($isClientRoute) {
         if (is_int($size)) {
             header('Content-Length: ' . $size);
         }
-        if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) !== 'HEAD') {
+        if (!$isHeadRequest) {
             readfile($candidate);
         }
 
         return true;
     }
 
-    http_response_code(404);
-    echo 'Not Found';
+    return $sendError(404, 'Not Found');
+}
 
-    return true;
+$publicRelPath = trim($decodedNormPath, '/');
+$publicSegments = $publicRelPath === '' ? [] : explode('/', $publicRelPath);
+foreach ($publicSegments as $pubSeg) {
+    if (str_starts_with($pubSeg, '.')) {
+        return $sendError(403, 'Forbidden');
+    }
+}
+$publicLeafRaw = $publicSegments !== [] ? $publicSegments[count($publicSegments) - 1] : '';
+$publicLeafSanitized = rtrim(explode(':', strtolower($publicLeafRaw), 2)[0], ". \t\r\n");
+$publicLeafExt = strtolower((string) pathinfo($publicLeafSanitized, PATHINFO_EXTENSION));
+if (in_array($publicLeafExt, ['phtml', 'phar', 'inc'], true)) {
+    return $sendError(403, 'Forbidden');
 }
 
 $docRootPrefix = rtrim($docRoot, '\\/') . DIRECTORY_SEPARATOR;
@@ -298,14 +292,17 @@ if (
     && is_file($staticPath)
 ) {
     $staticBase = strtolower(basename($staticPath));
-    if ($staticBase === 'web.config' || $staticBase === '.htaccess') {
-        http_response_code(403);
-        echo 'Forbidden';
-
-        return true;
+    $staticExt = strtolower(pathinfo($staticPath, PATHINFO_EXTENSION));
+    if (
+        $staticBase === 'web.config'
+        || $staticBase === '.htaccess'
+        || str_starts_with($staticBase, '.')
+        || in_array($staticExt, ['phtml', 'phar', 'inc'], true)
+    ) {
+        return $sendError(403, 'Forbidden');
     }
 
-    if (strtolower(pathinfo($staticPath, PATHINFO_EXTENSION)) !== 'php') {
+    if ($staticExt !== 'php') {
         return false;
     }
 }

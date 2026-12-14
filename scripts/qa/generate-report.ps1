@@ -16,7 +16,8 @@ param(
     [ValidateRange(0, 10000)][int]$LogTailLines = 40,
     [string]$OverallStatusOverride = '',
     [int]$Workers = 0,
-    [double]$WallClockSeconds = -1
+    [double]$WallClockSeconds = -1,
+    [string[]]$RedactSecrets = @()
 )
 
 Set-StrictMode -Version Latest
@@ -1241,7 +1242,8 @@ if ($WallClockSeconds -ge 0) {
     $null = $sb.AppendLine("| Wall-Clock Duration | $(Format-QaSec $WallClockSeconds)s |")
 }
 if (-not [string]::IsNullOrWhiteSpace($Command)) {
-    $null = $sb.AppendLine("| Command | ``$(Escape-MdCell $Command)`` |")
+    $safeCommand = Protect-QaSecretText -Text $Command -Secrets $RedactSecrets
+    $null = $sb.AppendLine("| Command | ``$(Escape-MdCell $safeCommand)`` |")
 }
 if (-not [string]::IsNullOrWhiteSpace($ArtifactDir)) {
     $null = $sb.AppendLine("| Failure Artifacts | ``$(Escape-MdCell $ArtifactDir)`` |")
@@ -1271,7 +1273,8 @@ if ($smokeRequested) {
                         $null = $sb.AppendLine('| HTTP Probe (malformed entry) | FAIL (probe entry is null or not an object) |')
                         continue
                     }
-                    $pUrl = if ($p.PSObject.Properties['url'] -and $p.url -is [string] -and -not [string]::IsNullOrWhiteSpace($p.url)) { $p.url } else { '(missing url)' }
+                    $pUrlRaw = if ($p.PSObject.Properties['url'] -and $p.url -is [string] -and -not [string]::IsNullOrWhiteSpace($p.url)) { $p.url } else { '(missing url)' }
+                    $pUrl = Protect-QaSecretText -Text $pUrlRaw -Secrets $RedactSecrets
                     $pNoBodyErrRender = (-not $p.PSObject.Properties['bodyError']) -or ($null -eq $p.bodyError) -or (($p.bodyError -is [string]) -and [string]::IsNullOrWhiteSpace($p.bodyError))
                     $pFieldsValid = $p.PSObject.Properties['url'] -and ($p.url -is [string]) -and (-not [string]::IsNullOrWhiteSpace($p.url)) `
                         -and $p.PSObject.Properties['statusCode'] -and (& $isStrictInt $p.statusCode) `
@@ -1288,7 +1291,7 @@ if ($smokeRequested) {
                         "HTTP Probe ``$(Escape-MdCell $pUrl)``"
                     }
                     $bodyErrNote = if (-not $pNoBodyErrRender) {
-                        $beText = if ($p.bodyError -is [string]) { $p.bodyError } else { "non-string bodyError ($($p.bodyError.GetType().Name))" }
+                        $beText = if ($p.bodyError -is [string]) { Protect-QaSecretText -Text $p.bodyError -Secrets $RedactSecrets } else { "non-string bodyError ($($p.bodyError.GetType().Name))" }
                         "; $(Escape-MdCell $beText)"
                     }
                     else {
@@ -1303,12 +1306,14 @@ if ($smokeRequested) {
             $null = $sb.AppendLine('')
         }
         catch {
-            $null = $sb.AppendLine("> Error: Failed to render install smoke JSON '$InstallSmokeJson': $($_.Exception.Message)")
+            $safeSmokeRenderErr = Protect-QaSecretText -Text $_.Exception.Message -Secrets $RedactSecrets
+            $null = $sb.AppendLine("> Error: Failed to render install smoke JSON '$InstallSmokeJson': $safeSmokeRenderErr")
             $null = $sb.AppendLine('')
         }
     }
     else {
-        $null = $sb.AppendLine("> Error: $smokeErrorMsg")
+        $safeSmokeErrMsg = Protect-QaSecretText -Text ([string]$smokeErrorMsg) -Secrets $RedactSecrets
+        $null = $sb.AppendLine("> Error: $safeSmokeErrMsg")
         $null = $sb.AppendLine('')
     }
 }
@@ -1334,7 +1339,8 @@ if ($parseErrors.Count -gt 0) {
     $null = $sb.AppendLine('### Report Input Errors')
     $null = $sb.AppendLine('')
     foreach ($pe in $parseErrors) {
-        $null = $sb.AppendLine("- $pe")
+        $safePe = Protect-QaSecretText -Text ([string]$pe) -Secrets $RedactSecrets
+        $null = $sb.AppendLine("- $safePe")
     }
     $null = $sb.AppendLine('')
 }
@@ -1411,12 +1417,14 @@ else {
             $null = $sb.AppendLine("- **Type**: ``$($fc.Type)``")
         }
         if (-not [string]::IsNullOrWhiteSpace($fc.Message)) {
-            $singleLineMsg = ($fc.Message -replace "`r?`n", ' ').Trim()
+            $safeMsg = Protect-QaSecretText -Text $fc.Message -Secrets $RedactSecrets
+            $singleLineMsg = ($safeMsg -replace "`r?`n", ' ').Trim()
             $null = $sb.AppendLine("- **Message**: $singleLineMsg")
         }
         if (-not [string]::IsNullOrWhiteSpace($fc.Trace)) {
             $null = $sb.AppendLine('')
-            Append-MdCodeBlock -Builder $sb -Language 'text' -Text $fc.Trace
+            $safeTrace = Protect-QaSecretText -Text $fc.Trace -Secrets $RedactSecrets
+            Append-MdCodeBlock -Builder $sb -Language 'text' -Text $safeTrace
         }
         $null = $sb.AppendLine('')
     }
@@ -1466,10 +1474,15 @@ if ($failedCases.Count -gt 0 -or $overallStatus -eq 'FAIL') {
         $null = $sb.AppendLine("### EspoCRM Log Excerpt (tail $LogTailLines lines)")
         $null = $sb.AppendLine('')
         foreach ($entry in $logEntries) {
-            $tail = @(Get-Content -LiteralPath $entry.File.FullName -Tail $LogTailLines -ErrorAction SilentlyContinue)
+            $tailText = Get-QaLogTailSafe -Path $entry.File.FullName -TailLines $LogTailLines
             $null = $sb.AppendLine("#### ``$($entry.Label)``")
             $null = $sb.AppendLine('')
-            $logBody = if ($tail.Count -gt 0) { ($tail -join "`n") } else { '(empty log file)' }
+            $logBody = if (-not [string]::IsNullOrWhiteSpace($tailText)) {
+                Protect-QaSecretText -Text $tailText -Secrets $RedactSecrets
+            }
+            else {
+                '(empty log file)'
+            }
             Append-MdCodeBlock -Builder $sb -Language 'log' -Text $logBody
             $null = $sb.AppendLine('')
         }
@@ -1484,7 +1497,8 @@ if ($parsedProofEntries.Count -gt 0) {
     foreach ($pEntry in $parsedProofEntries) {
         $pf = $pEntry.Path
         if ($null -eq $pEntry.Data) {
-            $null = $sb.AppendLine("> Error: $($pEntry.Error)")
+            $safeProofErr = Protect-QaSecretText -Text ([string]$pEntry.Error) -Secrets $RedactSecrets
+            $null = $sb.AppendLine("> Error: $safeProofErr")
             $null = $sb.AppendLine('')
             continue
         }
@@ -1528,7 +1542,8 @@ if ($parsedProofEntries.Count -gt 0) {
             $uExcerpt = if ($u.PSObject.Properties['outputExcerpt']) { [string]$u.outputExcerpt } else { '' }
             if (-not [string]::IsNullOrWhiteSpace($uExcerpt)) {
                 $null = $sb.AppendLine('')
-                Append-MdCodeBlock -Builder $sb -Language 'text' -Text $uExcerpt.Trim()
+                $safeUExcerpt = Protect-QaSecretText -Text $uExcerpt.Trim() -Secrets $RedactSecrets
+                Append-MdCodeBlock -Builder $sb -Language 'text' -Text $safeUExcerpt
             }
             $null = $sb.AppendLine('')
 
@@ -1551,12 +1566,14 @@ if ($parsedProofEntries.Count -gt 0) {
             $fExcerpt = if ($proof.fixed.PSObject.Properties['outputExcerpt']) { [string]$proof.fixed.outputExcerpt } else { '' }
             if (-not [string]::IsNullOrWhiteSpace($fExcerpt)) {
                 $null = $sb.AppendLine('')
-                Append-MdCodeBlock -Builder $sb -Language 'text' -Text $fExcerpt.Trim()
+                $safeFExcerpt = Protect-QaSecretText -Text $fExcerpt.Trim() -Secrets $RedactSecrets
+                Append-MdCodeBlock -Builder $sb -Language 'text' -Text $safeFExcerpt
             }
             $null = $sb.AppendLine('')
         }
         catch {
-            $null = $sb.AppendLine("> Failed to render proof JSON ``$pf``: $($_.Exception.Message)")
+            $safeProofRenderErr = Protect-QaSecretText -Text $_.Exception.Message -Secrets $RedactSecrets
+            $null = $sb.AppendLine("> Failed to render proof JSON ``$pf``: $safeProofRenderErr")
             $null = $sb.AppendLine('')
         }
     }
