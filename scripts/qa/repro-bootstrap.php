@@ -218,6 +218,30 @@ if ($rawDeniedInteg !== false && trim($rawDeniedInteg) !== '') {
     }
 }
 
+/** @var array<string, string> $deniedIntegFileMap */
+$deniedIntegFileMap = [];
+/** @var array<string, string> $deniedIntegDirPrefixes */
+$deniedIntegDirPrefixes = [];
+foreach ($deniedIntegRelMap as $denyKeyLower => $denyOrigRel) {
+    if (str_ends_with($denyKeyLower, '.php')) {
+        $deniedIntegFileMap[$denyKeyLower] = $denyOrigRel;
+    } else {
+        $deniedIntegDirPrefixes[$denyKeyLower . '/'] = $denyOrigRel;
+    }
+}
+$isDeniedIntegRel = static function (string $relSlashLower) use ($deniedIntegFileMap, $deniedIntegDirPrefixes): bool {
+    if (isset($deniedIntegFileMap[$relSlashLower])) {
+        return true;
+    }
+    foreach ($deniedIntegDirPrefixes as $dirPrefixLower => $_origDir) {
+        if (str_starts_with($relSlashLower, $dirPrefixLower)) {
+            return true;
+        }
+    }
+
+    return false;
+};
+
 /** @var list<ClassLoader> $registeredLoadersRef */
 $registeredLoadersRef = [];
 /** @var ?ReflectionProperty $missingClassesProp */
@@ -235,6 +259,7 @@ if ($realOverrideDir !== null || $realOverrideIntegDir !== null || $deniedIntegR
         $overrideModulesDir,
         $realOverrideIntegDir,
         $deniedIntegRelMap,
+        $isDeniedIntegRel,
         &$registeredLoadersRef,
         &$missingClassesProp,
     ): void {
@@ -276,7 +301,7 @@ if ($realOverrideDir !== null || $realOverrideIntegDir !== null || $deniedIntegR
             return;
         }
 
-        if (str_starts_with($class, 'tests\\integration\\')) {
+        if (str_starts_with(strtolower($class), 'tests\\integration\\')) {
             $rel = substr($class, 18);
             $relSlash = str_replace('\\', '/', $rel) . '.php';
             if ($realOverrideIntegDir !== null) {
@@ -287,7 +312,7 @@ if ($realOverrideDir !== null || $realOverrideIntegDir !== null || $deniedIntegR
                     return;
                 }
             }
-            if ($deniedIntegRelMap !== [] && $missingClassesProp !== null && isset($deniedIntegRelMap[strtolower($relSlash)])) {
+            if ($deniedIntegRelMap !== [] && $missingClassesProp !== null && $isDeniedIntegRel(strtolower($relSlash))) {
                 foreach ($registeredLoadersRef as $ldr) {
                     /** @var array<string, bool> $mc */
                     $mc = $missingClassesProp->getValue($ldr);
@@ -480,7 +505,7 @@ if ($realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
             $updatedClassMap = $classMap;
             $classMapChanged = false;
             foreach ($classMap as $cls => $_path) {
-                if (str_starts_with($cls, 'tests\\integration\\')) {
+                if (str_starts_with(strtolower($cls), 'tests\\integration\\')) {
                     $rel = substr($cls, 18);
                     $relSlashLower = strtolower(str_replace('\\', '/', $rel) . '.php');
                     $mappedPath = $realOverrideIntegDir !== null
@@ -489,7 +514,7 @@ if ($realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
                     if ($mappedPath !== null && is_file($mappedPath)) {
                         $updatedClassMap[$cls] = $mappedPath;
                         $classMapChanged = true;
-                    } elseif ($realOverrideIntegDir !== null || isset($deniedIntegRelMap[$relSlashLower])) {
+                    } elseif ($realOverrideIntegDir !== null || $isDeniedIntegRel($relSlashLower)) {
                         unset($updatedClassMap[$cls]);
                         $classMapChanged = true;
                     }
@@ -503,13 +528,40 @@ if ($realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
         if ($deniedIntegRelMap !== []) {
             /** @var array<string, bool> $mc */
             $mc = $missingClassesProp->getValue($loader);
-            foreach ($deniedIntegRelMap as $origRel) {
-                if (str_ends_with(strtolower($origRel), '.php')) {
-                    $deniedClass = 'tests\\integration\\' . str_replace('/', '\\', substr($origRel, 0, -4));
+            foreach ($deniedIntegFileMap as $origRel) {
+                $deniedClass = 'tests\\integration\\' . str_replace('/', '\\', substr($origRel, 0, -4));
+                $overrideCand = $realOverrideIntegDir !== null
+                    ? $realOverrideIntegDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $origRel)
+                    : null;
+                if ($overrideCand === null || !is_file($overrideCand)) {
+                    $mc[$deniedClass] = true;
+                }
+            }
+            $realRepoIntegDir = realpath($repoIntegDir) ?: $repoIntegDir;
+            foreach ($deniedIntegDirPrefixes as $origDir) {
+                $scanDir = $repoIntegDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $origDir);
+                $realScanDir = is_dir($scanDir) ? realpath($scanDir) : false;
+                if ($realScanDir === false || !is_dir($realScanDir)) {
+                    continue;
+                }
+                $it = new RecursiveIteratorIterator(
+                    new RecursiveDirectoryIterator($realScanDir, FilesystemIterator::SKIP_DOTS)
+                );
+                /** @var SplFileInfo $fileInfo */
+                foreach ($it as $fileInfo) {
+                    if (!$fileInfo->isFile()) {
+                        continue;
+                    }
+                    $fullPath = $fileInfo->getPathname();
+                    $relFromRoot = ltrim(str_replace('\\', '/', substr($fullPath, strlen($realRepoIntegDir))), '/');
+                    if (!str_ends_with(strtolower($relFromRoot), '.php')) {
+                        continue;
+                    }
                     $overrideCand = $realOverrideIntegDir !== null
-                        ? $realOverrideIntegDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $origRel)
+                        ? $realOverrideIntegDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relFromRoot)
                         : null;
                     if ($overrideCand === null || !is_file($overrideCand)) {
+                        $deniedClass = 'tests\\integration\\' . str_replace('/', '\\', substr($relFromRoot, 0, -4));
                         $mc[$deniedClass] = true;
                     }
                 }

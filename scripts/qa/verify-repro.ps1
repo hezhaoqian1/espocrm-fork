@@ -165,65 +165,94 @@ function Sync-QaReproOverlayDir {
 
     $restored = [System.Collections.Generic.List[string]]::new()
     $removed = [System.Collections.Generic.List[string]]::new()
+    $blobPaths = [System.Collections.Generic.List[string]]::new()
+    $nonBlobPaths = [System.Collections.Generic.List[string]]::new()
 
     foreach ($relPath in @($dirtyInfo.Paths)) {
         if ([string]::IsNullOrWhiteSpace($relPath)) { continue }
-        $destFile = Join-Path $TargetDir ($relPath.Replace('/', '\'))
 
         $prevNativePref = $PSNativeCommandUseErrorActionPreference
         try {
             $PSNativeCommandUseErrorActionPreference = $false
-            $null = & git -C $RepoRoot cat-file -e "${RefSha}:${relPath}" 2>$null
-            $existsInRef = ($LASTEXITCODE -eq 0)
+            $objTypeOut = & git -C $RepoRoot cat-file -t "${RefSha}:${relPath}" 2>$null
+            $objType = if ($LASTEXITCODE -eq 0 -and $null -ne $objTypeOut) { (@($objTypeOut) -join '').Trim() } else { '' }
+            $isBlobInRef = ($LASTEXITCODE -eq 0 -and $objType -ceq 'blob')
         }
         finally {
             $PSNativeCommandUseErrorActionPreference = $prevNativePref
         }
 
-        if ($existsInRef) {
-            $parent = Split-Path -Parent $destFile
-            if (-not [string]::IsNullOrWhiteSpace($parent)) {
-                New-Item -ItemType Directory -Path $parent -Force | Out-Null
-            }
-
-            $psi = [System.Diagnostics.ProcessStartInfo]::new()
-            $psi.FileName = 'git'
-            $psi.ArgumentList.Add('-C')
-            $psi.ArgumentList.Add($RepoRoot)
-            $psi.ArgumentList.Add('show')
-            $psi.ArgumentList.Add("${RefSha}:${relPath}")
-            $psi.UseShellExecute = $false
-            $psi.RedirectStandardOutput = $true
-            $psi.RedirectStandardError = $true
-            $psi.CreateNoWindow = $true
-
-            $proc = [System.Diagnostics.Process]::Start($psi)
-            try {
-                $stderrTask = $proc.StandardError.ReadToEndAsync()
-                $fs = [System.IO.File]::Create($destFile)
-                try {
-                    $proc.StandardOutput.BaseStream.CopyTo($fs)
-                }
-                finally {
-                    $fs.Dispose()
-                }
-                $proc.WaitForExit()
-                $stderr = $stderrTask.GetAwaiter().GetResult()
-                if ($proc.ExitCode -ne 0) {
-                    Remove-Item -LiteralPath $destFile -Force -ErrorAction SilentlyContinue
-                    throw "git show '${RefSha}:${relPath}' failed (exit $($proc.ExitCode)): $($stderr.Trim())"
-                }
-            }
-            finally {
-                $proc.Dispose()
-            }
-
-            Format-QaOverlayExportedFile -RelativePath $relPath -DestinationPath $destFile -EspoVersion $EspoVersion
-            $restored.Add($relPath)
+        if ($isBlobInRef) {
+            $blobPaths.Add($relPath)
         }
-        elseif (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $TargetDir -FilePath $destFile) {
+        else {
+            $nonBlobPaths.Add($relPath)
+        }
+    }
+
+    # Pass 1: Remove all non-blob dirty entries (incl. untracked files or dirty files colliding with HEAD tree dirs)
+    foreach ($relPath in $nonBlobPaths) {
+        $destFile = Join-Path $TargetDir ($relPath.Replace('/', '\'))
+        if (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $TargetDir -FilePath $destFile) {
             $removed.Add($relPath)
         }
+    }
+
+    # Pass 2: Restore all HEAD blobs (clearing any remaining obstructing leaf file along parent segments first)
+    $normTargetRoot = [System.IO.Path]::GetFullPath($TargetDir).TrimEnd('\', '/')
+    foreach ($relPath in $blobPaths) {
+        $destFile = Join-Path $TargetDir ($relPath.Replace('/', '\'))
+        $parent = Split-Path -Parent $destFile
+        if (-not [string]::IsNullOrWhiteSpace($parent)) {
+            $cursor = [System.IO.Path]::GetFullPath($parent).TrimEnd('\', '/')
+            while (
+                -not [string]::IsNullOrWhiteSpace($cursor) -and
+                -not [string]::Equals($cursor.TrimEnd('\', '/'), $normTargetRoot, [System.StringComparison]::OrdinalIgnoreCase) -and
+                $cursor.StartsWith($normTargetRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)
+            ) {
+                if (Test-Path -LiteralPath $cursor -PathType Leaf) {
+                    Remove-Item -LiteralPath $cursor -Force -ErrorAction Stop
+                    break
+                }
+                $cursor = Split-Path -Parent $cursor
+            }
+            New-Item -ItemType Directory -Path $parent -Force | Out-Null
+        }
+
+        $psi = [System.Diagnostics.ProcessStartInfo]::new()
+        $psi.FileName = 'git'
+        $psi.ArgumentList.Add('-C')
+        $psi.ArgumentList.Add($RepoRoot)
+        $psi.ArgumentList.Add('show')
+        $psi.ArgumentList.Add("${RefSha}:${relPath}")
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        try {
+            $stderrTask = $proc.StandardError.ReadToEndAsync()
+            $fs = [System.IO.File]::Create($destFile)
+            try {
+                $proc.StandardOutput.BaseStream.CopyTo($fs)
+            }
+            finally {
+                $fs.Dispose()
+            }
+            $proc.WaitForExit()
+            $stderr = $stderrTask.GetAwaiter().GetResult()
+            if ($proc.ExitCode -ne 0) {
+                Remove-Item -LiteralPath $destFile -Force -ErrorAction SilentlyContinue
+                throw "git show '${RefSha}:${relPath}' failed (exit $($proc.ExitCode)): $($stderr.Trim())"
+            }
+        }
+        finally {
+            $proc.Dispose()
+        }
+
+        Format-QaOverlayExportedFile -RelativePath $relPath -DestinationPath $destFile -EspoVersion $EspoVersion
+        $restored.Add($relPath)
     }
 
     Write-QaOverlayBuildMeta -PackageDir $TargetDir -RefSha $RefSha -Reason 'verify-repro-scrub'
@@ -1004,6 +1033,7 @@ $envKeysToSave = @(
     'ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS',
     'TEST_INSTALL_PATH',
     'TEST_CONFIG_PATH',
+    'TEST_DISABLE_CLEAN_SNAPSHOT',
     'MYSQL_PWD',
     'TEST_DATABASE_PLATFORM',
     'TEST_DATABASE_CHARSET',
@@ -1019,6 +1049,8 @@ foreach ($k in $envKeysToSave) {
 }
 
 $mariaDbHandle = $null
+$liveBuildLockPath = Join-Path $repoRoot "build\.qa-live-build-$espoVersion.lock"
+$liveBuildLockStream = $null
 $dbReady = $false
 $verified = $false
 $artifactsSaved = $false
@@ -1171,9 +1203,31 @@ try {
     # Immediately isolate ambient shell env vars before any DB or Tester operations
     Remove-Item Env:TEST_INSTALL_PATH -ErrorAction SilentlyContinue
     Remove-Item Env:TEST_CONFIG_PATH -ErrorAction SilentlyContinue
+    Remove-Item Env:TEST_DISABLE_CLEAN_SNAPSHOT -ErrorAction SilentlyContinue
     Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
     Remove-Item Env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR -ErrorAction SilentlyContinue
     Remove-Item Env:ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS -ErrorAction SilentlyContinue
+
+    # Acquire cross-process exclusive lock around repo-global build/EspoCRM-<version> recovery, build, and swap window
+    $liveBuildLockParent = Split-Path -Parent $liveBuildLockPath
+    if (-not [string]::IsNullOrWhiteSpace($liveBuildLockParent) -and -not (Test-Path -LiteralPath $liveBuildLockParent -PathType Container)) {
+        New-Item -ItemType Directory -Path $liveBuildLockParent -Force | Out-Null
+    }
+    try {
+        $liveBuildLockStream = [System.IO.File]::Open(
+            $liveBuildLockPath,
+            [System.IO.FileMode]::OpenOrCreate,
+            [System.IO.FileAccess]::ReadWrite,
+            [System.IO.FileShare]::None
+        )
+        $lockBytes = [System.Text.Encoding]::UTF8.GetBytes("pid=$PID runId=$runId`n")
+        $liveBuildLockStream.SetLength(0)
+        $liveBuildLockStream.Write($lockBytes, 0, $lockBytes.Length)
+        $liveBuildLockStream.Flush()
+    }
+    catch {
+        throw "Another QA process holds the live build lock '$liveBuildLockPath'. Wait for it to finish before running verify-repro.ps1 ($($_.Exception.Message))."
+    }
 
     # Recover any leftover HEAD backup from an interrupted verify-repro/verify-change run BEFORE checking/building package
     $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $espoVersion
@@ -1630,6 +1684,14 @@ finally {
     }
     elseif ($headBackedUp -and (Test-Path -LiteralPath $headBackupDir)) {
         Write-Host "[WARN] Preserved HEAD build backup because restoration did not complete: $headBackupDir" -ForegroundColor Yellow
+    }
+
+    if ($null -ne $liveBuildLockStream) {
+        try { $liveBuildLockStream.Dispose() } catch {}
+        $liveBuildLockStream = $null
+        if (Test-Path -LiteralPath $liveBuildLockPath -PathType Leaf) {
+            try { Remove-Item -LiteralPath $liveBuildLockPath -Force -ErrorAction SilentlyContinue } catch {}
+        }
     }
 
     foreach ($k in $envKeysToSave) {

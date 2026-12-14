@@ -2856,7 +2856,8 @@ function Invoke-VcPhpUnitSingle {
         'TEST_DATABASE_PLATFORM',
         'TEST_DATABASE_CHARSET',
         'TEST_INSTALL_PATH',
-        'TEST_CONFIG_PATH'
+        'TEST_CONFIG_PATH',
+        'TEST_DISABLE_CLEAN_SNAPSHOT'
     )
     $saved = @{}
     foreach ($k in $envKeys) {
@@ -2957,6 +2958,7 @@ function Invoke-VcPhpUnitSingle {
         else {
             Remove-Item Env:TEST_CONFIG_PATH -ErrorAction SilentlyContinue
         }
+        Remove-Item Env:TEST_DISABLE_CLEAN_SNAPSHOT -ErrorAction SilentlyContinue
 
         $PSNativeCommandUseErrorActionPreference = $false
         $rawOut = @(& $PhpExe @phpArgs 2>&1)
@@ -3187,6 +3189,7 @@ function Invoke-VcIntegrationParallel {
             $psi.Environment['TEST_DATABASE_CHARSET'] = 'utf8mb4'
             $psi.Environment['TEST_INSTALL_PATH'] = $wInstallRel
             $psi.Environment['TEST_CONFIG_PATH'] = $wConfigAbs
+            [void]$psi.Environment.Remove('TEST_DISABLE_CLEAN_SNAPSHOT')
             if (-not [string]::IsNullOrWhiteSpace($OverrideAppDir)) {
                 $psi.Environment['ESPO_QA_OVERRIDE_APP_DIR'] = $OverrideAppDir
             }

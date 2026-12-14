@@ -702,6 +702,7 @@ $envKeysToSave = @(
     'TEST_DATABASE_PASSWORD',
     'TEST_INSTALL_PATH',
     'TEST_CONFIG_PATH',
+    'TEST_DISABLE_CLEAN_SNAPSHOT',
     'ESPO_QA_DB_PASSWORD',
     'ESPO_QA_ADMIN_PASSWORD',
     'MYSQL_PWD'
@@ -840,6 +841,7 @@ function Resolve-QaSuiteTargets {
 function Clear-QaSingleWorkerNonDbEnv {
     Remove-Item Env:TEST_INSTALL_PATH -ErrorAction SilentlyContinue
     Remove-Item Env:TEST_CONFIG_PATH -ErrorAction SilentlyContinue
+    Remove-Item Env:TEST_DISABLE_CLEAN_SNAPSHOT -ErrorAction SilentlyContinue
 }
 
     $suiteTargets = @(Resolve-QaSuiteTargets -Suite $Suite -ResolvedModules @($resolvedModules) -SlowSuitePaths $slowSuitePaths)
@@ -1230,6 +1232,7 @@ function Clear-QaSingleWorkerNonDbEnv {
     $env:TEST_DATABASE_PASSWORD = $DbPassword
     Remove-Item Env:TEST_INSTALL_PATH -ErrorAction SilentlyContinue
     Remove-Item Env:TEST_CONFIG_PATH -ErrorAction SilentlyContinue
+    Remove-Item Env:TEST_DISABLE_CLEAN_SNAPSHOT -ErrorAction SilentlyContinue
 
     # Load historical JUnit timing baseline once when parallel sharding may be used
     $timingMap = @{}
@@ -1395,6 +1398,7 @@ function Clear-QaSingleWorkerNonDbEnv {
                         $psi.Environment['TEST_DATABASE_PASSWORD'] = $DbPassword
                         $psi.Environment['TEST_INSTALL_PATH'] = $spec.InstallRelPath
                         $psi.Environment['TEST_CONFIG_PATH'] = $spec.ConfigPath
+                        [void]$psi.Environment.Remove('TEST_DISABLE_CLEAN_SNAPSHOT')
 
                         $stdoutFs = [System.IO.File]::Create($spec.StdoutLog)
                         $stderrFs = [System.IO.File]::Create($spec.StderrLog)

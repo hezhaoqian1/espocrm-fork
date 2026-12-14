@@ -208,6 +208,17 @@ class Tester
         return in_array(strtolower(trim($raw)), ['1', 'true', 'yes', 'on'], true);
     }
 
+    private function shouldInheritRepoConfigSiteUrl(): bool
+    {
+        if ($this->hasExplicitConfigPath) {
+            return false;
+        }
+
+        $envDbName = getenv('TEST_DATABASE_NAME');
+
+        return $envDbName === false || trim($envDbName) === '';
+    }
+
     private function normalizeParams(array $params): array
     {
         $namespaceToRemove = 'tests\\integration\\Espo';
@@ -604,7 +615,7 @@ class Tester
             throw new RuntimeException("Espo build is not found. Run `grunt test`.");
         }
 
-        if (!isset($configData['siteUrl']) && file_exists('data/config.php')) {
+        if ($this->shouldInheritRepoConfigSiteUrl() && !isset($configData['siteUrl']) && file_exists('data/config.php')) {
             $mainConfigData = include('data/config.php');
 
             if (isset($mainConfigData['siteUrl'])) {
@@ -618,6 +629,10 @@ class Tester
 
         $snapshotKey = $this->buildCleanSnapshotKey($latestEspoDir, $configData);
         $cleanSnapshotDisabled = $this->isCleanSnapshotDisabled();
+        if ($cleanSnapshotDisabled) {
+            Registry::$isCleanAndReady = false;
+            Registry::$cleanSnapshot = null;
+        }
 
         if (
             !$cleanSnapshotDisabled &&

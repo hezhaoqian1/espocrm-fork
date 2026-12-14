@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -28742,25 +28742,45 @@ echo json_encode(['missingNoTx' => $missingNoTx, 'tz1Fin' => $tz1Fin, 'tz2Fin' =
         }
         $q7604Ok = ($q7604Fail.Count -eq 0)
 
-        # Q76-05: T109/T110/T104 behavioral upgrades + docs/QA.md 112 count
+        # Q76-05: T109/T110/T104 behavioral upgrades (via PowerShell AST excluding comments) + docs/QA.md 112 count
         $q7605Fail = [System.Collections.Generic.List[string]]::new()
-        $hSrc112 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-qa-harness.ps1') -Raw -Encoding UTF8
-        $t109SliceM = [regex]::Match($hSrc112, '(?s)# T109-AUDIT-7201:.*?# T110-')
-        $t109Slice = if ($t109SliceM.Success) { $t109SliceM.Value } else { '' }
-        if ([string]::IsNullOrEmpty($t109Slice) -or $t109Slice -match 'preg_match\(''/!\\\$v1OutcomeOk\|!\\\$v2OutcomeOk\|!\\\$v3OutcomeOk/''') {
+        $hPath112 = Join-Path $PSScriptRoot 'test-qa-harness.ps1'
+        $hSrc112 = Get-Content -LiteralPath $hPath112 -Raw -Encoding UTF8
+        $hAst112 = Parse-PowerShellAst -ScriptPath $hPath112
+        $getAstNodesInRange112 = {
+            param([int]$StartOff, [int]$EndOff)
+            if ($StartOff -lt 0 -or $EndOff -le $StartOff) { return @() }
+            return @($hAst112.FindAll({
+                param($n)
+                ($n -is [System.Management.Automation.Language.CommandAst] -or $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -or $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) `
+                    -and $n.Extent.StartOffset -ge $StartOff -and $n.Extent.EndOffset -le $EndOff
+            }, $true))
+        }
+        $t109Start112 = $hSrc112.IndexOf('# T109-AUDIT-7201:')
+        $t110Start112 = $hSrc112.IndexOf('# T110-AUDIT-7301:')
+        $t111Start112 = $hSrc112.IndexOf('# T111-AUDIT-7401:')
+        $t104Start112 = $hSrc112.IndexOf('# T104-AUDIT-6601:')
+        $t105Start112 = $hSrc112.IndexOf('# T105-')
+
+        $t109Nodes = & $getAstNodesInRange112 $t109Start112 $t110Start112
+        $t109Cmds = @($t109Nodes | Where-Object { $_ -is [System.Management.Automation.Language.CommandAst] } | ForEach-Object { $_.GetCommandName() })
+        $t109Strs = @($t109Nodes | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] } | ForEach-Object { $_.Value })
+        if ($t109Nodes.Count -eq 0 -or (@($t109Strs | Where-Object { $_ -match 'preg_match\(''/!\\\$v1OutcomeOk\|!\\\$v2OutcomeOk\|!\\\$v3OutcomeOk/''' }).Count -gt 0)) {
             $q7605Fail.Add('t109-still-uses-weak-OR-regex-for-bug46')
         }
-        if ([string]::IsNullOrEmpty($t109Slice) -or $t109Slice -notmatch 'Invoke-WebRequest' -or $t109Slice -notmatch 'font/woff' -or $t109Slice -notmatch 'image/webp') {
+        if (($t109Cmds -notcontains 'Invoke-WebRequest') -or ($t109Strs -notcontains 'font/woff') -or ($t109Strs -notcontains 'image/webp')) {
             $q7605Fail.Add('t109-missing-real-http-router-mime-checks')
         }
-        $t110SliceM = [regex]::Match($hSrc112, '(?s)# T110-AUDIT-7301:.*?# T111-')
-        $t110Slice = if ($t110SliceM.Success) { $t110SliceM.Value } else { '' }
-        if ([string]::IsNullOrEmpty($t110Slice) -or $t110Slice -notmatch 'probe-tz-110\.php' -or $t110Slice -notmatch 'token_get_all') {
+
+        $t110Nodes = & $getAstNodesInRange112 $t110Start112 $t111Start112
+        $t110Strs = @($t110Nodes | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] } | ForEach-Object { $_.Value })
+        if ($t110Nodes.Count -eq 0 -or ($t110Strs -notcontains 'probe-tz-110.php') -or (@($t110Strs | Where-Object { $_ -match 'token_get_all' }).Count -eq 0)) {
             $q7605Fail.Add('t110-q7305-missing-token_get_all-comment-strip')
         }
-        $t104SliceM = [regex]::Match($hSrc112, '(?s)# T104-AUDIT-6601:.*?# T105-')
-        $t104Slice = if ($t104SliceM.Success) { $t104SliceM.Value } else { '' }
-        if ([string]::IsNullOrEmpty($t104Slice) -or $t104Slice -match '\$code\[\$i\]\s*===\s*''\{''' -or $t104Slice -notmatch 'QaT104B61\\reproEvaluateBug61V4Outcome') {
+
+        $t104Nodes = & $getAstNodesInRange112 $t104Start112 $t105Start112
+        $t104Strs = @($t104Nodes | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] } | ForEach-Object { $_.Value })
+        if ($t104Nodes.Count -eq 0 -or (@($t104Strs | Where-Object { $_ -match '\$code\[\$i\]\s*===\s*''\{''' }).Count -gt 0) -or (@($t104Strs | Where-Object { $_ -match 'QaT104B61\\reproEvaluateBug61V4Outcome' }).Count -eq 0)) {
             $q7605Fail.Add('t104-still-uses-naive-char-brace-extractFn-or-missing-truth-table')
         }
         $qaDoc112 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
@@ -28807,18 +28827,32 @@ try {
             'BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass'
         )
 
-        # QCE-01: 64-bug registration parity across verify-live-bugs.php, run-live-repros.ps1, verify-change.ps1
+        # QCE-01: exact 5-registry parity across verify-live-bugs.php (ALL_BUG_IDS/BUG_SOURCE_FILES/$allRunners), run-live-repros.ps1 ($knownBugIds), and verify-change.ps1 ($knownLiveBugIds)
         $qce01Fail = [System.Collections.Generic.List[string]]::new()
-        $rlrSrc113 = Get-Content -LiteralPath $rlrPath113 -Raw -Encoding UTF8
-        $vcSrc113  = Get-Content -LiteralPath $vcPath113 -Raw -Encoding UTF8
-        $rlrIds113 = @([regex]::Matches($rlrSrc113, "'(BUG-\d{2}-[a-z0-9-]+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
-        $vcIds113  = @([regex]::Matches(([regex]::Match($vcSrc113, '(?s)\$knownLiveBugIds\s*=\s*@\((.*?)\)')).Groups[1].Value, "'(BUG-\d{2}-[a-z0-9-]+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+        $extractPsArrayBugIds113 = {
+            param([string]$ScriptFile, [string]$VarName)
+            $ast = Parse-PowerShellAst -ScriptPath $ScriptFile
+            $assign = @($ast.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq "`$$VarName"
+            }, $true)) | Select-Object -First 1
+            if ($null -eq $assign) { return @() }
+            return @($assign.Right.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -cmatch '^BUG-\d{2}-[a-z0-9-]+$'
+            }, $true) | ForEach-Object { $_.Value } | Sort-Object -Unique)
+        }
+        $rlrIds113 = & $extractPsArrayBugIds113 $rlrPath113 'knownBugIds'
+        $vcIds113  = & $extractPsArrayBugIds113 $vcPath113 'knownLiveBugIds'
         foreach ($nb in $expectedNewBugs113) {
             if ($rlrIds113 -notcontains $nb) { $qce01Fail.Add("rlr-missing-$nb") }
             if ($vcIds113 -notcontains $nb)  { $qce01Fail.Add("vc-missing-$nb") }
         }
         if ($rlrIds113.Count -lt 64) { $qce01Fail.Add("rlr-count-lt-64($($rlrIds113.Count))") }
         if ($vcIds113.Count -lt 64)  { $qce01Fail.Add("vc-count-lt-64($($vcIds113.Count))") }
+        if (($rlrIds113 -join ',') -cne ($vcIds113 -join ',')) {
+            $qce01Fail.Add("rlr-vs-vc-set-mismatch(rlr=$($rlrIds113.Count),vc=$($vcIds113.Count))")
+        }
 
         # QCE-02..04: PHP token_get_all + pure evaluator truth tables for BUG-62, BUG-63, BUG-64 & sweep hygiene
         $qce02Fail = [System.Collections.Generic.List[string]]::new()
@@ -28856,6 +28890,48 @@ $extractFn = static function (string $code, string $fnName): string {
 $hasConsts = str_contains($clean, "const BUG_62_ID = 'BUG-62-reminder-saver-duplicate-and-custom-wipe'")
     && str_contains($clean, "const BUG_63_ID = 'BUG-63-opportunity-reports-field-read-and-team-acl-bypass'")
     && str_contains($clean, "const BUG_64_ID = 'BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass'");
+// Parse exact ID sets from ALL_BUG_IDS, BUG_SOURCE_FILES, and $allRunners via PHP tokenizer
+$bugConstMap = [];
+if (preg_match_all("/const\s+(BUG_\d{2}_ID)\s*=\s*'([^']+)'/", $clean, $cm, PREG_SET_ORDER)) {
+    foreach ($cm as $row) { $bugConstMap[$row[1]] = $row[2]; }
+}
+$extractBracketTokens = static function (string $code, string $anchorRegex): array {
+    if (preg_match($anchorRegex, $code, $m, PREG_OFFSET_CAPTURE) !== 1) { return []; }
+    $sub = "<?php\n" . substr($code, $m[0][1]);
+    $toks = token_get_all($sub);
+    $n = count($toks);
+    $start = -1;
+    for ($i = 0; $i < $n; $i++) { if ($toks[$i] === '[') { $start = $i; break; } }
+    if ($start < 0) { return []; }
+    $depth = 0; $out = [];
+    for ($i = $start; $i < $n; $i++) {
+        $t = $toks[$i];
+        if ($t === '[') { $depth++; if ($depth === 1) { continue; } }
+        elseif ($t === ']') { $depth--; if ($depth === 0) { break; } }
+        $out[] = [$depth, $t];
+    }
+    return $out;
+};
+$resolveTopLevelBugIds = static function (array $items, bool $keysOnly) use ($bugConstMap): array {
+    $ids = [];
+    $n = count($items);
+    for ($i = 0; $i < $n; $i++) {
+        [$d, $t] = $items[$i];
+        if ($d !== 1 || !is_array($t) || $t[0] !== T_STRING || !isset($bugConstMap[$t[1]])) { continue; }
+        if ($keysOnly) {
+            $j = $i + 1;
+            while ($j < $n && is_array($items[$j][1]) && $items[$j][1][0] === T_WHITESPACE) { $j++; }
+            if ($j >= $n || !is_array($items[$j][1]) || $items[$j][1][0] !== T_DOUBLE_ARROW) { continue; }
+        }
+        $ids[$bugConstMap[$t[1]]] = true;
+    }
+    $list = array_keys($ids);
+    sort($list, SORT_STRING);
+    return $list;
+};
+$allBugIdsList = $resolveTopLevelBugIds($extractBracketTokens($clean, '/const\s+ALL_BUG_IDS\s*=/'), false);
+$sourceFilesIdsList = $resolveTopLevelBugIds($extractBracketTokens($clean, '/const\s+BUG_SOURCE_FILES\s*=/'), true);
+$allRunnersIdsList = $resolveTopLevelBugIds($extractBracketTokens($clean, '/\$allRunners\s*=/'), true);
 $sweepFn = $extractFn($clean, 'reproSweepNewEntities');
 $sweepHasTlJoins = str_contains($sweepFn, 'AccountTargetList')
     && str_contains($sweepFn, 'ContactTargetList')
@@ -28924,6 +29000,9 @@ if ($b64Eval !== '') {
 
 echo json_encode([
     'hasConsts' => $hasConsts,
+    'allBugIds' => $allBugIdsList,
+    'sourceFilesIds' => $sourceFilesIdsList,
+    'allRunnersIds' => $allRunnersIdsList,
     'sweepHasTlJoins' => $sweepHasTlJoins,
     'b62Found' => $b62 !== '' && str_contains($b62, 'defaultReminders') && str_contains($b62, 'reproEvaluateBug62Outcome('),
     'b62EvalOk' => $b62EvalOk,
@@ -28950,6 +29029,12 @@ echo json_encode([
         }
         else {
             if (-not [bool]$obj113.hasConsts)       { $qce01Fail.Add('vlb-missing-BUG_62_63_64-constants') }
+            $phpAllIds113 = @($obj113.allBugIds | Sort-Object -Unique)
+            $phpSrcIds113 = @($obj113.sourceFilesIds | Sort-Object -Unique)
+            $phpRunIds113 = @($obj113.allRunnersIds | Sort-Object -Unique)
+            if (($phpAllIds113 -join ',') -cne ($rlrIds113 -join ',')) { $qce01Fail.Add("ALL_BUG_IDS-mismatch(php=$($phpAllIds113.Count),rlr=$($rlrIds113.Count))") }
+            if (($phpSrcIds113 -join ',') -cne ($rlrIds113 -join ',')) { $qce01Fail.Add("BUG_SOURCE_FILES-mismatch(src=$($phpSrcIds113.Count),rlr=$($rlrIds113.Count))") }
+            if (($phpRunIds113 -join ',') -cne ($rlrIds113 -join ',')) { $qce01Fail.Add("allRunners-mismatch(run=$($phpRunIds113.Count),rlr=$($rlrIds113.Count))") }
             if (-not [bool]$obj113.sweepHasTlJoins) { $qce02Fail.Add('sweep-missing-Reminder-or-TargetList-joins') }
             if (-not [bool]$obj113.b62Found)        { $qce02Fail.Add('bug62-fn-or-defaultReminders-missing') }
             if (-not [bool]$obj113.b62EvalOk)       { $qce02Fail.Add('bug62-eval-truth-table-failed') }
@@ -29476,6 +29561,375 @@ end
 }
 catch {
     Add-HarnessTestResult -Id 'T114-AUDIT-7801' -Name 'AUDIT-7801..8101 Scripts & Docs Hardening' -Passed $false -Detail $_.Exception.Message
+}
+
+# T115-AUDIT-8201:
+#   Q82T-01: check-env.php enforces 3 additional session_* functions (session_destroy, session_id, session_write_close -> 8 total) and 3 get_declared_* functions required by repro-bootstrap.php (get_declared_classes, get_declared_interfaces, get_declared_traits -> 157 core runtime funcs), failing cleanly (exit=1, ok=false) when any is disabled.
+#   Q82T-02: repro-bootstrap.php ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS blocks case-variant tests\integration\ class lookups (Tests\Integration\... & tests\integration\testclasses\...) and directory-prefix entries (testClasses/Binding) via both class_exists() and Composer ClassLoader::findFile(), while preserving non-denied positive control.
+#   Q82T-03: verify-repro.ps1 Sync-QaReproOverlayDir verifies git cat-file -t == 'blob' (never writing tree listings when a dirty file collides with a HEAD tree), acquires a cross-process exclusive .qa-live-build- FileStream lock before Restore-QaInterruptedHeadBackup (released in outer finally), and run-regression.ps1 / verify-repro.ps1 / verify-change.ps1 all isolate TEST_DISABLE_CLEAN_SNAPSHOT.
+#   Q82T-04: tests/integration/Core/Tester.php ignores ambient repo-root data/config.php siteUrl when running in isolated TEST_CONFIG_PATH or TEST_DATABASE_NAME mode (while keeping legacy fallback when neither is set), and clears Registry::$isCleanAndReady/$cleanSnapshot up front before reset() when TEST_DISABLE_CLEAN_SNAPSHOT is enabled.
+#   Q82T-05: T113 QCE-01 verifies exact 5-registry set parity across ALL_BUG_IDS, BUG_SOURCE_FILES, $allRunners, $knownBugIds, and $knownLiveBugIds; T112 Q76-05 uses PowerShell AST (excluding comments) rather than raw text regexes; docs/QA.md & docs/WINDOWS.md align on 157 runtime funcs, 8 session_* funcs, get_declared_*, and 115 T1..T115.
+try {
+    $t115Dir = Join-Path $defaults.TmpRoot ("qa-harness-t115-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t115Dir -Force | Out-Null
+    try {
+        # Q82T-01: check-env.php 3 new session_* + 3 new get_declared_* disable_functions behavioral proofs
+        $q82t01Fail = [System.Collections.Generic.List[string]]::new()
+        $cePhp115 = Join-Path $PSScriptRoot 'check-env.php'
+        $prevN115 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            foreach ($fnName in @('session_destroy', 'session_id', 'session_write_close', 'get_declared_classes', 'get_declared_interfaces', 'get_declared_traits')) {
+                $rawCe = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d "disable_functions=$fnName" $cePhp115 --skip-db --json 2>&1)
+                $ecCe = $LASTEXITCODE
+                $outCe = (@($rawCe | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+                $jCe = try { if ($outCe.IndexOf('{') -ge 0) { $outCe.Substring($outCe.IndexOf('{')) | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+                $capCheck = if ($null -ne $jCe -and $jCe.PSObject.Properties['checks']) {
+                    @($jCe.checks | Where-Object { $null -ne $_ -and $_.PSObject.Properties['name'] -and ([string]$_.name -match 'PHP Extension Capabilities') }) | Select-Object -First 1
+                } else { $null }
+                $okVal115 = if ($null -ne $jCe -and $jCe.PSObject.Properties['ok']) { $jCe.ok } else { $null }
+                $capStatus115 = if ($null -ne $capCheck -and $capCheck.PSObject.Properties['status']) { [string]$capCheck.status } else { '' }
+                $capVal115 = if ($null -ne $capCheck -and $capCheck.PSObject.Properties['value']) { [string]$capCheck.value } else { '' }
+                if ($ecCe -ne 1 -or $null -eq $jCe -or $okVal115 -ne $false -or $null -eq $capCheck -or $capStatus115 -cne 'FAIL' -or ($capVal115 -notmatch [regex]::Escape($fnName))) {
+                    $okDiag115 = if ($null -eq $okVal115) { '<null>' } else { [string]$okVal115 }
+                    $capDiag115 = if ([string]::IsNullOrEmpty($capStatus115)) { '<missing>' } else { $capStatus115 }
+                    $q82t01Fail.Add("check-env-did-not-fail-$fnName(ec=$ecCe,ok=$okDiag115,cap=$capDiag115)")
+                }
+            }
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN115 }
+        $q82t01Ok = ($q82t01Fail.Count -eq 0)
+
+        # Q82T-02: repro-bootstrap.php case-variant & directory-prefix ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS behavioral probes
+        $q82t02Fail = [System.Collections.Generic.List[string]]::new()
+        $boot115 = Join-Path $PSScriptRoot 'repro-bootstrap.php'
+        $probe115Boot = Join-Path $t115Dir 'probe-boot-115.php'
+        [System.IO.File]::WriteAllText($probe115Boot, @'
+<?php
+declare(strict_types=1);
+$mode = $argv[1] ?? '';
+$loader = require $argv[2] . '/vendor/autoload.php';
+if ($mode === 'file-case') {
+    $mixedExists = class_exists('Tests\\Integration\\testClasses\\Binding\\SomeClass', true);
+    $lowerExists = class_exists('tests\\integration\\testclasses\\binding\\SomeClass', true);
+    $exactExists = class_exists('tests\\integration\\testClasses\\Binding\\SomeClass', true);
+    $findExact = $loader->findFile('tests\\integration\\testClasses\\Binding\\SomeClass');
+    $otherAllowed = class_exists('tests\\integration\\testClasses\\Binding\\SomeService', true);
+    echo json_encode([
+        'mixedBlocked' => !$mixedExists,
+        'lowerBlocked' => !$lowerExists,
+        'exactBlocked' => !$exactExists,
+        'findExactBlocked' => $findExact === false,
+        'otherAllowed' => $otherAllowed,
+    ]);
+} elseif ($mode === 'dir-prefix') {
+    $findExact = $loader->findFile('tests\\integration\\testClasses\\Binding\\SomeClass');
+    $exactExists = class_exists('tests\\integration\\testClasses\\Binding\\SomeClass', true);
+    $mixedExists = class_exists('Tests\\Integration\\testClasses\\Binding\\SomeService', true);
+    echo json_encode([
+        'findExactBlocked' => $findExact === false,
+        'exactBlocked' => !$exactExists,
+        'mixedBlocked' => !$mixedExists,
+    ]);
+}
+'@, [System.Text.UTF8Encoding]::new($false))
+        $savedDeny115 = [Environment]::GetEnvironmentVariable('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS', 'Process')
+        $savedOvrApp115 = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', 'Process')
+        $savedOvrInt115 = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', 'Process')
+        $prevN115b = $PSNativeCommandUseErrorActionPreference
+        try {
+            Remove-Item Env:ESPO_QA_OVERRIDE_APP_DIR -ErrorAction SilentlyContinue
+            Remove-Item Env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR -ErrorAction SilentlyContinue
+            $PSNativeCommandUseErrorActionPreference = $false
+
+            $env:ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS = 'testClasses/Binding/SomeClass.php'
+            $rawB1 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d "auto_prepend_file=$boot115" $probe115Boot 'file-case' $repoRoot 2>&1)
+            $ecB1 = $LASTEXITCODE
+            $outB1 = (@($rawB1 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $objB1 = try { if ($ecB1 -eq 0 -and $outB1.IndexOf('{') -ge 0) { $outB1.Substring($outB1.IndexOf('{')) | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+            if ($null -eq $objB1 -or -not ($objB1.mixedBlocked -and $objB1.lowerBlocked -and $objB1.exactBlocked -and $objB1.findExactBlocked -and $objB1.otherAllowed)) {
+                $q82t02Fail.Add("boot-file-case-failed(ec=$ecB1,out=$outB1)")
+            }
+
+            $env:ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS = 'testclasses/binding'
+            $rawB2 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d "auto_prepend_file=$boot115" $probe115Boot 'dir-prefix' $repoRoot 2>&1)
+            $ecB2 = $LASTEXITCODE
+            $outB2 = (@($rawB2 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $objB2 = try { if ($ecB2 -eq 0 -and $outB2.IndexOf('{') -ge 0) { $outB2.Substring($outB2.IndexOf('{')) | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+            if ($null -eq $objB2 -or -not ($objB2.findExactBlocked -and $objB2.exactBlocked -and $objB2.mixedBlocked)) {
+                $q82t02Fail.Add("boot-dir-prefix-failed(ec=$ecB2,out=$outB2)")
+            }
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevN115b
+            [Environment]::SetEnvironmentVariable('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS', $savedDeny115, 'Process')
+            [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', $savedOvrApp115, 'Process')
+            [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', $savedOvrInt115, 'Process')
+        }
+        $q82t02Ok = ($q82t02Fail.Count -eq 0)
+
+        # Q82T-03: verify-repro.ps1 Sync-QaReproOverlayDir strict blob check (rejects tree collision) + cross-process lock + TEST_DISABLE_CLEAN_SNAPSHOT isolation across 3 runners
+        $q82t03Fail = [System.Collections.Generic.List[string]]::new()
+        $vrPath115 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $fnSync115 = Get-AstFunctionDefinition -ScriptPath $vrPath115 -FunctionName 'Sync-QaReproOverlayDir'
+        if ($null -eq $fnSync115) {
+            $q82t03Fail.Add('missing-Sync-QaReproOverlayDir')
+        }
+        else {
+            $gitRepo115 = Join-Path $t115Dir 'repo-tree-collision'
+            $pkg115 = Join-Path $t115Dir 'pkg-tree-collision'
+            New-Item -ItemType Directory -Path (Join-Path $gitRepo115 'application\Espo\SubTree'), (Join-Path $pkg115 'application\Espo') -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $gitRepo115 'application\Espo\SubTree\A.php'), "<?php`n", [System.Text.UTF8Encoding]::new($false))
+            $prevN115g = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                & git -C $gitRepo115 init -q *>&1 | Out-Null
+                & git -C $gitRepo115 config user.email 'qa@example.test' *>&1 | Out-Null
+                & git -C $gitRepo115 config user.name 'QA' *>&1 | Out-Null
+                & git -C $gitRepo115 add . *>&1 | Out-Null
+                & git -C $gitRepo115 commit -q -m 'init' *>&1 | Out-Null
+                $sha115 = (& git -C $gitRepo115 rev-parse HEAD 2>$null).Trim()
+                # Replace tracked directory SubTree with a dirty file named SubTree so git cat-file -e HEAD:application/Espo/SubTree returns 0 (tree)!
+                Remove-Item -LiteralPath (Join-Path $gitRepo115 'application\Espo\SubTree') -Recurse -Force
+                [System.IO.File]::WriteAllText((Join-Path $gitRepo115 'application\Espo\SubTree'), 'dirty-file', [System.Text.UTF8Encoding]::new($false))
+                [System.IO.File]::WriteAllText((Join-Path $pkg115 'application\Espo\SubTree'), 'dirty-file', [System.Text.UTF8Encoding]::new($false))
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN115g }
+
+            try {
+                & {
+                    Set-StrictMode -Version Latest
+                    . ([scriptblock]::Create($fnSync115.Extent.Text))
+                    # Pass forward-slash TargetDir to prove Pass-2 leaf-obstruction cleanup normalizes $cursor too
+                    $syncRes115 = Sync-QaReproOverlayDir -RepoRoot $gitRepo115 -TargetDir ($pkg115.Replace('\', '/')) -RefSha $sha115 -EspoVersion '10.1.4'
+                    $collPath = Join-Path $pkg115 'application\Espo\SubTree'
+                    if (Test-Path -LiteralPath $collPath -PathType Leaf) {
+                        $q82t03Fail.Add("sync-wrote-tree-as-file($(Get-Content -LiteralPath $collPath -Raw))")
+                    }
+                    if (-not (Test-Path -LiteralPath (Join-Path $collPath 'A.php') -PathType Leaf)) {
+                        $q82t03Fail.Add('sync-failed-to-restore-blob-inside-colliding-tree')
+                    }
+                }
+            }
+            catch {
+                $q82t03Fail.Add("sync-threw-on-tree-collision($($_.Exception.Message))")
+            }
+        }
+        # AST-based verification of verify-repro.ps1 cross-process FileShare::None lock ordering & outer finally Dispose()
+        $vrAst115 = Parse-PowerShellAst -ScriptPath $vrPath115
+        $vrLockOpenNodes115 = @($vrAst115.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+            $n.Member.Extent.Text -eq 'Open' -and
+            $n.Expression.Extent.Text -match 'System\.IO\.File' -and
+            $n.Extent.Text -match 'FileShare\]::None' -and
+            $n.Extent.Text -match 'liveBuildLockPath'
+        }, $true))
+        $vrRecoverNodes115 = @($vrAst115.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and
+            $n.GetCommandName() -eq 'Restore-QaInterruptedHeadBackup'
+        }, $true))
+        $vrLockNameNodes115 = @($vrAst115.FindAll({
+            param($n)
+            ($n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -or $n -is [System.Management.Automation.Language.StringConstantExpressionAst]) -and
+            $n.Value -match '\.qa-live-build-'
+        }, $true))
+        $vrFinallyDisposeNodes115 = @($vrAst115.FindAll({
+            param($n)
+            if ($n -isnot [System.Management.Automation.Language.TryStatementAst] -or $null -eq $n.Finally) { return $false }
+            return @($n.Finally.FindAll({
+                param($m)
+                $m -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+                $m.Member.Extent.Text -eq 'Dispose' -and
+                $m.Expression.Extent.Text -eq '$liveBuildLockStream'
+            }, $true)).Count -gt 0
+        }, $true))
+        if ($vrLockNameNodes115.Count -eq 0 -or $vrLockOpenNodes115.Count -eq 0 -or $vrRecoverNodes115.Count -eq 0) {
+            $q82t03Fail.Add("verify-repro-missing-FileShare-None-lock-or-recovery-ast(name=$($vrLockNameNodes115.Count),open=$($vrLockOpenNodes115.Count),rec=$($vrRecoverNodes115.Count))")
+        }
+        elseif ($vrLockOpenNodes115[0].Extent.StartOffset -ge $vrRecoverNodes115[0].Extent.StartOffset) {
+            $q82t03Fail.Add('verify-repro-lock-acquired-after-Restore-QaInterruptedHeadBackup')
+        }
+        if ($vrFinallyDisposeNodes115.Count -eq 0) {
+            $q82t03Fail.Add('verify-repro-missing-liveBuildLockStream-Dispose-in-finally')
+        }
+
+        # AST-based verification of TEST_DISABLE_CLEAN_SNAPSHOT isolation across all 3 runners (including parallel workers)
+        foreach ($runnerName in @('run-regression.ps1', 'verify-repro.ps1', 'verify-change.ps1')) {
+            $rAst115 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot $runnerName)
+            $hasKeySave115 = @($rAst115.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                $n.Value -ceq 'TEST_DISABLE_CLEAN_SNAPSHOT'
+            }, $true)).Count -gt 0
+            $hasEnvRemove115 = @($rAst115.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and
+                $n.GetCommandName() -eq 'Remove-Item' -and
+                @($n.CommandElements | Where-Object { $_.Extent.Text -eq 'Env:TEST_DISABLE_CLEAN_SNAPSHOT' }).Count -gt 0
+            }, $true)).Count -gt 0
+            if (-not ($hasKeySave115 -and $hasEnvRemove115)) {
+                $q82t03Fail.Add("runner-missing-TEST_DISABLE_CLEAN_SNAPSHOT-ast($runnerName,key=$hasKeySave115,rm=$hasEnvRemove115)")
+            }
+        }
+        $vcParFn115 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Invoke-VcIntegrationParallel'
+        $vcParRm115 = if ($null -ne $vcParFn115) {
+            @($vcParFn115.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+                $n.Member.Extent.Text -eq 'Remove' -and
+                $n.Expression.Extent.Text -match 'Environment$' -and
+                @($n.Arguments | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $_.Value -ceq 'TEST_DISABLE_CLEAN_SNAPSHOT' }).Count -gt 0
+            }, $true)).Count -gt 0
+        } else { $false }
+        if (-not $vcParRm115) {
+            $q82t03Fail.Add('verify-change-Invoke-VcIntegrationParallel-missing-Environment-Remove-TEST_DISABLE_CLEAN_SNAPSHOT')
+        }
+        $rrAst115 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'run-regression.ps1')
+        $rrParRm115 = @($rrAst115.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+            $n.Member.Extent.Text -eq 'Remove' -and
+            $n.Expression.Extent.Text -match 'Environment$' -and
+            @($n.Arguments | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $_.Value -ceq 'TEST_DISABLE_CLEAN_SNAPSHOT' }).Count -gt 0
+        }, $true)).Count -gt 0
+        if (-not $rrParRm115) {
+            $q82t03Fail.Add('run-regression-parallel-missing-Environment-Remove-TEST_DISABLE_CLEAN_SNAPSHOT')
+        }
+        $q82t03Ok = ($q82t03Fail.Count -eq 0)
+
+        # Q82T-04: Tester.php guards ambient data/config.php siteUrl in isolated mode + eager Registry clear under TEST_DISABLE_CLEAN_SNAPSHOT
+        $q82t04Fail = [System.Collections.Generic.List[string]]::new()
+        $probe115Tester = Join-Path $t115Dir 'probe-tester-115.php'
+        [System.IO.File]::WriteAllText($probe115Tester, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$tmpDir = $argv[2];
+$src = (string) file_get_contents($repoRoot . '/tests/integration/Core/Tester.php');
+$clean = '';
+foreach (token_get_all($src) as $tok) {
+    if (is_array($tok)) { if ($tok[0] === T_COMMENT || $tok[0] === T_DOC_COMMENT) { continue; } $clean .= $tok[1]; }
+    else { $clean .= $tok; }
+}
+// Extract install() body to verify siteUrl ambient guard & eager cleanSnapshotDisabled Registry clear before reset()
+$extractFn = static function (string $code, string $fnName): string {
+    $toks = token_get_all($code); $n = count($toks);
+    for ($i = 0; $i < $n; $i++) {
+        if (is_array($toks[$i]) && $toks[$i][0] === T_FUNCTION) {
+            $j = $i + 1;
+            while ($j < $n && is_array($toks[$j]) && $toks[$j][0] === T_WHITESPACE) { $j++; }
+            if ($j < $n && is_array($toks[$j]) && $toks[$j][0] === T_STRING && $toks[$j][1] === $fnName) {
+                $out = ''; $depth = 0; $started = false;
+                for ($k = $i; $k < $n; $k++) {
+                    $t = $toks[$k]; $txt = is_array($t) ? $t[1] : $t; $out .= $txt;
+                    if ($txt === '{' || (is_array($t) && ($t[0] === T_CURLY_OPEN || $t[0] === T_DOLLAR_OPEN_CURLY_BRACES))) { $depth++; $started = true; }
+                    elseif ($txt === '}') { $depth--; if ($started && $depth === 0) { return $out; } }
+                }
+            }
+        }
+    }
+    return '';
+};
+$installBody = $extractFn($clean, 'install');
+$resetPos = strpos($installBody, '$this->reset(');
+$eagerClearOk = false;
+if ($resetPos !== false) {
+    $beforeReset = substr($installBody, 0, $resetPos);
+    $eagerClearOk = preg_match('/if\s*\(\s*\$cleanSnapshotDisabled\s*\)\s*\{[^}]*Registry::\$isCleanAndReady\s*=\s*false\s*;[^}]*Registry::\$cleanSnapshot\s*=\s*null\s*;/s', $beforeReset) === 1;
+}
+$hasIsolatedSiteUrlGuard = str_contains($installBody, 'shouldInheritRepoConfigSiteUrl')
+    || (str_contains($installBody, '$this->hasExplicitConfigPath') && str_contains($installBody, "getenv('TEST_DATABASE_NAME')"));
+
+// Behavioral test of shouldInheritRepoConfigSiteUrl() if present
+$behaviorOk = false;
+require_once $repoRoot . '/vendor/autoload.php';
+$rc = new \ReflectionClass(\tests\integration\Core\Tester::class);
+if ($rc->hasMethod('shouldInheritRepoConfigSiteUrl')) {
+    $rm = $rc->getMethod('shouldInheritRepoConfigSiteUrl');
+    $rm->setAccessible(true);
+    $inst = $rc->newInstanceWithoutConstructor();
+    $propExp = $rc->getProperty('hasExplicitConfigPath');
+    $propExp->setAccessible(true);
+    $savedDbName = getenv('TEST_DATABASE_NAME');
+    try {
+        // Explicit TEST_CONFIG_PATH -> false
+        $propExp->setValue($inst, true);
+        putenv('TEST_DATABASE_NAME');
+        $c1 = $rm->invoke($inst) === false;
+        // Ambient TEST_DATABASE_NAME -> false
+        $propExp->setValue($inst, false);
+        putenv('TEST_DATABASE_NAME=espocrm_qa_test');
+        $c2 = $rm->invoke($inst) === false;
+        // Neither -> true (legacy compat)
+        putenv('TEST_DATABASE_NAME');
+        $c3 = $rm->invoke($inst) === true;
+        $behaviorOk = $c1 && $c2 && $c3;
+    } finally {
+        if ($savedDbName === false) { putenv('TEST_DATABASE_NAME'); } else { putenv('TEST_DATABASE_NAME=' . $savedDbName); }
+    }
+}
+echo json_encode([
+    'eagerClearOk' => $eagerClearOk,
+    'hasIsolatedSiteUrlGuard' => $hasIsolatedSiteUrlGuard,
+    'behaviorOk' => $behaviorOk,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevN115t = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $rawT115 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe115Tester $repoRoot $t115Dir 2>&1)
+            $ecT115 = $LASTEXITCODE
+            $outT115 = (@($rawT115 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN115t }
+        $objT115 = try { if ($ecT115 -eq 0 -and $outT115.IndexOf('{') -ge 0) { $outT115.Substring($outT115.IndexOf('{')) | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+        if ($null -eq $objT115) { $q82t04Fail.Add("tester-probe-failed(ec=$ecT115)") }
+        else {
+            if (-not [bool]$objT115.eagerClearOk) { $q82t04Fail.Add('tester-missing-eager-cleanSnapshotDisabled-clear-before-reset') }
+            if (-not [bool]$objT115.hasIsolatedSiteUrlGuard) { $q82t04Fail.Add('tester-missing-isolated-siteUrl-guard') }
+            if (-not [bool]$objT115.behaviorOk) { $q82t04Fail.Add('tester-shouldInheritRepoConfigSiteUrl-behavior-failed') }
+        }
+        $q82t04Ok = ($q82t04Fail.Count -eq 0)
+
+        # Q82T-05: T113 QCE-01 5-registry parity + T112 Q76-05 AST comment-free check + docs/QA.md & docs/WINDOWS.md 157/8-session/get_declared_*/115 parity
+        $q82t05Fail = [System.Collections.Generic.List[string]]::new()
+        $hSrc115 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-qa-harness.ps1') -Raw -Encoding UTF8
+        $t113Sl115 = ([regex]::Match($hSrc115, '(?s)# T113-COMMIT-E:.*?# T114-')).Value
+        if ([string]::IsNullOrEmpty($t113Sl115) -or $t113Sl115 -notmatch 'ALL_BUG_IDS' -or $t113Sl115 -notmatch 'BUG_SOURCE_FILES' -or $t113Sl115 -notmatch '\$allRunners' -or $t113Sl115 -notmatch 'Parse-PowerShellAst') {
+            $q82t05Fail.Add('t113-qce01-missing-5-registry-ast-tokenizer-parity')
+        }
+        $t112Sl115 = ([regex]::Match($hSrc115, '(?s)# T112-AUDIT-7601:.*?# T113-')).Value
+        if ([string]::IsNullOrEmpty($t112Sl115) -or $t112Sl115 -notmatch 'Parse-PowerShellAst' -or $t112Sl115 -match '\$t109Slice\s+-notmatch\s+''Invoke-WebRequest''') {
+            $q82t05Fail.Add('t112-q7605-still-uses-raw-text-regex-instead-of-AST')
+        }
+        $qaDoc115 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc115 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        foreach ($dName in @(@{ N = 'QA.md'; Txt = $qaDoc115 }, @{ N = 'WINDOWS.md'; Txt = $winDoc115 })) {
+            if ($dName.Txt -notmatch '157\s*项') { $q82t05Fail.Add("$($dName.N)-missing-157-runtime-count") }
+            foreach ($tok115 in @('session_destroy', 'session_id', 'session_write_close', 'get_declared_classes', 'get_declared_interfaces', 'get_declared_traits')) {
+                if ($dName.Txt -notmatch $tok115) { $q82t05Fail.Add("$($dName.N)-missing-$tok115") }
+            }
+        }
+        if ($qaDoc115 -notmatch '(?:11[5-9]|1[2-9][0-9])\s*项\s*`?T1\.\.T(?:11[5-9]|1[2-9][0-9])`?') {
+            $q82t05Fail.Add('qa-doc-missing-115-count')
+        }
+        $q82t05Ok = ($q82t05Fail.Count -eq 0)
+
+        $ok115 = $q82t01Ok -and $q82t02Ok -and $q82t03Ok -and $q82t04Ok -and $q82t05Ok
+        Add-HarnessTestResult `
+            -Id 'T115-AUDIT-8201' `
+            -Name 'AUDIT-8201+8101 Env/Bootstrap/Tester/Verify-Repro/Harness Hardening (check-env +3 session_* & +3 get_declared_*; repro-bootstrap case-insensitive & dir-prefix deny; verify-repro blob-only Sync & cross-process FileShare::None lock & TEST_DISABLE_CLEAN_SNAPSHOT isolation; Tester isolated siteUrl & eager snapshot clear; T113 5-registry parity & T112 AST check & docs157/115)' `
+            -Passed $ok115 `
+            -Detail "q82t01=$q82t01Ok([$($q82t01Fail -join ';')]), q82t02=$q82t02Ok([$($q82t02Fail -join ';')]), q82t03=$q82t03Ok([$($q82t03Fail -join ';')]), q82t04=$q82t04Ok([$($q82t04Fail -join ';')]), q82t05=$q82t05Ok([$($q82t05Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t115Dir) { Remove-QaDirectorySafe -Path $t115Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T115-AUDIT-8201' -Name 'AUDIT-8201+8101 Env/Bootstrap/Tester/Verify-Repro/Harness Hardening' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
