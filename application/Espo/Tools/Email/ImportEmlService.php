@@ -96,6 +96,16 @@ class ImportEmlService implements AclManagerAware
             $effectiveUser = $loadedUser;
         }
 
+        if (
+            $effectiveUser !== null &&
+            (
+                $effectiveUser->isPortal() ||
+                ($effectiveUser->has('isActive') && !$effectiveUser->isActive())
+            )
+        ) {
+            throw new Forbidden('User is not allowed to import EML.');
+        }
+
         $this->checkDuplicate($message, $effectiveUser);
 
         $data = Data::create()->withRejectDuplicates(true);

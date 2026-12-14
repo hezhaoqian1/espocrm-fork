@@ -526,13 +526,23 @@ class BaseEntity implements Entity
 
         $relation = $this->getAttributeParam($attribute, AttributeParam::RELATION);
 
-        return is_string($relation) &&
-            $relation !== '' &&
-            $this->getAttributeParam($attribute, AttributeParam::FOREIGN) === Attribute::ID &&
-            (
-                (str_ends_with($attribute, 'Id') && $relation === substr($attribute, 0, -2)) ||
-                $this->getRelationType($relation) === self::HAS_ONE
-            );
+        if (
+            !is_string($relation) ||
+            $relation === '' ||
+            $this->getAttributeParam($attribute, AttributeParam::FOREIGN) !== Attribute::ID
+        ) {
+            return false;
+        }
+
+        if (str_ends_with($attribute, 'Id') && $relation === substr($attribute, 0, -2)) {
+            return true;
+        }
+
+        if ($this->getRelationType($relation) !== self::HAS_ONE) {
+            return false;
+        }
+
+        return in_array($attribute, $this->getHasOneForeignIdAttributeList($relation), true);
     }
 
     protected function prepareAttributeValue(string $attribute, mixed $value): mixed
@@ -1082,6 +1092,18 @@ class BaseEntity implements Entity
             }
         }
 
+        if (count($list) > 1) {
+            $nameAttribute = $relation . 'Name';
+            $filtered = array_values(array_filter(
+                $list,
+                static fn (string $attribute): bool => $attribute !== $nameAttribute
+            ));
+
+            if ($filtered !== []) {
+                return $filtered;
+            }
+        }
+
         return $list;
     }
 
@@ -1099,9 +1121,21 @@ class BaseEntity implements Entity
             $idAttributes = [$relation . 'Id'];
         }
 
+        $hasCleared = false;
+
         foreach ($idAttributes as $attribute) {
+            if (
+                !isset($this->clearedMap[$attribute]) &&
+                $this->hasInContainer($attribute) &&
+                $this->valuesContainer[$attribute] !== null
+            ) {
+                return false;
+            }
+
             if (isset($this->clearedMap[$attribute])) {
-                return true;
+                $hasCleared = true;
+
+                continue;
             }
 
             if (
@@ -1109,11 +1143,11 @@ class BaseEntity implements Entity
                 $this->hasInContainer($attribute) &&
                 $this->valuesContainer[$attribute] === null
             ) {
-                return true;
+                $hasCleared = true;
             }
         }
 
-        return false;
+        return $hasCleared;
     }
 
     /**

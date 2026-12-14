@@ -357,13 +357,40 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
             return null;
         }
 
-        if ($acl !== null && !$acl->checkEntityRead($replied)) {
+        if (
+            $acl !== null &&
+            (
+                !$acl->checkEntityRead($replied) ||
+                !$acl->checkField(Email::ENTITY_TYPE, Field::PARENT, Table::ACTION_READ)
+            )
+        ) {
             return null;
         }
 
         $parent = $replied->getParent();
 
-        if (!$parent || !$this->canLinkParent($parent, $acl)) {
+        if (!$parent) {
+            return null;
+        }
+
+        if (
+            !$this->isEntityTypeAllowed($parent->getEntityType()) ||
+            !$this->entityManager->hasRepository($parent->getEntityType())
+        ) {
+            return null;
+        }
+
+        if ($acl !== null && $parent->hasId()) {
+            $fullParent = $this->entityManager->getEntityById($parent->getEntityType(), $parent->getId());
+
+            if ($fullParent === null) {
+                return null;
+            }
+
+            $parent = $fullParent;
+        }
+
+        if (!$this->canLinkParent($parent, $acl)) {
             return null;
         }
 
@@ -433,7 +460,7 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
         }
 
         if ($parent instanceof Lead) {
-            $converted = $this->getFromLead($parent);
+            $converted = $this->getFromLead($parent, $acl);
 
             if ($converted !== null && $this->canLinkParent($converted, $acl)) {
                 return $converted;
@@ -445,21 +472,53 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
         return $parent;
     }
 
-    private function getFromLead(Lead $lead): ?Entity
+    private function getFromLead(Lead $lead, ?Acl $acl = null): ?Entity
     {
+        if ($acl !== null && !$acl->checkField(Lead::ENTITY_TYPE, 'status', Table::ACTION_READ)) {
+            return null;
+        }
+
         if ($lead->getStatus() !== Lead::STATUS_CONVERTED) {
             return null;
         }
 
-        if ($lead->getCreatedAccount()) {
-            return $lead->getCreatedAccount();
+        if ($acl === null || $acl->checkField(Lead::ENTITY_TYPE, 'createdAccount', Table::ACTION_READ)) {
+            $createdAccount = $lead->getCreatedAccount();
+
+            if ($createdAccount !== null) {
+                if ($acl !== null && $createdAccount->hasId()) {
+                    $fullAccount = $this->entityManager->getEntityById(Account::ENTITY_TYPE, $createdAccount->getId());
+
+                    if ($fullAccount !== null) {
+                        return $fullAccount;
+                    }
+
+                    return null;
+                }
+
+                return $createdAccount;
+            }
         }
 
         if (
             $this->config->get('b2cMode') &&
-            $lead->getCreatedContact()
+            ($acl === null || $acl->checkField(Lead::ENTITY_TYPE, 'createdContact', Table::ACTION_READ))
         ) {
-            return $lead->getCreatedContact();
+            $createdContact = $lead->getCreatedContact();
+
+            if ($createdContact !== null) {
+                if ($acl !== null && $createdContact->hasId()) {
+                    $fullContact = $this->entityManager->getEntityById(Contact::ENTITY_TYPE, $createdContact->getId());
+
+                    if ($fullContact !== null) {
+                        return $fullContact;
+                    }
+
+                    return null;
+                }
+
+                return $createdContact;
+            }
         }
 
         return null;

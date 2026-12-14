@@ -48,6 +48,7 @@ use Espo\ORM\Repository\Option\MassRelateOptions;
 use Espo\ORM\Repository\Option\RelateOptions;
 use Espo\ORM\Repository\Option\RemoveOptions;
 use Espo\ORM\Repository\Option\UnrelateOptions;
+use Throwable;
 use WeakReference;
 
 /**
@@ -109,7 +110,7 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
     ): void {
         if ($relationName === 'users' && $this->entityManager !== null) {
             $teamId = $entity->getId();
-            $hasTeamName = $entity->isPartiallyLoaded()
+            $hasTeamName = ($entity instanceof BaseEntity && $entity->isPartiallyLoaded())
                 ? $entity->hasLoadedAttribute(Field::NAME)
                 : $entity->has(Field::NAME);
             $rawTeamName = $hasTeamName ? $entity->get(Field::NAME) : null;
@@ -157,9 +158,17 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
                 $matchesFetched = $hasFetchedDefaultTeam && is_string($fetchedDefaultTeamId) && $fetchedDefaultTeamId === $teamId;
                 $txManager = $this->entityManager->getTransactionManager();
 
-                $needsUnfetchedRollback = $isBaseEntity && !$hasFetchedDefaultTeam;
+                $needsUnfetchedDefaultTeam = $isBaseEntity && !$hasFetchedDefaultTeam;
+                $needsUnfetchedDefaultTeamName = $isBaseEntity && !$hasFetchedDefaultTeamName;
 
-                if (($matchesCurrent || $matchesFetched || $needsUnfetchedRollback) && $txManager->getLevel() > 0) {
+                if (
+                    ($matchesCurrent || $matchesFetched || $needsUnfetchedDefaultTeam || $needsUnfetchedDefaultTeamName) &&
+                    $txManager->getLevel() > 0
+                ) {
+                    if ($teamName === null && $needsUnfetchedDefaultTeamName) {
+                        $teamName = $this->fetchTeamName($teamId);
+                    }
+
                     $userRef = WeakReference::create($relatedEntity);
                     $txManager->addAfterRollbackCallback(
                         static function () use (
@@ -176,7 +185,8 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
                             $wasWrittenDefaultTeamName,
                             $hasFetchedDefaultTeamName,
                             $prevFetchedDefaultTeamName,
-                            $needsUnfetchedRollback
+                            $needsUnfetchedDefaultTeam,
+                            $needsUnfetchedDefaultTeamName
                         ): void {
                             $u = $userRef->get();
 
@@ -208,41 +218,35 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
                                 }
                             }
 
-                            if ($needsUnfetchedRollback && $u instanceof BaseEntity) {
-                                if ($u->hasLoadedFetchedAttribute('defaultTeamId') && $u->getFetched('defaultTeamId') === null) {
+                            if ($needsUnfetchedDefaultTeam && $u instanceof BaseEntity) {
+                                if ($u->hasLoadedFetchedAttribute('defaultTeamId')) {
                                     $u->setFetched('defaultTeamId', $teamId);
                                 }
 
                                 if (
                                     $u->hasLoadedAttribute('defaultTeamId') &&
-                                    !$u->isAttributeWritten('defaultTeamId') &&
-                                    $u->get('defaultTeamId') === null
+                                    !$u->isAttributeWritten('defaultTeamId')
                                 ) {
                                     $u->restoreLoadedAttributeNotWritten('defaultTeamId', $teamId);
                                 }
+                            }
 
-                                if (
-                                    !$hasFetchedDefaultTeamName &&
-                                    $u->hasLoadedFetchedAttribute('defaultTeamName') &&
-                                    $u->getFetched('defaultTeamName') === null
-                                ) {
+                            if ($needsUnfetchedDefaultTeamName && $u instanceof BaseEntity) {
+                                $hasLoadedFetchedName = $u->hasLoadedFetchedAttribute('defaultTeamName');
+                                $hasLoadedName = $u->hasLoadedAttribute('defaultTeamName');
+
+                                if ($hasLoadedFetchedName || ($hasLoadedName && !$u->isAttributeWritten('defaultTeamName'))) {
                                     if ($teamName !== null) {
-                                        $u->setFetched('defaultTeamName', $teamName);
+                                        if ($hasLoadedFetchedName) {
+                                            $u->setFetched('defaultTeamName', $teamName);
+                                        }
 
-                                        if (
-                                            $u->hasLoadedAttribute('defaultTeamName') &&
-                                            !$u->isAttributeWritten('defaultTeamName') &&
-                                            $u->get('defaultTeamName') === null
-                                        ) {
+                                        if ($hasLoadedName && !$u->isAttributeWritten('defaultTeamName')) {
                                             $u->restoreLoadedAttributeNotWritten('defaultTeamName', $teamName);
                                         }
-                                    } elseif (
-                                        !$u->isAttributeWritten('defaultTeamName') &&
-                                        $u->hasLoadedAttribute('defaultTeamName') &&
-                                        $u->get('defaultTeamName') === null
-                                    ) {
+                                    } elseif (!$u->isAttributeWritten('defaultTeamName') && $hasLoadedName) {
                                         $u->clearLoadedAttributeAndFetched('defaultTeamName');
-                                    } else {
+                                    } elseif ($hasLoadedFetchedName) {
                                         $u->unsetLoadedFetchedAttribute('defaultTeamName');
                                     }
                                 }
@@ -287,6 +291,30 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
             $this->clearer->clearForAllInternalUsers();
             $this->dataManager->updateCacheTimestamp();
         });
+    }
+
+    private function fetchTeamName(string $teamId): ?string
+    {
+        if ($this->entityManager === null) {
+            return null;
+        }
+
+        try {
+            $select = $this->entityManager
+                ->getQueryBuilder()
+                ->select()
+                ->from(Team::ENTITY_TYPE)
+                ->select([Field::NAME])
+                ->where([Attribute::ID => $teamId])
+                ->limit(0, 1)
+                ->build();
+
+            $name = $this->entityManager->getQueryExecutor()->execute($select)->fetchColumn();
+
+            return is_string($name) ? $name : null;
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     private function clearForRelation(string $relationName, Entity $relatedEntity): void

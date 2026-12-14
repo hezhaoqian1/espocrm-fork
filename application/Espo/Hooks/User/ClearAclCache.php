@@ -39,6 +39,7 @@ use Espo\Core\Hook\Hook\AfterRemove;
 use Espo\Core\Hook\Hook\AfterSave;
 use Espo\Core\Hook\Hook\AfterUnrelate;
 use Espo\Core\Name\Field;
+use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
@@ -50,6 +51,7 @@ use Espo\ORM\Repository\Option\RelateOptions;
 use Espo\ORM\Repository\Option\RemoveOptions;
 use Espo\ORM\Repository\Option\SaveOptions;
 use Espo\ORM\Repository\Option\UnrelateOptions;
+use Throwable;
 use WeakReference;
 
 /**
@@ -167,9 +169,17 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
                 $matchesFetched = $hasFetchedDefaultTeam && is_string($fetchedDefaultTeamId) && $fetchedDefaultTeamId === $teamId;
                 $txManager = $this->entityManager->getTransactionManager();
 
-                $needsUnfetchedRollback = !$hasFetchedDefaultTeam;
+                $needsUnfetchedDefaultTeam = !$hasFetchedDefaultTeam;
+                $needsUnfetchedDefaultTeamName = !$hasFetchedDefaultTeamName;
 
-                if (($matchesCurrent || $matchesFetched || $needsUnfetchedRollback) && $txManager->getLevel() > 0) {
+                if (
+                    ($matchesCurrent || $matchesFetched || $needsUnfetchedDefaultTeam || $needsUnfetchedDefaultTeamName) &&
+                    $txManager->getLevel() > 0
+                ) {
+                    if ($teamName === null && $needsUnfetchedDefaultTeamName) {
+                        $teamName = $this->fetchTeamName($teamId);
+                    }
+
                     $userRef = WeakReference::create($entity);
                     $txManager->addAfterRollbackCallback(
                         static function () use (
@@ -186,7 +196,8 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
                             $wasWrittenDefaultTeamName,
                             $hasFetchedDefaultTeamName,
                             $prevFetchedDefaultTeamName,
-                            $needsUnfetchedRollback
+                            $needsUnfetchedDefaultTeam,
+                            $needsUnfetchedDefaultTeamName
                         ): void {
                             $u = $userRef->get();
 
@@ -218,41 +229,35 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
                                 }
                             }
 
-                            if ($needsUnfetchedRollback) {
-                                if ($u->hasLoadedFetchedAttribute('defaultTeamId') && $u->getFetched('defaultTeamId') === null) {
+                            if ($needsUnfetchedDefaultTeam) {
+                                if ($u->hasLoadedFetchedAttribute('defaultTeamId')) {
                                     $u->setFetched('defaultTeamId', $teamId);
                                 }
 
                                 if (
                                     $u->hasLoadedAttribute('defaultTeamId') &&
-                                    !$u->isAttributeWritten('defaultTeamId') &&
-                                    $u->get('defaultTeamId') === null
+                                    !$u->isAttributeWritten('defaultTeamId')
                                 ) {
                                     $u->restoreLoadedAttributeNotWritten('defaultTeamId', $teamId);
                                 }
+                            }
 
-                                if (
-                                    !$hasFetchedDefaultTeamName &&
-                                    $u->hasLoadedFetchedAttribute('defaultTeamName') &&
-                                    $u->getFetched('defaultTeamName') === null
-                                ) {
+                            if ($needsUnfetchedDefaultTeamName) {
+                                $hasLoadedFetchedName = $u->hasLoadedFetchedAttribute('defaultTeamName');
+                                $hasLoadedName = $u->hasLoadedAttribute('defaultTeamName');
+
+                                if ($hasLoadedFetchedName || ($hasLoadedName && !$u->isAttributeWritten('defaultTeamName'))) {
                                     if ($teamName !== null) {
-                                        $u->setFetched('defaultTeamName', $teamName);
+                                        if ($hasLoadedFetchedName) {
+                                            $u->setFetched('defaultTeamName', $teamName);
+                                        }
 
-                                        if (
-                                            $u->hasLoadedAttribute('defaultTeamName') &&
-                                            !$u->isAttributeWritten('defaultTeamName') &&
-                                            $u->get('defaultTeamName') === null
-                                        ) {
+                                        if ($hasLoadedName && !$u->isAttributeWritten('defaultTeamName')) {
                                             $u->restoreLoadedAttributeNotWritten('defaultTeamName', $teamName);
                                         }
-                                    } elseif (
-                                        !$u->isAttributeWritten('defaultTeamName') &&
-                                        $u->hasLoadedAttribute('defaultTeamName') &&
-                                        $u->get('defaultTeamName') === null
-                                    ) {
+                                    } elseif (!$u->isAttributeWritten('defaultTeamName') && $hasLoadedName) {
                                         $u->clearLoadedAttributeAndFetched('defaultTeamName');
-                                    } else {
+                                    } elseif ($hasLoadedFetchedName) {
                                         $u->unsetLoadedFetchedAttribute('defaultTeamName');
                                     }
                                 }
@@ -290,6 +295,30 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
         MassRelateOptions $options
     ): void {
         $this->clearForUserRelation($entity, $relationName);
+    }
+
+    private function fetchTeamName(string $teamId): ?string
+    {
+        if ($this->entityManager === null) {
+            return null;
+        }
+
+        try {
+            $select = $this->entityManager
+                ->getQueryBuilder()
+                ->select()
+                ->from(Team::ENTITY_TYPE)
+                ->select([Field::NAME])
+                ->where([Attribute::ID => $teamId])
+                ->limit(0, 1)
+                ->build();
+
+            $name = $this->entityManager->getQueryExecutor()->execute($select)->fetchColumn();
+
+            return is_string($name) ? $name : null;
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     private function clearForUserRelation(User $user, string $relationName): void

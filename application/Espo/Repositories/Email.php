@@ -30,6 +30,7 @@
 namespace Espo\Repositories;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Entities\EmailFilter;
@@ -408,6 +409,17 @@ class Email extends Database implements
             $parent instanceof CoreEntity &&
             $parent->getRelationParam('account', RelationParam::ENTITY) === Account::ENTITY_TYPE
         ) {
+            if (
+                $enforceAccountAcl &&
+                (
+                    $importingUserAcl === null ||
+                    !$importingUserAcl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ) ||
+                    !$importingUserAcl->checkField($parent->getEntityType(), 'account', Table::ACTION_READ)
+                )
+            ) {
+                return;
+            }
+
             $accountId = $parent->get('accountId');
         }
 

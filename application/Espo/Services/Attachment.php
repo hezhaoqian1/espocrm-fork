@@ -173,19 +173,22 @@ class Attachment extends Record
         $txManager = $this->entityManager->getTransactionManager();
         $startedSnapshotTx = $txManager->getLevel() === 0;
 
+        $pgSnapshotState = new stdClass();
+        $pgSnapshotState->failed = false;
+
         /**
          * @return array{items: list<AttachmentEntity>, readableCount: int, hasMore: bool}
          */
-        $scan = function () use (
+        $scan = function (bool $usePgRepeatableRead) use (
             $baseQueryBuilder,
             $repository,
             $offset,
             $maxSize,
             $disableCount,
-            $startedSnapshotTx
+            $pgSnapshotState
         ): array {
-            if ($startedSnapshotTx) {
-                $this->setRepeatableReadForPostgres();
+            if ($usePgRepeatableRead) {
+                $this->setRepeatableReadForPostgres($pgSnapshotState);
             }
 
             $scanOffset = 0;
@@ -250,12 +253,34 @@ class Attachment extends Record
             ];
         };
 
-        /** @var array{items: list<AttachmentEntity>, readableCount: int, hasMore: bool} $scanResult */
-        $scanResult = $startedSnapshotTx
-            ? $txManager->run($scan, function (): void {
-                $this->setRepeatableReadForMysql();
-            })
-            : $scan();
+        if ($startedSnapshotTx) {
+            try {
+                /** @var array{items: list<AttachmentEntity>, readableCount: int, hasMore: bool} $scanResult */
+                $scanResult = $txManager->run(
+                    static function () use ($scan): array {
+                        return $scan(true);
+                    },
+                    function (): void {
+                        $this->setRepeatableReadForMysql();
+                    }
+                );
+            } catch (Throwable $e) {
+                if (!$this->didPgSnapshotFail($pgSnapshotState)) {
+                    throw $e;
+                }
+
+                // PostgreSQL enters an aborted transaction state (25P02) if SET TRANSACTION fails.
+                // TransactionManager rolled back the aborted transaction; retry cleanly with $seenIds.
+                /** @var array{items: list<AttachmentEntity>, readableCount: int, hasMore: bool} $scanResult */
+                $scanResult = $txManager->run(
+                    static function () use ($scan): array {
+                        return $scan(false);
+                    }
+                );
+            }
+        } else {
+            $scanResult = $scan(false);
+        }
 
         $pageItems = $scanResult['items'];
         $readableCount = $scanResult['readableCount'];
@@ -294,7 +319,12 @@ class Attachment extends Record
         }
     }
 
-    private function setRepeatableReadForPostgres(): void
+    private function didPgSnapshotFail(stdClass $pgSnapshotState): bool
+    {
+        return !empty($pgSnapshotState->failed);
+    }
+
+    private function setRepeatableReadForPostgres(stdClass $pgSnapshotState): void
     {
         try {
             $pdo = $this->entityManager->getPDO();
@@ -302,10 +332,19 @@ class Attachment extends Record
             if (!$pdo->inTransaction() || $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'pgsql') {
                 return;
             }
-
-            $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
         } catch (Throwable) {
-            // Non-PDO or unsupported driver; $seenIds deduplication still guards cross-batch duplicates.
+            // Non-PDO or unsupported driver before issuing SQL; safe to proceed.
+            return;
+        }
+
+        try {
+            $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        } catch (Throwable $e) {
+            // On PostgreSQL, any SQL failure inside a transaction aborts it (SQLSTATE 25P02).
+            // Signal caller so TransactionManager rolls back before retrying with $seenIds.
+            $pgSnapshotState->failed = true;
+
+            throw $e;
         }
     }
 

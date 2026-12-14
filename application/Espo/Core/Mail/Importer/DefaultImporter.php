@@ -231,10 +231,10 @@ class DefaultImporter implements Importer, AclManagerAware
         $locked = false;
 
         if (!$duplicate) {
-            $this->entityManager->getLocker()->lockExclusive(Email::ENTITY_TYPE);
-            $locked = true;
-
             try {
+                $this->entityManager->getLocker()->lockExclusive(Email::ENTITY_TYPE);
+                $locked = true;
+
                 $duplicate = $this->findDuplicate($email, $message);
 
                 if ($duplicate) {
@@ -398,7 +398,8 @@ class DefaultImporter implements Importer, AclManagerAware
         if ($importingUser !== null) {
             if (
                 $importingUserAcl === null ||
-                !$importingUserAcl->checkField(Email::ENTITY_TYPE, Field::TEAMS, Table::ACTION_EDIT)
+                !$importingUserAcl->checkField(Email::ENTITY_TYPE, Field::TEAMS, Table::ACTION_EDIT) ||
+                !$importingUserAcl->checkField($parentType, Field::TEAMS, Table::ACTION_READ)
             ) {
                 return;
             }
@@ -808,8 +809,11 @@ class DefaultImporter implements Importer, AclManagerAware
 
         $email->setReplied($replied);
 
-        $canCopyTeams = $importingUser === null ||
-            ($importingUserAcl !== null && $importingUserAcl->checkField(Email::ENTITY_TYPE, Field::TEAMS, Table::ACTION_EDIT));
+        $canCopyTeams = $importingUser === null || (
+            $importingUserAcl !== null &&
+            $importingUserAcl->checkField(Email::ENTITY_TYPE, Field::TEAMS, Table::ACTION_EDIT) &&
+            $importingUserAcl->checkField(Email::ENTITY_TYPE, Field::TEAMS, Table::ACTION_READ)
+        );
 
         if (!$canCopyTeams) {
             return;
