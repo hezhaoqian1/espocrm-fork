@@ -44,6 +44,7 @@ use Espo\Core\ORM\EntityManager;
 use Espo\Core\Portal\Acl\DefaultAccessChecker;
 use Espo\Core\Portal\Acl\Traits\DefaultAccessCheckerDependency;
 use Espo\Core\Portal\AclManager;
+use Espo\Core\Utils\InlineAttachment\InlineAttachmentUtil;
 use Espo\Core\Utils\Metadata;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\SelectBuilder;
@@ -363,33 +364,57 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         }
 
         $ownerType = $owner->getEntityType();
+        $isInline = $entity->getRole() === Attachment::ROLE_INLINE_ATTACHMENT;
 
-        if ($hasTargetField) {
-            return $this->isFieldAndLinkAllowed($user, $ownerType, $targetField, $action);
+        if ($hasTargetField && !$this->isFieldAndLinkAllowed($user, $ownerType, $targetField, $action)) {
+            return false;
         }
 
-        $attachmentFieldDefs = $this->getOwnerAttachmentFieldTypes($ownerType);
+        $roleFieldDefs = $this->getOwnerAttachmentFieldTypes($ownerType, $isInline);
+        $attachmentId = $entity->hasId() ? $entity->getId() : null;
 
-        if ($attachmentFieldDefs === []) {
+        if ($roleFieldDefs === []) {
+            $oppositeRoleFieldDefs = $this->getOwnerAttachmentFieldTypes($ownerType, !$isInline);
+
+            if ($oppositeRoleFieldDefs !== [] && is_string($attachmentId) && $attachmentId !== '') {
+                $oppositeMatched = $this->findMatchedOwnerAttachmentFields(
+                    $owner,
+                    $attachmentId,
+                    $oppositeRoleFieldDefs,
+                    !$isInline
+                );
+
+                foreach ($oppositeMatched as $fieldName) {
+                    if (!$this->isFieldAndLinkAllowed($user, $ownerType, $fieldName, $action)) {
+                        return false;
+                    }
+                }
+            }
+
             return true;
         }
 
-        $attachmentId = $entity->hasId() ? $entity->getId() : null;
-        /** @var list<string> $matchedFields */
-        $matchedFields = [];
+        $matchedFields = is_string($attachmentId) && $attachmentId !== ''
+            ? $this->findMatchedOwnerAttachmentFields($owner, $attachmentId, $roleFieldDefs, $isInline)
+            : [];
 
-        if (is_string($attachmentId) && $attachmentId !== '') {
-            foreach ($attachmentFieldDefs as $fieldName => $fieldType) {
-                if (
-                    in_array($fieldType, ['file', 'image'], true) &&
-                    $owner->get($fieldName . 'Id') === $attachmentId
-                ) {
-                    $matchedFields[] = $fieldName;
-                }
-            }
+        $canTrustTargetField =
+            $hasTargetField &&
+            isset($roleFieldDefs[$targetField]) &&
+            (
+                $matchedFields === [] ||
+                (
+                    $action === Table::ACTION_EDIT
+                        ? $matchedFields === [$targetField]
+                        : in_array($targetField, $matchedFields, true)
+                )
+            );
+
+        if ($canTrustTargetField) {
+            return true;
         }
 
-        $fieldsToCheck = $matchedFields !== [] ? $matchedFields : array_keys($attachmentFieldDefs);
+        $fieldsToCheck = $matchedFields !== [] ? $matchedFields : array_keys($roleFieldDefs);
 
         foreach ($fieldsToCheck as $fieldName) {
             if (!$this->isFieldAndLinkAllowed($user, $ownerType, $fieldName, $action)) {
@@ -398,6 +423,47 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         }
 
         return true;
+    }
+
+    /**
+     * @param array<string, string> $fieldDefs
+     * @return list<string>
+     */
+    private function findMatchedOwnerAttachmentFields(
+        Entity $owner,
+        string $attachmentId,
+        array $fieldDefs,
+        bool $isInline
+    ): array {
+        /** @var list<string> $matchedFields */
+        $matchedFields = [];
+
+        if ($isInline) {
+            foreach (array_keys($fieldDefs) as $fieldName) {
+                $rawHtml = $owner->get($fieldName);
+
+                if (
+                    is_string($rawHtml) &&
+                    $rawHtml !== '' &&
+                    in_array($attachmentId, InlineAttachmentUtil::extractDecodedIds($rawHtml), true)
+                ) {
+                    $matchedFields[] = $fieldName;
+                }
+            }
+
+            return $matchedFields;
+        }
+
+        foreach ($fieldDefs as $fieldName => $fieldType) {
+            if (
+                in_array($fieldType, ['file', 'image'], true) &&
+                $owner->get($fieldName . 'Id') === $attachmentId
+            ) {
+                $matchedFields[] = $fieldName;
+            }
+        }
+
+        return $matchedFields;
     }
 
     /**
@@ -413,7 +479,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return false;
         }
 
-        foreach ([$field, $field . 'Id', $field . 'Ids', $field . 'Names', $field . 'Types'] as $attr) {
+        foreach ([$field, $field . 'Id', $field . 'Name', $field . 'Ids', $field . 'Names', $field . 'Types'] as $attr) {
             if (
                 in_array($attr, $forbiddenFields, true) ||
                 in_array($attr, $forbiddenAttrs, true)
@@ -428,8 +494,10 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
     /**
      * @return array<string, string>
      */
-    private function getOwnerAttachmentFieldTypes(string $entityType): array
+    private function getOwnerAttachmentFieldTypes(string $entityType, bool $inlineOnly = false): array
     {
+        $allowedTypes = $inlineOnly ? ['wysiwyg'] : ['file', 'image', 'attachmentMultiple'];
+
         /** @var array<string, string> $result */
         $result = [];
         $metaFields = $this->metadata?->get(['entityDefs', $entityType, 'fields']);
@@ -441,7 +509,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                 if (
                     is_string($fieldName) &&
                     is_string($type) &&
-                    in_array($type, ['file', 'image', 'attachmentMultiple'], true)
+                    in_array($type, $allowedTypes, true)
                 ) {
                     $result[$fieldName] = $type;
                 }
@@ -461,7 +529,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         foreach ($defs->getEntity($entityType)->getFieldList() as $fieldDefs) {
             $type = $fieldDefs->getType();
 
-            if (in_array($type, ['file', 'image', 'attachmentMultiple'], true)) {
+            if (in_array($type, $allowedTypes, true)) {
                 $result[$fieldDefs->getName()] = $type;
             }
         }

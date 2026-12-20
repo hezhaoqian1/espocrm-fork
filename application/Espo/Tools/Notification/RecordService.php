@@ -1563,14 +1563,121 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         return $searchParams;
     }
 
-    private function buildReadableEntityIdSubQuery(string $entityType, User $user): Select
-    {
+    private function buildReadableEntityIdSubQuery(
+        string $entityType,
+        User $user,
+        bool $isBooleanScope = false
+    ): Select {
+        $resolverKey = $user->isPortal()
+            ? 'portalAccessControlFilterResolverClassName'
+            : 'accessControlFilterResolverClassName';
+        $hasCustomResolver = !empty($this->metadata->get(['selectDefs', $entityType, $resolverKey]));
+
+        if (!$isBooleanScope && !$hasCustomResolver && $this->canReadScope($entityType)) {
+            $acl = $this->getAcl();
+
+            try {
+                $readLevel = $acl->getLevel($entityType, Table::ACTION_READ);
+            } catch (AclNotImplemented) {
+                $readLevel = null;
+            }
+
+            if ($readLevel === Table::LEVEL_NO) {
+                $scopeItem = $this->metadata->get(['scopes', $entityType]);
+                $scopeAclMode = is_array($scopeItem)
+                    ? ($user->isPortal() ? ($scopeItem['aclPortal'] ?? null) : ($scopeItem['acl'] ?? null))
+                    : null;
+
+                if (in_array($scopeAclMode, ['boolean', false, null], true)) {
+                    $isBooleanScope = true;
+                }
+            }
+        }
+
+        if ($isBooleanScope && !$hasCustomResolver) {
+            return $this->buildBooleanScopeReadableEntityIdSubQuery($entityType, $user);
+        }
+
         return $this->selectBuilderFactory
             ->create()
             ->from($entityType)
             ->forUser($user)
             ->withAccessControlFilter()
             ->buildQueryBuilder()
+            ->select([Attribute::ID])
+            ->order([])
+            ->limit(null, null)
+            ->build();
+    }
+
+    private function buildBooleanScopeReadableEntityIdSubQuery(string $entityType, User $user): Select
+    {
+        $allFilterName = $user->isPortal() ? 'portalAll' : 'all';
+        $hasCustomMandatory = !empty(
+            $this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory'])
+        );
+        $hasCustomAll = !empty(
+            $this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', $allFilterName])
+        );
+
+        $builder = SelectBuilder::create()
+            ->from($entityType)
+            ->select([Attribute::ID])
+            ->where([Attribute::DELETED => false]);
+
+        if (!$hasCustomMandatory && !$hasCustomAll) {
+            return $builder->build();
+        }
+
+        if ($this->injectableFactory === null) {
+            return $builder->where([Attribute::ID => null])->build();
+        }
+
+        $activeAcl = $this->getAcl();
+        $bindingsBuilder = BindingContainerBuilder::create()
+            ->bindInstance(Acl::class, $activeAcl);
+
+        if ($this->aclManager !== null) {
+            $bindingsBuilder->bindInstance(AclManager::class, $this->aclManager);
+        }
+
+        if ($user->isPortal()) {
+            if (
+                !$activeAcl instanceof PortalAcl ||
+                ($this->aclManager !== null && !$this->aclManager instanceof PortalAclManager)
+            ) {
+                return $builder->where([Attribute::ID => null])->build();
+            }
+
+            $bindingsBuilder->bindInstance(PortalAcl::class, $activeAcl);
+
+            if ($this->aclManager instanceof PortalAclManager) {
+                $bindingsBuilder->bindInstance(PortalAclManager::class, $this->aclManager);
+            }
+        }
+
+        $filterFactory = $this->injectableFactory->createWithBinding(
+            AccessControlFilterFactory::class,
+            $bindingsBuilder->build()
+        );
+
+        if ($hasCustomMandatory) {
+            if (!$filterFactory->has($entityType, 'mandatory')) {
+                return $builder->where([Attribute::ID => null])->build();
+            }
+
+            $filterFactory->create($entityType, $user, 'mandatory')->apply($builder);
+        }
+
+        if ($hasCustomAll) {
+            if (!$filterFactory->has($entityType, $allFilterName)) {
+                return $builder->where([Attribute::ID => null])->build();
+            }
+
+            $filterFactory->create($entityType, $user, $allFilterName)->apply($builder);
+        }
+
+        return $builder
             ->select([Attribute::ID])
             ->order([])
             ->limit(null, null)
@@ -2449,7 +2556,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                     Expr::isNotNull(Expr::column('parentId')),
                     Cond::in(
                         Expr::column('parentId'),
-                        $this->buildReadableEntityIdSubQuery($scope, $user)
+                        $this->buildReadableEntityIdSubQuery($scope, $user, $isBooleanScope)
                     ),
                 ];
 

@@ -221,20 +221,27 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
             $acl->checkScope(Contact::ENTITY_TYPE, Table::ACTION_READ) &&
             $acl->checkField(Contact::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ)
         ) {
-            $offset = 0;
+            $lastId = null;
 
             while (true) {
-                $contacts = $this->entityManager
+                $builder = $this->entityManager
                     ->getRDBRepositoryByClass(Contact::class)
-                    ->where(['emailAddress' => $emailAddress])
+                    ->where(['emailAddress' => $emailAddress]);
+
+                if ($lastId !== null) {
+                    $builder = $builder->where([Attribute::ID . '>' => $lastId]);
+                }
+
+                $contacts = $builder
                     ->order(Attribute::ID)
-                    ->limit($offset, self::ADDRESS_LOOKUP_BATCH_SIZE)
+                    ->limit(0, self::ADDRESS_LOOKUP_BATCH_SIZE)
                     ->find();
 
                 $count = 0;
 
                 foreach ($contacts as $contact) {
                     $count++;
+                    $lastId = $contact->getId();
 
                     if (!$acl->checkEntityRead($contact)) {
                         continue;
@@ -268,8 +275,6 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
                 if ($count < self::ADDRESS_LOOKUP_BATCH_SIZE) {
                     break;
                 }
-
-                $offset += self::ADDRESS_LOOKUP_BATCH_SIZE;
             }
         }
 
@@ -278,20 +283,27 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
             $acl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ) &&
             $acl->checkField(Account::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ)
         ) {
-            $offset = 0;
+            $lastId = null;
 
             while (true) {
-                $accounts = $this->entityManager
+                $builder = $this->entityManager
                     ->getRDBRepositoryByClass(Account::class)
-                    ->where(['emailAddress' => $emailAddress])
+                    ->where(['emailAddress' => $emailAddress]);
+
+                if ($lastId !== null) {
+                    $builder = $builder->where([Attribute::ID . '>' => $lastId]);
+                }
+
+                $accounts = $builder
                     ->order(Attribute::ID)
-                    ->limit($offset, self::ADDRESS_LOOKUP_BATCH_SIZE)
+                    ->limit(0, self::ADDRESS_LOOKUP_BATCH_SIZE)
                     ->find();
 
                 $count = 0;
 
                 foreach ($accounts as $account) {
                     $count++;
+                    $lastId = $account->getId();
 
                     if ($acl->checkEntityRead($account)) {
                         return $account;
@@ -301,8 +313,6 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
                 if ($count < self::ADDRESS_LOOKUP_BATCH_SIZE) {
                     break;
                 }
-
-                $offset += self::ADDRESS_LOOKUP_BATCH_SIZE;
             }
         }
 
@@ -311,20 +321,27 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
             $acl->checkScope(Lead::ENTITY_TYPE, Table::ACTION_READ) &&
             $acl->checkField(Lead::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ)
         ) {
-            $offset = 0;
+            $lastId = null;
 
             while (true) {
-                $leads = $this->entityManager
+                $builder = $this->entityManager
                     ->getRDBRepositoryByClass(Lead::class)
-                    ->where(['emailAddress' => $emailAddress])
+                    ->where(['emailAddress' => $emailAddress]);
+
+                if ($lastId !== null) {
+                    $builder = $builder->where([Attribute::ID . '>' => $lastId]);
+                }
+
+                $leads = $builder
                     ->order(Attribute::ID)
-                    ->limit($offset, self::ADDRESS_LOOKUP_BATCH_SIZE)
+                    ->limit(0, self::ADDRESS_LOOKUP_BATCH_SIZE)
                     ->find();
 
                 $count = 0;
 
                 foreach ($leads as $lead) {
                     $count++;
+                    $lastId = $lead->getId();
 
                     if ($acl->checkEntityRead($lead)) {
                         return $lead;
@@ -334,8 +351,6 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
                 if ($count < self::ADDRESS_LOOKUP_BATCH_SIZE) {
                     break;
                 }
-
-                $offset += self::ADDRESS_LOOKUP_BATCH_SIZE;
             }
         }
 

@@ -29,7 +29,9 @@
 
 namespace Espo\Repositories;
 
+use Closure;
 use Espo\ORM\Entity;
+use Espo\ORM\Exceptions\DeadlockException;
 use Espo\Entities\Attachment as AttachmentEntity;
 use Espo\Core\Repositories\Database;
 use Espo\Core\FileStorage\Storages\EspoUploadDir;
@@ -37,6 +39,7 @@ use Espo\Core\Di;
 
 use Psr\Http\Message\StreamInterface;
 use RuntimeException;
+use Throwable;
 
 /**
  * @extends Database<AttachmentEntity>
@@ -47,6 +50,35 @@ class Attachment extends Database implements
 {
     use Di\FileStorageManagerSetter;
     use Di\ConfigSetter;
+
+    /** @var array<int, ?Closure(): void> */
+    private array $pendingStoredCleanupStack = [];
+
+    /**
+     * @param AttachmentEntity $entity
+     * @param array<string, mixed> $options
+     */
+    public function save(Entity $entity, array $options = []): void
+    {
+        $this->pendingStoredCleanupStack[] = null;
+
+        try {
+            parent::save($entity, $options);
+        } catch (Throwable $e) {
+            $cleanup = array_pop($this->pendingStoredCleanupStack);
+
+            if (
+                $cleanup !== null &&
+                !($e instanceof DeadlockException && $this->entityManager->getTransactionManager()->isStarted())
+            ) {
+                $cleanup();
+            }
+
+            throw $e;
+        }
+
+        array_pop($this->pendingStoredCleanupStack);
+    }
 
     /**
      * @param AttachmentEntity $entity
@@ -83,6 +115,112 @@ class Attachment extends Database implements
         }
 
         $this->fileStorageManager->putContents($entity, $contents);
+
+        $snapshot = $this->createStoredFileSnapshot($entity);
+
+        if ($snapshot === null) {
+            return;
+        }
+
+        $cleaned = false;
+
+        $cleanup = function () use ($snapshot, &$cleaned): void {
+            if ($cleaned) {
+                return;
+            }
+
+            if ($this->cleanupOrphanStoredFile($snapshot)) {
+                $cleaned = true;
+            }
+        };
+
+        $txManager = $this->entityManager->getTransactionManager();
+
+        if ($txManager->isStarted()) {
+            $rollbackCleanup = null;
+            $rollbackCleanup = function () use ($snapshot, $txManager, &$cleaned, &$rollbackCleanup): void {
+                if ($cleaned) {
+                    return;
+                }
+
+                if ($this->cleanupOrphanStoredFile($snapshot)) {
+                    $cleaned = true;
+
+                    return;
+                }
+
+                if ($txManager->isStarted()) {
+                    $txManager->addAfterRollbackCallback($rollbackCleanup);
+                }
+            };
+
+            $txManager->addAfterRollbackCallback($rollbackCleanup);
+        }
+
+        if ($this->pendingStoredCleanupStack !== []) {
+            $this->pendingStoredCleanupStack[count($this->pendingStoredCleanupStack) - 1] = $cleanup;
+        }
+    }
+
+    private function createStoredFileSnapshot(AttachmentEntity $entity): ?AttachmentEntity
+    {
+        $sourceId = $entity->getSourceId();
+
+        if (!is_string($sourceId) || $sourceId === '') {
+            return null;
+        }
+
+        $snapshot = $this->getNew();
+        $snapshot->set('id', $entity->hasId() ? $entity->getId() : $sourceId);
+        $snapshot->setSourceId($sourceId);
+        $snapshot->setStorage($entity->getStorage() ?: EspoUploadDir::NAME);
+
+        $storageFilePath = $entity->get('storageFilePath');
+
+        if (is_string($storageFilePath) && $storageFilePath !== '') {
+            $snapshot->set('storageFilePath', $storageFilePath);
+        }
+
+        $type = $entity->getType();
+
+        if (is_string($type) && $type !== '') {
+            $snapshot->setType($type);
+        }
+
+        return $snapshot;
+    }
+
+    private function cleanupOrphanStoredFile(AttachmentEntity $snapshot): bool
+    {
+        $sourceId = $snapshot->getSourceId();
+
+        if (!is_string($sourceId) || $sourceId === '') {
+            return true;
+        }
+
+        try {
+            $refCount = $this->entityManager
+                ->getRDBRepositoryByClass(AttachmentEntity::class)
+                ->where([
+                    'OR' => [
+                        'sourceId' => $sourceId,
+                        'id' => $sourceId,
+                    ],
+                ])
+                ->count();
+
+            if ($refCount > 0) {
+                return !$this->entityManager->getTransactionManager()->isStarted();
+            }
+
+            if ($this->fileStorageManager->exists($snapshot)) {
+                $this->fileStorageManager->unlink($snapshot);
+            }
+
+            return true;
+        } catch (Throwable) {
+            return false;
+        }
     }
 
     /**

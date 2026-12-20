@@ -187,20 +187,39 @@ class DefaultImporter implements Importer, AclManagerAware
 
         try {
             if (!$data->fetchOnlyHeader()) {
+                $forbiddenEmailEditAttrs = $importingUserAcl !== null
+                    ? $importingUserAcl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_EDIT)
+                    : [];
+                $forbiddenEmailEditFields = $importingUserAcl !== null
+                    ? $importingUserAcl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_EDIT)
+                    : [];
+                $forbiddenEmailEditLinks = $importingUserAcl !== null
+                    ? $importingUserAcl->getScopeForbiddenLinkList(Email::ENTITY_TYPE, Table::ACTION_EDIT)
+                    : [];
+
+                $attachmentsAttrForbidden =
+                    in_array('attachments', $forbiddenEmailEditLinks, true) ||
+                    in_array('attachments', $forbiddenEmailEditFields, true) ||
+                    in_array('attachments', $forbiddenEmailEditAttrs, true) ||
+                    in_array('attachmentsIds', $forbiddenEmailEditAttrs, true) ||
+                    in_array('attachmentsNames', $forbiddenEmailEditAttrs, true) ||
+                    in_array('attachmentsTypes', $forbiddenEmailEditAttrs, true);
+
+                $bodyAttrForbidden =
+                    in_array('body', $forbiddenEmailEditFields, true) ||
+                    in_array('body', $forbiddenEmailEditAttrs, true);
+
                 $canCreateRegularAttachments = $importingUser === null || (
                     $importingUserAcl !== null &&
                     $importingUserAcl->checkScope(Attachment::ENTITY_TYPE, Table::ACTION_CREATE) &&
                     $importingUserAcl->checkField(Email::ENTITY_TYPE, 'attachments', Table::ACTION_EDIT) &&
-                    !in_array(
-                        'attachments',
-                        $importingUserAcl->getScopeForbiddenLinkList(Email::ENTITY_TYPE, Table::ACTION_EDIT),
-                        true
-                    )
+                    !$attachmentsAttrForbidden
                 );
                 $canCreateInlineAttachments = $importingUser === null || (
                     $importingUserAcl !== null &&
                     $importingUserAcl->checkScope(Attachment::ENTITY_TYPE, Table::ACTION_CREATE) &&
-                    $importingUserAcl->checkField(Email::ENTITY_TYPE, 'body', Table::ACTION_EDIT)
+                    $importingUserAcl->checkField(Email::ENTITY_TYPE, 'body', Table::ACTION_EDIT) &&
+                    !$bodyAttrForbidden
                 );
 
                 if ($parser instanceof MailMimeParser) {
@@ -325,19 +344,22 @@ class DefaultImporter implements Importer, AclManagerAware
         }
 
         if ($duplicate) {
-            $duplicateSucceeded = false;
-
             try {
                 $this->copyAttributesToDuplicate($email, $duplicate);
                 $this->getEmailRepository()->fillAccount($duplicate, $importingUser !== null, $importingUserAcl);
 
                 $this->processDuplicate($duplicate, $data, $email->getGroupFolder()?->getId());
-                $duplicateSucceeded = true;
+            } catch (Throwable $e) {
+                if (!($e instanceof DeadlockException && $this->entityManager->getTransactionManager()->getLevel() > 0)) {
+                    $this->cleanupAttachments($inlineAttachmentList, $email, true);
+                }
 
-                return $duplicate;
-            } finally {
-                $this->cleanupAttachments($inlineAttachmentList, $email, !$duplicateSucceeded);
+                throw $e;
             }
+
+            $this->cleanupAttachments($inlineAttachmentList, $email, false);
+
+            return $duplicate;
         }
 
         if (!$email->getMessageId()) {
