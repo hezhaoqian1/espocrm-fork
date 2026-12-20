@@ -29,6 +29,7 @@
 
 namespace Espo\Modules\Crm\Classes\FieldValidators\Event\Reminders;
 
+use Espo\Core\FieldProcessing\Reminder\Saver as ReminderSaver;
 use Espo\Core\FieldValidation\Validator;
 use Espo\Core\FieldValidation\Validator\Data;
 use Espo\Core\FieldValidation\Validator\Failure;
@@ -75,7 +76,7 @@ class Valid implements Validator
                 return Failure::create();
             }
 
-            if ($seconds < 0) {
+            if ($seconds < 0 || $seconds > ReminderSaver::MAX_SECONDS) {
                 return Failure::create();
             }
 

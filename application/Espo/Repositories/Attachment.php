@@ -260,15 +260,29 @@ class Attachment extends Database implements
             $orClause['storageFilePath'] = $storageFilePath;
         }
 
+        $whereClause = [
+            'OR' => $orClause,
+        ];
+
+        if ($storage === EspoUploadDir::NAME) {
+            $whereClause[] = [
+                'OR' => [
+                    ['storage' => EspoUploadDir::NAME],
+                    ['storage' => null],
+                    ['storage' => ''],
+                ],
+            ];
+        } else {
+            $whereClause['storage'] = $storage;
+        }
+
         $builder = $this->entityManager
             ->getRDBRepositoryByClass(AttachmentEntity::class)
             ->clone(
                 SelectBuilder::create()
                     ->from(AttachmentEntity::ENTITY_TYPE)
                     ->select([Attribute::ID])
-                    ->where([
-                        'OR' => $orClause,
-                    ])
+                    ->where($whereClause)
                     ->withDeleted()
                     ->build()
             )
@@ -338,11 +352,25 @@ class Attachment extends Database implements
                 $orClause['storageFilePath'] = $storageFilePath;
             }
 
+            $whereClause = [
+                'OR' => $orClause,
+            ];
+
+            if ($storage === EspoUploadDir::NAME) {
+                $whereClause[] = [
+                    'OR' => [
+                        ['storage' => EspoUploadDir::NAME],
+                        ['storage' => null],
+                        ['storage' => ''],
+                    ],
+                ];
+            } else {
+                $whereClause['storage'] = $storage;
+            }
+
             $refCount = $this->entityManager
                 ->getRDBRepositoryByClass(AttachmentEntity::class)
-                ->where([
-                    'OR' => $orClause,
-                ])
+                ->where($whereClause)
                 ->count();
 
             if ($refCount > 0) {

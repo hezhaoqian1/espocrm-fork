@@ -143,7 +143,16 @@ class LinkMultipleSaver
             null;
         $columnData = $rawColumnData instanceof stdClass ? $rawColumnData : null;
 
-        if (!$skipRemove || !$skipUpdate) {
+        $needsExistingForDependentSavers =
+            !$entity->isNew() &&
+            !$skipCreate &&
+            $entity->has($idListAttribute) &&
+            !$entity->hasFetched($idListAttribute) &&
+            $defs->hasField('reminders');
+
+        $loadedExisting = !$skipRemove || !$skipUpdate || $needsExistingForDependentSavers;
+
+        if ($loadedExisting) {
             $foreignEntityList = $repository->getRelation($entity, $name)->find();
 
             foreach ($foreignEntityList as $foreignEntity) {
@@ -169,7 +178,7 @@ class LinkMultipleSaver
             }
         }
 
-        if (!$entity->isNew()) {
+        if (!$entity->isNew() && $loadedExisting) {
             if ($entity->has($idListAttribute) && !$entity->hasFetched($idListAttribute)) {
                 $entity->setFetched($idListAttribute, $existingIdList);
             }

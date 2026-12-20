@@ -310,10 +310,17 @@ class RecordService
         return $effectiveUser;
     }
 
+    /**
+     * @throws Forbidden
+     */
     private function createLinkCheck(?User $effectiveUser): ?LinkCheck
     {
-        if ($this->injectableFactory === null || $effectiveUser === null) {
+        if ($this->injectableFactory === null) {
             return null;
+        }
+
+        if ($effectiveUser === null) {
+            throw new Forbidden();
         }
 
         $bindingBuilder = BindingContainerBuilder::create()

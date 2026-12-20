@@ -32,13 +32,13 @@ namespace Espo\Hooks\Attachment;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\Hook\Hook\AfterRemove;
-use Espo\Core\Utils\File\Exceptions\FileError;
 use Espo\Core\Utils\File\Manager as FileManager;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Repository\Option\RemoveOptions;
+use Throwable;
 
 /**
  * @implements AfterRemove<Attachment>
@@ -169,12 +169,30 @@ class RemoveFile implements AfterRemove
             $orClause['storageFilePath'] = $storageFilePath;
         }
 
-        $duplicateCount = $this->entityManager
-            ->getRDBRepositoryByClass(Attachment::class)
-            ->where([
-                'OR' => $orClause,
-            ])
-            ->count();
+        $whereClause = [
+            'OR' => $orClause,
+        ];
+
+        if ($isUploadDir) {
+            $whereClause[] = [
+                'OR' => [
+                    ['storage' => EspoUploadDir::NAME],
+                    ['storage' => null],
+                    ['storage' => ''],
+                ],
+            ];
+        } else {
+            $whereClause['storage'] = $storage;
+        }
+
+        try {
+            $duplicateCount = $this->entityManager
+                ->getRDBRepositoryByClass(Attachment::class)
+                ->where($whereClause)
+                ->count();
+        } catch (Throwable) {
+            return;
+        }
 
         if ($duplicateCount) {
             return;
@@ -188,11 +206,15 @@ class RemoveFile implements AfterRemove
             if ($this->fileStorageManager->exists($entity)) {
                 $this->fileStorageManager->unlink($entity);
             }
-        } catch (FileError) {
+        } catch (Throwable) {
             return;
         }
 
-        $this->removeThumbs($entity);
+        try {
+            $this->removeThumbs($entity);
+        } catch (Throwable) {
+            // Never abort subsequent TransactionManager afterCommit callbacks after DB commit.
+        }
     }
 
     private function isUnsafeUploadSourceId(string $sourceId): bool
@@ -214,11 +236,42 @@ class RemoveFile implements AfterRemove
             return;
         }
 
+        $sourceId = $entity->getSourceId();
+
+        if (!is_string($sourceId) || $sourceId === '') {
+            return;
+        }
+
+        $base = basename(str_replace('\\', '/', $sourceId));
+
+        if ($base === '' || $base === '.' || $base === '..') {
+            return;
+        }
+
+        // Flat local thumbnails live under data/upload/thumbs/<basename>_<size>; verify no other
+        // active attachment (e.g. another directory in AwsS3 or another storage) shares this basename.
+        $escapedBase = strtr($base, ['\\' => '\\\\', '%' => '\\%', '_' => '\\_']);
+        $thumbRefCount = $this->entityManager
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->where([
+                'OR' => [
+                    'id' => $base,
+                    'sourceId' => $base,
+                    ['sourceId*' => '%/' . $escapedBase],
+                    ['sourceId*' => '%\\\\' . $escapedBase],
+                ],
+            ])
+            ->count();
+
+        if ($thumbRefCount > 0) {
+            return;
+        }
+
         /** @var string[] $sizeList */
         $sizeList = array_keys($this->metadata->get(['app', 'image', 'sizes']) ?? []);
 
         foreach ($sizeList as $size) {
-            $file = basename("{$entity->getSourceId()}_$size");
+            $file = basename("{$base}_$size");
 
             $filePath = "data/upload/thumbs/$file";
 

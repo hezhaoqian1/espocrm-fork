@@ -35,6 +35,8 @@ use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Expression;
+use Espo\ORM\Query\Part\Selection;
+use Espo\ORM\Query\Part\WhereItem;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Type\AttributeType;
@@ -110,6 +112,7 @@ class Util
             'select',
             'groupBy',
             'orderBy',
+            'order',
             'havingClause',
             'customHaving',
             'withRecursive',
@@ -154,11 +157,24 @@ class Util
         $outerFrom = is_string($outerRaw['from'] ?? null) ? $outerRaw['from'] : OpportunityEntity::ENTITY_TYPE;
         $entityDefs = $this->entityManager->getDefs()->tryGetEntity($outerFrom);
 
-        foreach (['select', 'groupBy', 'orderBy', 'havingClause', 'customHaving'] as $clauseKey) {
-            if (array_key_exists($clauseKey, $raw)) {
-                $resolveForeign = $clauseKey !== 'customHaving' ? $entityDefs : null;
-                $this->collectReferencedAliases($raw[$clauseKey], $referencedAliases, $resolveForeign);
-            }
+        if (array_key_exists('select', $raw)) {
+            $this->collectReferencedAliasesFromSelect($raw['select'], $referencedAliases, $entityDefs);
+        }
+
+        if (array_key_exists('groupBy', $raw)) {
+            $this->collectReferencedAliases($raw['groupBy'], $referencedAliases, $entityDefs);
+        }
+
+        if (array_key_exists('orderBy', $raw)) {
+            $this->collectReferencedAliasesFromOrderBy($raw['orderBy'], $referencedAliases, $entityDefs);
+        }
+
+        if (array_key_exists('havingClause', $raw)) {
+            $this->collectReferencedAliasesFromConditionMap($raw['havingClause'], $referencedAliases, $entityDefs);
+        }
+
+        if (array_key_exists('customHaving', $raw)) {
+            $this->collectReferencedAliases($raw['customHaving'], $referencedAliases, null);
         }
 
         if ($referencedAliases === []) {
@@ -169,7 +185,7 @@ class Util
         $allJoins = array_merge($rawJoins, $rawLeftJoins);
 
         // Transitively pull in prerequisite joins referenced inside retained joins' ON conditions
-        // or LATERAL / subquery join definitions.
+        // or LATERAL subquery join definitions (excluding aliases declared locally inside the subquery).
         do {
             $beforeCount = count($referencedAliases);
 
@@ -186,16 +202,20 @@ class Util
 
                 $referencedAliases[$alias] = true;
 
-                if (is_array($join) && ($join[0] ?? null) instanceof Select) {
-                    $this->collectReferencedAliases($join[0], $referencedAliases);
+                if (
+                    is_array($join) &&
+                    ($join[0] ?? null) instanceof Select &&
+                    !empty($join[3]['isLateral'])
+                ) {
+                    $this->collectReferencedAliasesFromLateralSubQuery($join[0], $referencedAliases);
                 }
 
                 if (is_array($join) && isset($join[2])) {
-                    $this->collectReferencedAliases($join[2], $referencedAliases);
+                    $this->collectReferencedAliasesFromConditionMap($join[2], $referencedAliases, $entityDefs);
                 }
 
                 if (array_key_exists($alias, $rawJoinConditions)) {
-                    $this->collectReferencedAliases($rawJoinConditions[$alias], $referencedAliases);
+                    $this->collectReferencedAliasesFromConditionMap($rawJoinConditions[$alias], $referencedAliases, $entityDefs);
                 }
             }
         } while (count($referencedAliases) > $beforeCount);
@@ -263,16 +283,256 @@ class Util
     /**
      * @param array<string, true> $aliases
      */
+    private function collectReferencedAliasesFromSelect(
+        mixed $select,
+        array &$aliases,
+        ?EntityDefs $entityDefs,
+    ): void {
+        if (!is_array($select)) {
+            $this->collectReferencedAliases($select, $aliases, $entityDefs);
+
+            return;
+        }
+
+        foreach ($select as $item) {
+            if ($item instanceof Selection) {
+                $this->collectReferencedAliases($item->getExpression(), $aliases, $entityDefs);
+            } elseif (is_array($item)) {
+                // Tuple [$expression, $outputAlias] — only inspect the expression, never the output alias.
+                if (array_key_exists(0, $item)) {
+                    $this->collectReferencedAliases($item[0], $aliases, $entityDefs);
+                }
+            } else {
+                $this->collectReferencedAliases($item, $aliases, $entityDefs);
+            }
+        }
+    }
+
+    /**
+     * @param array<string, true> $aliases
+     */
+    private function collectReferencedAliasesFromOrderBy(
+        mixed $orderBy,
+        array &$aliases,
+        ?EntityDefs $entityDefs,
+    ): void {
+        if (!is_array($orderBy)) {
+            $this->collectReferencedAliases($orderBy, $aliases, $entityDefs);
+
+            return;
+        }
+
+        foreach ($orderBy as $item) {
+            if (is_array($item)) {
+                if (array_key_exists(0, $item)) {
+                    $this->collectReferencedAliases($item[0], $aliases, $entityDefs);
+                }
+            } else {
+                $this->collectReferencedAliases($item, $aliases, $entityDefs);
+            }
+        }
+    }
+
+    /**
+     * @param array<string, true> $aliases
+     */
+    private function collectReferencedAliasesFromConditionMap(
+        mixed $node,
+        array &$aliases,
+        ?EntityDefs $entityDefs,
+    ): void {
+        if ($node instanceof Expression) {
+            $this->collectReferencedAliases($node->getValue(), $aliases, $entityDefs);
+
+            return;
+        }
+
+        if ($node instanceof WhereItem) {
+            $this->collectReferencedAliasesFromConditionMap($node->getRaw(), $aliases, $entityDefs);
+
+            return;
+        }
+
+        if ($node instanceof Select) {
+            $this->collectReferencedAliasesFromLateralSubQuery($node, $aliases);
+
+            return;
+        }
+
+        if (!is_array($node)) {
+            return;
+        }
+
+        foreach ($node as $key => $value) {
+            if (is_int($key)) {
+                if (is_string($value)) {
+                    $this->collectReferencedAliases($value, $aliases, $entityDefs);
+                } else {
+                    $this->collectReferencedAliasesFromConditionMap($value, $aliases, $entityDefs);
+                }
+
+                continue;
+            }
+
+            $upperKey = strtoupper($key);
+
+            if ($upperKey === 'AND' || $upperKey === 'OR' || $upperKey === 'NOT') {
+                $this->collectReferencedAliasesFromConditionMap($value, $aliases, $entityDefs);
+
+                continue;
+            }
+
+            if ($upperKey === 'EXISTS') {
+                if ($value instanceof Select) {
+                    $this->collectReferencedAliasesFromLateralSubQuery($value, $aliases);
+                } elseif (is_array($value)) {
+                    $subRaw = is_array($value['selectParams'] ?? null) ? $value['selectParams'] : $value;
+                    $this->collectReferencedAliasesFromSubQueryRaw($subRaw, $aliases);
+                }
+
+                continue;
+            }
+
+            $this->collectReferencedAliases($key, $aliases, $entityDefs);
+
+            $trimmedKey = rtrim($key);
+
+            if ($value instanceof Expression) {
+                $this->collectReferencedAliases($value->getValue(), $aliases, $entityDefs);
+            } elseif ($value instanceof Select) {
+                $this->collectReferencedAliasesFromLateralSubQuery($value, $aliases);
+            } elseif ($value instanceof WhereItem) {
+                $this->collectReferencedAliasesFromConditionMap($value->getRaw(), $aliases, $entityDefs);
+            } elseif (
+                is_array($value) &&
+                (str_ends_with($trimmedKey, '=s') || str_ends_with($trimmedKey, '!=s'))
+            ) {
+                $subRaw = is_array($value['selectParams'] ?? null) ? $value['selectParams'] : $value;
+                $this->collectReferencedAliasesFromSubQueryRaw($subRaw, $aliases);
+            } elseif (str_ends_with($trimmedKey, ':')) {
+                // Trailing colon denotes a column/expression RHS rather than a scalar SQL literal.
+                $this->collectReferencedAliases($value, $aliases, $entityDefs);
+            }
+        }
+    }
+
+    /**
+     * @param array<string, true> $aliases
+     */
+    private function collectReferencedAliasesFromLateralSubQuery(Select $subQuery, array &$aliases): void
+    {
+        $this->collectReferencedAliasesFromSubQueryRaw($subQuery->getRaw(), $aliases);
+    }
+
+    /**
+     * @param array<string|int, mixed> $subRaw
+     * @param array<string, true> $aliases
+     */
+    private function collectReferencedAliasesFromSubQueryRaw(array $subRaw, array &$aliases): void
+    {
+        /** @var array<string, true> $localAliases */
+        $localAliases = [];
+
+        $fromAlias = $subRaw['fromAlias'] ?? null;
+
+        if (is_string($fromAlias) && $fromAlias !== '') {
+            $localAliases[$fromAlias] = true;
+        }
+
+        $from = $subRaw['from'] ?? null;
+
+        if (is_string($from) && $from !== '') {
+            $localAliases[lcfirst($from)] = true;
+            $snakeFrom = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $from));
+            $localAliases[$snakeFrom] = true;
+        }
+
+        $subJoins = array_merge(
+            is_array($subRaw['joins'] ?? null) ? $subRaw['joins'] : [],
+            is_array($subRaw['leftJoins'] ?? null) ? $subRaw['leftJoins'] : [],
+        );
+
+        foreach ($subJoins as $subJoin) {
+            $subAlias = $this->extractJoinAlias($subJoin);
+
+            if ($subAlias !== null) {
+                $localAliases[$subAlias] = true;
+                $localAliases[$subAlias . 'Middle'] = true;
+            }
+        }
+
+        /** @var array<string, true> $subRefs */
+        $subRefs = [];
+
+        if (array_key_exists('select', $subRaw)) {
+            $this->collectReferencedAliasesFromSelect($subRaw['select'], $subRefs, null);
+        }
+
+        if (array_key_exists('whereClause', $subRaw)) {
+            $this->collectReferencedAliasesFromConditionMap($subRaw['whereClause'], $subRefs, null);
+        }
+
+        if (array_key_exists('havingClause', $subRaw)) {
+            $this->collectReferencedAliasesFromConditionMap($subRaw['havingClause'], $subRefs, null);
+        }
+
+        if (array_key_exists('groupBy', $subRaw)) {
+            $this->collectReferencedAliases($subRaw['groupBy'], $subRefs, null);
+        }
+
+        if (array_key_exists('orderBy', $subRaw)) {
+            $this->collectReferencedAliasesFromOrderBy($subRaw['orderBy'], $subRefs, null);
+        }
+
+        foreach ($subJoins as $subJoin) {
+            if (is_array($subJoin) && ($subJoin[0] ?? null) instanceof Select && !empty($subJoin[3]['isLateral'])) {
+                $this->collectReferencedAliasesFromLateralSubQuery($subJoin[0], $subRefs);
+            }
+
+            if (is_array($subJoin) && isset($subJoin[2])) {
+                $this->collectReferencedAliasesFromConditionMap($subJoin[2], $subRefs, null);
+            }
+        }
+
+        if (is_array($subRaw['joinConditions'] ?? null)) {
+            foreach ($subRaw['joinConditions'] as $subJoinCond) {
+                $this->collectReferencedAliasesFromConditionMap($subJoinCond, $subRefs, null);
+            }
+        }
+
+        foreach (['customWhere', 'customHaving', 'customJoin'] as $customKey) {
+            if (array_key_exists($customKey, $subRaw)) {
+                $this->collectReferencedAliases($subRaw[$customKey], $subRefs, null);
+            }
+        }
+
+        foreach ($subRefs as $refAlias => $_) {
+            if (!isset($localAliases[$refAlias])) {
+                $aliases[$refAlias] = true;
+            }
+        }
+    }
+
+    private function stripSqlStringLiterals(string $sql): string
+    {
+        return preg_replace("/'(?:\\\\.|''|[^'\\\\])*'/s", "''", $sql) ?? $sql;
+    }
+
+    /**
+     * @param array<string, true> $aliases
+     */
     private function collectReferencedAliases(
         mixed $node,
         array &$aliases,
         ?EntityDefs $entityDefs = null,
     ): void {
         if (is_string($node)) {
+            $scrubbed = $this->stripSqlStringLiterals($node);
+
             if (
                 preg_match_all(
-                    '/(?<![A-Za-z0-9_])(?:`([A-Za-z][A-Za-z0-9_]*)`|"([A-Za-z][A-Za-z0-9_]*)"|([A-Za-z][A-Za-z0-9_]*))\s*\./',
-                    $node,
+                    '/(?<![A-Za-z0-9_])(?:`([A-Za-z_][A-Za-z0-9_-]*)`|"([A-Za-z_][A-Za-z0-9_-]*)"|([A-Za-z_][A-Za-z0-9_]*))\s*\./',
+                    $scrubbed,
                     $matches,
                     PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL
                 ) > 0
@@ -288,7 +548,7 @@ class Util
 
             if (
                 $entityDefs !== null &&
-                preg_match_all('/(?<![A-Za-z0-9_.])([A-Za-z][A-Za-z0-9_]*)(?![A-Za-z0-9_.(]|:\()/', $node, $attrMatches) > 0
+                preg_match_all('/(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_.(]|:\()/', $scrubbed, $attrMatches) > 0
             ) {
                 foreach ($attrMatches[1] as $attrName) {
                     $attrDefs = $entityDefs->tryGetAttribute($attrName);
@@ -313,7 +573,7 @@ class Util
         }
 
         if ($node instanceof Select) {
-            $this->collectReferencedAliases($node->getRaw(), $aliases);
+            $this->collectReferencedAliasesFromLateralSubQuery($node, $aliases);
 
             return;
         }

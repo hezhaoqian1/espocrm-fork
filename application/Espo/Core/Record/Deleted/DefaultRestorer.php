@@ -1265,34 +1265,28 @@ class DefaultRestorer implements Restorer
             return false;
         }
 
-        if (
-            in_array($function, Functions::FUNCTION_LIST, true) ||
-            in_array($function, self::EXTRA_ORM_FUNCTIONS, true)
-        ) {
-            return true;
-        }
-
         $platform = $this->resolveCurrentOrmPlatform();
 
-        if ($platform === null || $function !== strtoupper($function)) {
-            return false;
+        if ($platform !== null) {
+            $platformMap = $this->metadata->get(['app', 'orm', 'platforms', $platform, 'functionConverterClassNameMap']);
+
+            if (is_array($platformMap) && array_key_exists($function, $platformMap)) {
+                return $function === strtoupper($function) &&
+                    is_string($platformMap[$function]) &&
+                    $platformMap[$function] !== '';
+            }
+
+            $legacyMap = $this->metadata->get(['app', 'orm', 'functionConverterClassNameMap_' . $platform]);
+
+            if (is_array($legacyMap) && array_key_exists($function, $legacyMap)) {
+                return $function === strtoupper($function) &&
+                    is_string($legacyMap[$function]) &&
+                    $legacyMap[$function] !== '';
+            }
         }
 
-        $platformMap = $this->metadata->get(['app', 'orm', 'platforms', $platform, 'functionConverterClassNameMap']);
-
-        if (
-            is_array($platformMap) &&
-            is_string($platformMap[$function] ?? null) &&
-            $platformMap[$function] !== ''
-        ) {
-            return true;
-        }
-
-        $legacyMap = $this->metadata->get(['app', 'orm', 'functionConverterClassNameMap_' . $platform]);
-
-        return is_array($legacyMap) &&
-            is_string($legacyMap[$function] ?? null) &&
-            $legacyMap[$function] !== '';
+        return in_array($function, Functions::FUNCTION_LIST, true) ||
+            in_array($function, self::EXTRA_ORM_FUNCTIONS, true);
     }
 
     private function hasValidManyManyJoinMetadata(RelationDefs $relDefs): bool

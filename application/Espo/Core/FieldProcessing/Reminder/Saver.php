@@ -43,6 +43,7 @@ use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\FieldProcessing\Saver as SaverInterface;
 use Espo\Core\FieldProcessing\Saver\Params;
 use Espo\Core\ORM\EntityManager;
+use InvalidArgumentException;
 use stdClass;
 
 /**
@@ -52,6 +53,9 @@ use stdClass;
  */
 class Saver implements SaverInterface
 {
+    /** Maximum signed 32-bit INT value accepted by MariaDB strict mode and PostgreSQL INTEGER. */
+    public const int MAX_SECONDS = 2147483647;
+
     protected string $dateAttribute = 'dateStart';
 
     public function __construct(
@@ -340,11 +344,17 @@ class Saver implements SaverInterface
             $fetched = $entity->getFetched($idListAttr);
             $previous = is_array($fetched) ? $fetched : [];
 
-            if ((bool) $params->getOption('skipLinkMultipleRemove') && !$entity->isNew()) {
-                $specifiedStringIds = $this->filterNonEmptyStringIds($specified);
-                $persisted = $this->fetchPersistedRelationUserIdList($entity, $link);
-                $guaranteedPreExisting = array_values(array_diff($persisted, $specifiedStringIds));
-                $previous = array_merge($previous, $guaranteedPreExisting);
+            if (!$entity->isNew()) {
+                if ((bool) $params->getOption('skipLinkMultipleCreate')) {
+                    // LinkMultipleSaver could not have created any new relation rows; every
+                    // persisted attendee in DB is guaranteed to be pre-existing.
+                    $previous = array_merge($previous, $this->fetchPersistedRelationUserIdList($entity, $link));
+                } elseif ((bool) $params->getOption('skipLinkMultipleRemove')) {
+                    $specifiedStringIds = $this->filterNonEmptyStringIds($specified);
+                    $persisted = $this->fetchPersistedRelationUserIdList($entity, $link);
+                    $guaranteedPreExisting = array_values(array_diff($persisted, $specifiedStringIds));
+                    $previous = array_merge($previous, $guaranteedPreExisting);
+                }
             }
 
             return $previous;
@@ -506,6 +516,7 @@ class Saver implements SaverInterface
     {
         $idListAttr = $link . 'Ids';
         $skipLinkMultipleRemove = (bool) $params->getOption('skipLinkMultipleRemove');
+        $skipLinkMultipleCreate = (bool) $params->getOption('skipLinkMultipleCreate');
 
         if ($entity->has($idListAttr)) {
             $specified = $entity->get($idListAttr);
@@ -519,6 +530,17 @@ class Saver implements SaverInterface
             }
 
             $specifiedStringIds = $this->filterNonEmptyStringIds($specified);
+
+            if ($skipLinkMultipleCreate) {
+                if ($entity->isNew() || $skipLinkMultipleRemove) {
+                    return $this->fetchPersistedRelationUserIdList($entity, $link);
+                }
+
+                return array_values(array_intersect(
+                    $specifiedStringIds,
+                    $this->fetchPersistedRelationUserIdList($entity, $link)
+                ));
+            }
 
             if ($skipLinkMultipleRemove && !$entity->isNew()) {
                 return array_values(array_unique(array_merge(
@@ -646,6 +668,8 @@ class Saver implements SaverInterface
     private function sanitizeList(array $list, array $typeList): array
     {
         $result = [];
+        /** @var array<string, true> $seen */
+        $seen = [];
 
         foreach ($list as $item) {
             if (!$item instanceof stdClass) {
@@ -658,11 +682,20 @@ class Saver implements SaverInterface
             if (
                 !is_int($seconds) ||
                 $seconds < 0 ||
+                $seconds > self::MAX_SECONDS ||
                 !is_string($type) ||
                 !in_array($type, $typeList, true)
             ) {
                 continue;
             }
+
+            $dedupKey = $type . "\0" . $seconds;
+
+            if (isset($seen[$dedupKey])) {
+                continue;
+            }
+
+            $seen[$dedupKey] = true;
 
             $result[] = [
                 'seconds' => $seconds,
@@ -689,7 +722,11 @@ class Saver implements SaverInterface
         $now = DateTime::fromDateTime($this->clock->now());
 
         if ($seconds !== null) {
-            $remindAt = $start->addSeconds(- $seconds);
+            try {
+                $remindAt = $start->addSeconds(- $seconds);
+            } catch (InvalidArgumentException) {
+                return false;
+            }
 
             if ($remindAt->isLessThan($now)) {
                 return false;

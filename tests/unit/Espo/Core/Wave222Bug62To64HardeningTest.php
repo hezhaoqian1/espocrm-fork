@@ -1068,12 +1068,19 @@ class Wave222Bug62To64HardeningTest extends TestCase
             }
         );
 
+        $user = $this->createMock(User::class);
+        $user->method('isPortal')->willReturn(false);
+        $user->method('hasId')->willReturn(true);
+        $user->method('getId')->willReturn('u-tl-1');
+
         $injectableFactory = $this->createMock(InjectableFactory::class);
         $injectableFactory->method('createWithBinding')->willReturnCallback(
-            function (string $className, BindingContainer $binding) use ($linkCheck, $acl): LinkCheck {
+            function (string $className, BindingContainer $binding) use ($linkCheck, $acl, $user): LinkCheck {
                 $this->assertSame(LinkCheck::class, $className);
                 $this->assertTrue($binding->hasByInterface(Acl::class));
                 $this->assertSame($acl, $binding->getByInterface(Acl::class)->getValue());
+                $this->assertTrue($binding->hasByInterface(User::class));
+                $this->assertSame($user, $binding->getByInterface(User::class)->getValue());
 
                 return $linkCheck;
             }
@@ -1085,7 +1092,8 @@ class Wave222Bug62To64HardeningTest extends TestCase
             $this->createMock(HookManager::class),
             $this->createTargetListMetadataProvider(),
             $injectableFactory,
-            $metadata
+            $metadata,
+            $user
         );
     }
 
