@@ -746,7 +746,11 @@ class DefaultRestorer implements Restorer
 
                 if (
                     $relDefs->getType() === Entity::MANY_MANY &&
-                    (isset($usedAliases[$lowerJoin . 'middle']) || isset($autoJoinedByLower[$lowerJoin . 'middle']))
+                    (
+                        !$this->hasValidManyManyJoinMetadata($relDefs) ||
+                        isset($usedAliases[$lowerJoin . 'middle']) ||
+                        isset($autoJoinedByLower[$lowerJoin . 'middle'])
+                    )
                 ) {
                     return null;
                 }
@@ -818,7 +822,11 @@ class DefaultRestorer implements Restorer
 
                 if (
                     $relDefs->getType() === Entity::MANY_MANY &&
-                    (isset($usedAliases[$lowerAlias . 'middle']) || isset($autoJoinedByLower[$lowerAlias . 'middle']))
+                    (
+                        !$this->hasValidManyManyJoinMetadata($relDefs) ||
+                        isset($usedAliases[$lowerAlias . 'middle']) ||
+                        isset($autoJoinedByLower[$lowerAlias . 'middle'])
+                    )
                 ) {
                     return null;
                 }
@@ -1266,19 +1274,43 @@ class DefaultRestorer implements Restorer
 
         $platform = $this->resolveCurrentOrmPlatform();
 
-        if ($platform === null) {
+        if ($platform === null || $function !== strtoupper($function)) {
             return false;
         }
 
         $platformMap = $this->metadata->get(['app', 'orm', 'platforms', $platform, 'functionConverterClassNameMap']);
 
-        if (is_array($platformMap) && array_key_exists($function, $platformMap)) {
+        if (
+            is_array($platformMap) &&
+            is_string($platformMap[$function] ?? null) &&
+            $platformMap[$function] !== ''
+        ) {
             return true;
         }
 
         $legacyMap = $this->metadata->get(['app', 'orm', 'functionConverterClassNameMap_' . $platform]);
 
-        return is_array($legacyMap) && array_key_exists($function, $legacyMap);
+        return is_array($legacyMap) &&
+            is_string($legacyMap[$function] ?? null) &&
+            $legacyMap[$function] !== '';
+    }
+
+    private function hasValidManyManyJoinMetadata(RelationDefs $relDefs): bool
+    {
+        $relationName = $relDefs->getParam('relationName');
+
+        if (!is_string($relationName) || $relationName === '') {
+            return false;
+        }
+
+        $midKeys = $relDefs->getParam('midKeys');
+
+        return is_array($midKeys) &&
+            count($midKeys) >= 2 &&
+            is_string($midKeys[0] ?? null) &&
+            $midKeys[0] !== '' &&
+            is_string($midKeys[1] ?? null) &&
+            $midKeys[1] !== '';
     }
 
     private function resolveCurrentOrmPlatform(): ?string

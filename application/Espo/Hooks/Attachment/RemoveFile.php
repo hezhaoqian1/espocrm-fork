@@ -30,7 +30,9 @@
 namespace Espo\Hooks\Attachment;
 
 use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\Hook\Hook\AfterRemove;
+use Espo\Core\Utils\File\Exceptions\FileError;
 use Espo\Core\Utils\File\Manager as FileManager;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
@@ -144,9 +146,11 @@ class RemoveFile implements AfterRemove
     private function removeFileIfUnreferenced(Attachment $entity): void
     {
         $sourceId = $entity->getSourceId();
+        $storage = $entity->getStorage() ?: EspoUploadDir::NAME;
+        $isUploadDir = $storage === EspoUploadDir::NAME;
         $sourceIdMatch = $sourceId;
 
-        if (is_string($sourceId) && $sourceId !== '') {
+        if ($isUploadDir && is_string($sourceId) && $sourceId !== '') {
             $base = basename(str_replace('\\', '/', $sourceId));
 
             if ($base !== '' && $base !== '.' && $base !== '..' && $base !== $sourceId) {
@@ -176,11 +180,29 @@ class RemoveFile implements AfterRemove
             return;
         }
 
-        if ($this->fileStorageManager->exists($entity)) {
-            $this->fileStorageManager->unlink($entity);
+        if ($isUploadDir && (!is_string($sourceId) || $this->isUnsafeUploadSourceId($sourceId))) {
+            return;
+        }
+
+        try {
+            if ($this->fileStorageManager->exists($entity)) {
+                $this->fileStorageManager->unlink($entity);
+            }
+        } catch (FileError) {
+            return;
         }
 
         $this->removeThumbs($entity);
+    }
+
+    private function isUnsafeUploadSourceId(string $sourceId): bool
+    {
+        return $sourceId === '' ||
+            $sourceId === '.' ||
+            $sourceId === '..' ||
+            str_contains($sourceId, '/') ||
+            str_contains($sourceId, '\\') ||
+            str_contains($sourceId, "\0");
     }
 
     private function removeThumbs(Attachment $entity): void

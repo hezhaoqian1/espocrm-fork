@@ -251,7 +251,7 @@ class Attachment extends Database implements
         $orClause = [];
 
         if ($hasSourceId) {
-            $sourceIdMatch = $this->buildSourceIdDbMatch($sourceId);
+            $sourceIdMatch = $this->buildSourceIdDbMatch($sourceId, $storage);
             $orClause[Attribute::ID] = $sourceIdMatch;
             $orClause['sourceId'] = $sourceIdMatch;
         }
@@ -326,7 +326,8 @@ class Attachment extends Database implements
         }
 
         try {
-            $sourceIdMatch = $this->buildSourceIdDbMatch($sourceId);
+            $storage = $snapshot->getStorage() ?: EspoUploadDir::NAME;
+            $sourceIdMatch = $this->buildSourceIdDbMatch($sourceId, $storage);
             $orClause = [
                 'sourceId' => $sourceIdMatch,
                 'id' => $sourceIdMatch,
@@ -345,6 +346,10 @@ class Attachment extends Database implements
                 ->count();
 
             if ($refCount > 0) {
+                return true;
+            }
+
+            if ($storage === EspoUploadDir::NAME && $this->isUnsafeUploadSourceId($sourceId)) {
                 return true;
             }
 
@@ -370,8 +375,12 @@ class Attachment extends Database implements
     /**
      * @return string|list<string>
      */
-    private function buildSourceIdDbMatch(string $sourceId): string|array
+    private function buildSourceIdDbMatch(string $sourceId, string $storage): string|array
     {
+        if ($storage !== EspoUploadDir::NAME) {
+            return $sourceId;
+        }
+
         $base = basename(str_replace('\\', '/', $sourceId));
 
         if ($base !== '' && $base !== '.' && $base !== '..' && $base !== $sourceId) {

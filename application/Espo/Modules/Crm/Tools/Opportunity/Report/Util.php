@@ -89,6 +89,7 @@ class Util
         unset(
             $subQueryRaw['havingClause'],
             $subQueryRaw['customHaving'],
+            $subQueryRaw['withRecursive'],
             $subQueryRaw['forUpdate'],
             $subQueryRaw['forShare'],
             $subQueryRaw['lockWait']
@@ -287,7 +288,7 @@ class Util
 
             if (
                 $entityDefs !== null &&
-                preg_match_all('/(?<![A-Za-z0-9_.])([A-Za-z][A-Za-z0-9_]*)(?![A-Za-z0-9_.:(])/', $node, $attrMatches) > 0
+                preg_match_all('/(?<![A-Za-z0-9_.])([A-Za-z][A-Za-z0-9_]*)(?![A-Za-z0-9_.(]|:\()/', $node, $attrMatches) > 0
             ) {
                 foreach ($attrMatches[1] as $attrName) {
                     $attrDefs = $entityDefs->tryGetAttribute($attrName);

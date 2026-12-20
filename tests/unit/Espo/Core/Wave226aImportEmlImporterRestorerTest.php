@@ -892,6 +892,8 @@ class Wave226aImportEmlImporterRestorerTest extends TestCase
                 'emailAddresses' => [
                     'type' => Entity::MANY_MANY,
                     'entity' => 'EmailAddress',
+                    'relationName' => 'entityEmailAddress',
+                    'midKeys' => ['entityId', 'emailAddressId'],
                     'additionalColumns' => ['primary' => ['type' => AttributeType::BOOL]],
                 ],
             ],
