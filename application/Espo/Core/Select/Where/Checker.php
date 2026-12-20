@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Select\Where;
 
+use Espo\Classes\FieldConverters\RelationshipRole;
 use Espo\Core\Di\ConfigAware;
 use Espo\Core\Di\ConfigSetter;
 use Espo\Core\Di\MetadataAware;
@@ -168,9 +169,11 @@ class Checker implements MetadataAware, ConfigAware
         }
 
         if ($attribute) {
-            $attributeToCheck = $type === Type::EXPRESSION && str_ends_with($attribute, ':') ?
-                substr($attribute, 0, -1) :
-                $attribute;
+            $trimmedAttribute = trim($attribute);
+
+            $attributeToCheck = $type === Type::EXPRESSION && str_ends_with($trimmedAttribute, ':') ?
+                substr($trimmedAttribute, 0, -1) :
+                $trimmedAttribute;
 
             if (trim($attributeToCheck) === '') {
                 throw new BadRequest("Bad attribute in where.");
@@ -350,6 +353,303 @@ class Checker implements MetadataAware, ConfigAware
         );
 
         $this->checkForeignAttributePermission($entityType, $attribute, $aclCheck, $includeMiddleAlways, 0);
+
+        $this->checkCustomWhereAttributePermission($entityType, $attribute, $type, $value, $aclCheck);
+    }
+
+    /**
+     * Enforces scope, field, link, and target-ID ACL for built-in metadata custom-`where` attributes
+     * (and dynamic `RelationshipRole` fields) that query foreign or junction tables without using
+     * `AttributeType::FOREIGN` or link where types.
+     *
+     * @throws Forbidden
+     * @throws BadRequest
+     */
+    private function checkCustomWhereAttributePermission(
+        string $entityType,
+        string $attribute,
+        string $type,
+        mixed $value,
+        bool $aclCheck,
+    ): void {
+        $normalizedType = match ($type) {
+            Type::ON => Type::EQUALS,
+            Type::NOT_ON => Type::NOT_EQUALS,
+            Type::EVER => Type::IS_NOT_NULL,
+            default => $type,
+        };
+        $normalizedValue = $type === Type::EVER ? null : $value;
+
+        if ($entityType === 'Contact' && $attribute === 'accountAnyId') {
+            $this->assertCustomWhereLinkAccess($entityType, 'accounts', $attribute, $aclCheck);
+
+            if (
+                $normalizedType === Type::IS_NULL ||
+                $normalizedType === Type::IS_NOT_NULL ||
+                (
+                    in_array($normalizedType, [Type::EQUALS, Type::NOT_EQUALS], true) &&
+                    $normalizedValue === null
+                )
+            ) {
+                $this->assertCustomWhereLinkAccess($entityType, 'account', $attribute, $aclCheck);
+
+                if (!$aclCheck) {
+                    $this->assertAttributeSystemRead($entityType, 'accountId');
+                } elseif (in_array('accountId', $this->acl->getScopeForbiddenAttributeList($entityType), true)) {
+                    throw new Forbidden("Forbidden attribute '$attribute' in where.");
+                }
+
+                return;
+            }
+
+            if (in_array($normalizedType, [Type::EQUALS, Type::NOT_EQUALS, Type::IN, Type::NOT_IN], true)) {
+                if (($normalizedType === Type::IN || $normalizedType === Type::NOT_IN) && !is_array($normalizedValue)) {
+                    throw new BadRequest("Bad where item '$type'.");
+                }
+
+                $ids = is_array($normalizedValue) ? $normalizedValue : [$normalizedValue];
+
+                foreach ($ids as $id) {
+                    if (!is_string($id)) {
+                        throw new BadRequest("Bad where item. Non-string ID.");
+                    }
+
+                    $target = $this->entityManager->getEntityById('Account', $id);
+
+                    if (!$target) {
+                        throw new Forbidden("Record 'Account' `$id` not found.");
+                    }
+
+                    if ($aclCheck && !$this->acl->checkEntityRead($target)) {
+                        throw new Forbidden("No access to 'Account' `$id`.");
+                    }
+                }
+
+                return;
+            }
+
+            throw new BadRequest("Unsupported where item type '$type' for attribute '$attribute'.");
+        }
+
+        if ($entityType === 'Contact' && $attribute === 'hasPortalUser') {
+            $this->assertCustomWhereLinkAccess($entityType, 'portalUser', $attribute, $aclCheck);
+            $this->assertSupportedBoolCustomWhereOperator($type, $normalizedType, $normalizedValue, $attribute);
+
+            return;
+        }
+
+        if ($entityType === 'Contact' && $attribute === 'accountIsInactive') {
+            $this->assertCustomWhereLinkAccess($entityType, 'accounts', $attribute, $aclCheck);
+            $this->assertCustomWhereLinkAccess($entityType, 'account', $attribute, $aclCheck);
+
+            if (!$aclCheck) {
+                $this->assertAttributeSystemRead($entityType, 'accountId');
+            } elseif (in_array('accountId', $this->acl->getScopeForbiddenAttributeList($entityType), true)) {
+                throw new Forbidden("Forbidden attribute '$attribute' in where.");
+            }
+
+            $this->assertSupportedBoolCustomWhereOperator($type, $normalizedType, $normalizedValue, $attribute);
+
+            return;
+        }
+
+        if ($entityType === 'Contact' && $attribute === 'title') {
+            $this->assertCustomWhereLinkAccess($entityType, 'accounts', $attribute, $aclCheck);
+            $this->assertSupportedMiddleRoleCustomWhereOperator($type, $normalizedType, $normalizedValue, $attribute, false);
+
+            return;
+        }
+
+        if ($entityType === User::ENTITY_TYPE && $attribute === 'position') {
+            $this->assertCustomWhereLinkAccess($entityType, 'teams', $attribute, $aclCheck);
+            $this->assertSupportedMiddleRoleCustomWhereOperator($type, $normalizedType, $normalizedValue, $attribute, false);
+
+            return;
+        }
+
+        if (($entityType === 'Meeting' || $entityType === 'Call') && $attribute === 'acceptanceStatus') {
+            $anyAllowed = false;
+
+            foreach (['contacts', 'leads', 'users'] as $attendeeLink) {
+                if ($this->canAccessCustomWhereLink($entityType, $attendeeLink, $aclCheck)) {
+                    $anyAllowed = true;
+
+                    break;
+                }
+            }
+
+            if (!$anyAllowed) {
+                throw new Forbidden("Forbidden attribute '$attribute' in where.");
+            }
+
+            if (
+                !in_array($normalizedType, [Type::EQUALS, Type::NOT_EQUALS, Type::IN, Type::NOT_IN], true) ||
+                $normalizedValue === null
+            ) {
+                throw new BadRequest("Unsupported where item type '$type' for attribute '$attribute'.");
+            }
+
+            if (($normalizedType === Type::IN || $normalizedType === Type::NOT_IN) && !is_array($normalizedValue)) {
+                throw new BadRequest("Bad where item '$type'.");
+            }
+
+            return;
+        }
+
+        $roleLink = $this->resolveRelationshipRoleLink($entityType, $attribute);
+
+        if ($roleLink !== null) {
+            $this->assertCustomWhereLinkAccess($entityType, $roleLink, $attribute, $aclCheck);
+            $this->assertSupportedMiddleRoleCustomWhereOperator($type, $normalizedType, $normalizedValue, $attribute, true);
+        }
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function assertSupportedBoolCustomWhereOperator(
+        string $originalType,
+        string $normalizedType,
+        mixed $value,
+        string $attribute,
+    ): void {
+        if ($normalizedType === Type::IS_TRUE || $normalizedType === Type::IS_FALSE) {
+            return;
+        }
+
+        if (
+            ($normalizedType === Type::EQUALS || $normalizedType === Type::NOT_EQUALS) &&
+            is_bool($value)
+        ) {
+            return;
+        }
+
+        throw new BadRequest("Unsupported where item type '$originalType' for attribute '$attribute'.");
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function assertSupportedMiddleRoleCustomWhereOperator(
+        string $originalType,
+        string $normalizedType,
+        mixed $value,
+        string $attribute,
+        bool $allowIn,
+    ): void {
+        if ($normalizedType === Type::IS_NULL || $normalizedType === Type::IS_NOT_NULL) {
+            return;
+        }
+
+        if ($normalizedType === Type::EQUALS || $normalizedType === Type::NOT_EQUALS) {
+            if (is_array($value) && !$allowIn) {
+                throw new BadRequest("Unsupported where item type '$originalType' for attribute '$attribute'.");
+            }
+
+            return;
+        }
+
+        if ($normalizedType === Type::IN || $normalizedType === Type::NOT_IN) {
+            if (!$allowIn) {
+                throw new BadRequest("Unsupported where item type '$originalType' for attribute '$attribute'.");
+            }
+
+            if (!is_array($value)) {
+                throw new BadRequest("Bad where item '$originalType'.");
+            }
+
+            return;
+        }
+
+        if (
+            in_array($normalizedType, [
+                Type::LIKE,
+                Type::NOT_LIKE,
+                Type::STARTS_WITH,
+                Type::ENDS_WITH,
+                Type::CONTAINS,
+                Type::NOT_CONTAINS,
+            ], true)
+        ) {
+            return;
+        }
+
+        throw new BadRequest("Unsupported where item type '$originalType' for attribute '$attribute'.");
+    }
+
+    private function resolveRelationshipRoleLink(string $entityType, string $attribute): ?string
+    {
+        /** @var ?Metadata $metadata */
+        $metadata = $this->metadata;
+
+        $converterClass = $metadata?->get(['entityDefs', $entityType, 'fields', $attribute, 'converterClassName']);
+
+        if ($converterClass === RelationshipRole::class) {
+            $converterData = $metadata?->get(['entityDefs', $entityType, 'fields', $attribute, 'converterData']);
+            $link = is_array($converterData) ? ($converterData['link'] ?? null) : null;
+
+            return is_string($link) && $link !== '' ? $link : null;
+        }
+
+        $fieldDefs = $this->entityManager
+            ->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetField($attribute);
+
+        if ($fieldDefs?->getParam('converterClassName') === RelationshipRole::class) {
+            $converterData = $fieldDefs->getParam('converterData');
+            $link = is_array($converterData) ? ($converterData['link'] ?? null) : null;
+
+            return is_string($link) && $link !== '' ? $link : null;
+        }
+
+        if ($entityType === 'Opportunity' && $attribute === 'contactRole') {
+            return 'contacts';
+        }
+
+        if ($entityType === 'Contact' && $attribute === 'opportunityRole') {
+            return 'opportunities';
+        }
+
+        return null;
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function assertCustomWhereLinkAccess(
+        string $entityType,
+        string $link,
+        string $attribute,
+        bool $aclCheck,
+    ): void {
+        if (!$this->canAccessCustomWhereLink($entityType, $link, $aclCheck)) {
+            throw new Forbidden("Forbidden attribute '$attribute' in where.");
+        }
+    }
+
+    private function canAccessCustomWhereLink(string $entityType, string $link, bool $aclCheck): bool
+    {
+        $seed = $this->getSeed();
+
+        if (!$seed->hasRelation($link)) {
+            return false;
+        }
+
+        $foreignEntityType = $this->getRelationEntityType($seed, $link);
+
+        if (!$foreignEntityType) {
+            return false;
+        }
+
+        if ($aclCheck) {
+            return !in_array($link, $this->acl->getScopeForbiddenFieldList($entityType), true) &&
+                !in_array($link, $this->acl->getScopeForbiddenLinkList($entityType), true) &&
+                $this->checkScopeRead($foreignEntityType);
+        }
+
+        return $this->systemRestriction->checkLinkRead($entityType, $link) &&
+            $this->systemRestriction->checkFieldRead($entityType, $link);
     }
 
     /**

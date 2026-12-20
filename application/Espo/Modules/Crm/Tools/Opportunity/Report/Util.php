@@ -386,7 +386,7 @@ class Util
                 if ($value instanceof Select) {
                     $this->collectReferencedAliasesFromLateralSubQuery($value, $aliases);
                 } elseif (is_array($value)) {
-                    $subRaw = is_array($value['selectParams'] ?? null) ? $value['selectParams'] : $value;
+                    $subRaw = $this->extractRawSubQueryWithFallbackFrom($value, $entityDefs);
                     $this->collectReferencedAliasesFromSubQueryRaw($subRaw, $aliases);
                 }
 
@@ -407,13 +407,39 @@ class Util
                 is_array($value) &&
                 (str_ends_with($trimmedKey, '=s') || str_ends_with($trimmedKey, '!=s'))
             ) {
-                $subRaw = is_array($value['selectParams'] ?? null) ? $value['selectParams'] : $value;
+                $subRaw = $this->extractRawSubQueryWithFallbackFrom($value, $entityDefs);
                 $this->collectReferencedAliasesFromSubQueryRaw($subRaw, $aliases);
             } elseif (str_ends_with($trimmedKey, ':')) {
                 // Trailing colon denotes a column/expression RHS rather than a scalar SQL literal.
                 $this->collectReferencedAliases($value, $aliases, $entityDefs);
             }
         }
+    }
+
+    /**
+     * Mirrors `BaseQueryComposer::addRightWherePartItem()` when unwrapping legacy `selectParams`
+     * raw-array subqueries so `entityType` / enclosing-entity fallback `from` is preserved.
+     *
+     * @param array<string|int, mixed> $value
+     * @return array<string|int, mixed>
+     */
+    private function extractRawSubQueryWithFallbackFrom(array $value, ?EntityDefs $entityDefs): array
+    {
+        $subRaw = !empty($value['selectParams']) && is_array($value['selectParams'])
+            ? $value['selectParams']
+            : $value;
+
+        if (!isset($subRaw['from']) && !isset($subRaw['fromQuery'])) {
+            $fallbackFrom = is_string($value['entityType'] ?? null) && $value['entityType'] !== ''
+                ? $value['entityType']
+                : $entityDefs?->getName();
+
+            if ($fallbackFrom !== null && $fallbackFrom !== '') {
+                $subRaw['from'] = $fallbackFrom;
+            }
+        }
+
+        return $subRaw;
     }
 
     /**
@@ -437,14 +463,13 @@ class Util
 
         if (is_string($fromAlias) && $fromAlias !== '') {
             $localAliases[$fromAlias] = true;
-        }
+        } else {
+            $from = $subRaw['from'] ?? null;
 
-        $from = $subRaw['from'] ?? null;
-
-        if (is_string($from) && $from !== '') {
-            $localAliases[lcfirst($from)] = true;
-            $snakeFrom = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $from));
-            $localAliases[$snakeFrom] = true;
+            if (is_string($from) && $from !== '') {
+                $snakeFrom = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $from));
+                $localAliases[$snakeFrom] = true;
+            }
         }
 
         $subJoins = array_merge(
@@ -515,7 +540,150 @@ class Util
 
     private function stripSqlStringLiterals(string $sql): string
     {
-        return preg_replace("/'(?:\\\\.|''|[^'\\\\])*'/s", "''", $sql) ?? $sql;
+        [$stripped, $unterminated] = $this->scanSqlStringLiterals($sql, true);
+
+        // If backslash-escaped scanning leaves an unterminated quote (e.g. PostgreSQL
+        // `standard_conforming_strings=on` or MariaDB `NO_BACKSLASH_ESCAPES` trailing-backslash
+        // literal `'C:\' AND ...'`), re-scan with standard SQL `''`/`""`-only escaping.
+        if ($unterminated) {
+            [$stripped] = $this->scanSqlStringLiterals($sql, false);
+        }
+
+        return $stripped;
+    }
+
+    /**
+     * Single-pass scanner that replaces single-quoted SQL literals (`'...'`) and double-quoted ORM
+     * string literals (`"..."`) while preserving backtick identifiers (`` `...` ``) and PostgreSQL
+     * double-quoted identifiers (`"alias"."col"`).
+     *
+     * @return array{string, bool}
+     */
+    private function scanSqlStringLiterals(string $sql, bool $backslashEscapes): array
+    {
+        $len = strlen($sql);
+        $out = '';
+        $i = 0;
+        $unterminated = false;
+
+        while ($i < $len) {
+            $ch = $sql[$i];
+
+            if ($ch === '`') {
+                $start = $i;
+                $i++;
+
+                while ($i < $len) {
+                    if ($sql[$i] === '`') {
+                        if ($i + 1 < $len && $sql[$i + 1] === '`') {
+                            $i += 2;
+
+                            continue;
+                        }
+
+                        $i++;
+                        break;
+                    }
+
+                    $i++;
+                }
+
+                $out .= substr($sql, $start, $i - $start);
+
+                continue;
+            }
+
+            if ($ch === "'") {
+                $i++;
+                $closed = false;
+
+                while ($i < $len) {
+                    $c = $sql[$i];
+
+                    if ($backslashEscapes && $c === '\\' && $i + 1 < $len) {
+                        $i += 2;
+
+                        continue;
+                    }
+
+                    if ($c === "'") {
+                        if ($i + 1 < $len && $sql[$i + 1] === "'") {
+                            $i += 2;
+
+                            continue;
+                        }
+
+                        $i++;
+                        $closed = true;
+                        break;
+                    }
+
+                    $i++;
+                }
+
+                if (!$closed) {
+                    $unterminated = true;
+                }
+
+                $out .= "''";
+
+                continue;
+            }
+
+            if ($ch === '"') {
+                $start = $i;
+                $prevTrimmed = rtrim(substr($sql, 0, $start));
+                $beforeIsDot = $prevTrimmed !== '' && $prevTrimmed[strlen($prevTrimmed) - 1] === '.';
+                $allowBackslash = $backslashEscapes && !$beforeIsDot;
+
+                $i++;
+                $closed = false;
+
+                while ($i < $len) {
+                    $c = $sql[$i];
+
+                    if ($allowBackslash && $c === '\\' && $i + 1 < $len) {
+                        $i += 2;
+
+                        continue;
+                    }
+
+                    if ($c === '"') {
+                        if ($i + 1 < $len && $sql[$i + 1] === '"') {
+                            $i += 2;
+
+                            continue;
+                        }
+
+                        $i++;
+                        $closed = true;
+                        break;
+                    }
+
+                    $i++;
+                }
+
+                if (!$closed) {
+                    $unterminated = true;
+                }
+
+                $after = ltrim(substr($sql, $i));
+                $afterIsDot = $after !== '' && $after[0] === '.';
+
+                if ($beforeIsDot || $afterIsDot) {
+                    $out .= substr($sql, $start, $i - $start);
+                } else {
+                    $out .= '""';
+                }
+
+                continue;
+            }
+
+            $out .= $ch;
+            $i++;
+        }
+
+        return [$out, $unterminated];
     }
 
     /**

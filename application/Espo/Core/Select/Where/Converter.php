@@ -51,6 +51,8 @@ class Converter implements InjectableFactoryAware
 {
     use InjectableFactorySetter;
 
+    private bool $inAccessControlSubQuery = false;
+
     public function __construct(
         private ItemConverter $itemConverter,
         private Scanner $scanner,
@@ -69,7 +71,11 @@ class Converter implements InjectableFactoryAware
             return $this->convertSubQuery($queryBuilder, $item, $applyAccessControl);
         }
 
-        if ($applyAccessControl && $this->hasConflictingAccessControlledJoin($queryBuilder, $item)) {
+        if (
+            $applyAccessControl &&
+            !$this->inAccessControlSubQuery &&
+            $this->hasAccessControlledJoin($queryBuilder, $item)
+        ) {
             return $this->convertSubQuery($queryBuilder, $item, true);
         }
 
@@ -117,7 +123,7 @@ class Converter implements InjectableFactoryAware
         }
     }
 
-    private function hasConflictingAccessControlledJoin(SelectBuilder $queryBuilder, Item $item): bool
+    private function hasAccessControlledJoin(SelectBuilder $queryBuilder, Item $item): bool
     {
         if ($this->user !== null && $this->user->isSystem()) {
             return false;
@@ -130,10 +136,6 @@ class Converter implements InjectableFactoryAware
         }
 
         foreach ($this->scanner->getJoinedRelationList($entityType, $item) as $link) {
-            if (!$queryBuilder->hasJoinAlias($link)) {
-                continue;
-            }
-
             if ($this->resolveJoinConditions($entityType, $link) !== null) {
                 return true;
             }
@@ -230,15 +232,22 @@ class Converter implements InjectableFactoryAware
             ->from($entityType)
             ->select(Attribute::ID);
 
-        $subQueryBuilder->where(
-            $this->convert(
-                $subQueryBuilder,
-                $item,
-                $applyAccessControl
-                    ? new Converter\Params(useSubQueryIfMany: false, applyAccessControl: true)
-                    : null,
-            )
-        );
+        $previousInAccessControlSubQuery = $this->inAccessControlSubQuery;
+        $this->inAccessControlSubQuery = true;
+
+        try {
+            $subQueryBuilder->where(
+                $this->convert(
+                    $subQueryBuilder,
+                    $item,
+                    $applyAccessControl
+                        ? new Converter\Params(useSubQueryIfMany: false, applyAccessControl: true)
+                        : null,
+                )
+            );
+        } finally {
+            $this->inAccessControlSubQuery = $previousInAccessControlSubQuery;
+        }
 
         return Cond::in(
             Expr::column(Attribute::ID),

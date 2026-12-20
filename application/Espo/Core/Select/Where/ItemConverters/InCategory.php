@@ -110,11 +110,14 @@ class InCategory implements ItemConverter, InjectableFactoryAware
             $middle = ucfirst($defs->getRelationshipName());
 
             $pathConditions = ["$path.descendorId:" => "m.{$defs->getForeignMidKey()}"];
+            $where = ["$path.ascendorId" => $value];
 
             if ($allowedCategoryIds === false) {
                 $pathConditions['descendorId='] = [];
+                $where["$path.ascendorId="] = [];
             } elseif ($allowedCategoryIds instanceof Select) {
                 $pathConditions['descendorId=s'] = $allowedCategoryIds;
+                $where["$path.ascendorId=s"] = $allowedCategoryIds;
             }
 
             return Cond::in(
@@ -127,27 +130,32 @@ class InCategory implements ItemConverter, InjectableFactoryAware
                         $path,
                         $pathConditions
                     )
-                    ->where(["$path.ascendorId" => $value])
+                    ->where($where)
                     ->build()
             );
         }
 
         if ($defs->getType() === Entity::BELONGS_TO) {
-            $pathConditions = ["$path.descendorId:" => $defs->getKey()];
+            $pathWhere = [
+                'ascendorId' => $value,
+            ];
 
             if ($allowedCategoryIds === false) {
-                $pathConditions['descendorId='] = [];
+                $pathWhere['ascendorId='] = [];
+                $pathWhere['descendorId='] = [];
             } elseif ($allowedCategoryIds instanceof Select) {
-                $pathConditions['descendorId=s'] = $allowedCategoryIds;
+                $pathWhere['ascendorId=s'] = $allowedCategoryIds;
+                $pathWhere['descendorId=s'] = $allowedCategoryIds;
             }
 
-            $queryBuilder->join(
-                ucfirst($path),
-                $path,
-                $pathConditions
+            return Cond::in(
+                Expr::column($defs->getKey()),
+                QueryBuilder::create()
+                    ->from(ucfirst($path), $path)
+                    ->select('descendorId')
+                    ->where($pathWhere)
+                    ->build()
             );
-
-            return WhereClause::fromRaw(["$path.ascendorId" => $value]);
         }
 
         throw new BadRequest("Not supported link '$link' in where item.");
@@ -155,7 +163,15 @@ class InCategory implements ItemConverter, InjectableFactoryAware
 
     private function resolveAllowedCategoryIds(string $foreignEntityType): Select|false|null
     {
-        if (!$this->applyAccessControl || $this->user === null || $this->user->isSystem()) {
+        if (!$this->applyAccessControl) {
+            return null;
+        }
+
+        if ($this->user === null) {
+            return false;
+        }
+
+        if ($this->user->isSystem()) {
             return null;
         }
 

@@ -29,18 +29,26 @@
 
 namespace tests\integration\Espo\Core\Select;
 
+use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Core\Select\Where\Item\Type;
+use Espo\Entities\Attachment;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
+use Espo\Entities\Role;
 use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\Call;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Document;
 use Espo\Modules\Crm\Entities\DocumentFolder;
+use Espo\Modules\Crm\Entities\Lead;
+use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Opportunity;
 use tests\integration\Core\BaseTestCase;
 
@@ -578,5 +586,506 @@ class Bug45ForeignJoinAclTest extends BaseTestCase
             ]))
             ->build();
         $this->assertNotContains($team->getId(), $this->fetchIds(Team::ENTITY_TYPE, $qTeamNoteIsLinked));
+    }
+
+    public function testWave227cInCategoryMultipleOrOuterProjectionIsolationAndSystemUserProbing(): void
+    {
+        $otherUser = $this->createUser('bug45_227c_other_1', []);
+        $tester = $this->authenticateRegularUser('bug45_227c_tester_1', [
+            'Document' => ['read' => 'all'],
+            'DocumentFolder' => ['read' => 'own'],
+            'Contact' => ['read' => 'all'],
+            'Account' => ['read' => 'own'],
+            'User' => ['read' => 'own'],
+        ]);
+
+        $em = $this->getEntityManager();
+        $factory = $this->createSelectBuilderFactory();
+
+        // 1. Finding #1 / W227-05: 2x BELONGS_TO inCategory combined with OR must NOT crash (1066 duplicate alias)
+        //    and must NOT silently drop rows where folderId IS NULL!
+        $rootA = $em->createEntity(DocumentFolder::ENTITY_TYPE, ['name' => 'RootA'], [SaveOption::CREATED_BY_ID => $tester->getId()]);
+        $rootB = $em->createEntity(DocumentFolder::ENTITY_TYPE, ['name' => 'RootB'], [SaveOption::CREATED_BY_ID => $tester->getId()]);
+        $ownChild = $em->createEntity(DocumentFolder::ENTITY_TYPE, ['name' => 'OwnChild', 'parentId' => $rootA->getId()], [SaveOption::CREATED_BY_ID => $tester->getId()]);
+        $secretChild = $em->createEntity(DocumentFolder::ENTITY_TYPE, ['name' => 'SecretChild', 'parentId' => $rootA->getId()], [SaveOption::CREATED_BY_ID => $otherUser->getId()]);
+
+        $docOwn = $em->createEntity(Document::ENTITY_TYPE, ['name' => 'Doc227cOwn', 'folderId' => $ownChild->getId()]);
+        $docSecret = $em->createEntity(Document::ENTITY_TYPE, ['name' => 'Doc227cSecret', 'folderId' => $secretChild->getId()]);
+        $docNullFolder = $em->createEntity(Document::ENTITY_TYPE, ['name' => 'Doc227cPublicNullFolder']);
+
+        $qOrInCat = $factory->create()
+            ->from(Document::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::OR,
+                'value' => [
+                    ['type' => 'inCategory', 'attribute' => 'folder', 'value' => $rootA->getId()],
+                    ['type' => 'inCategory', 'attribute' => 'folder', 'value' => $rootB->getId()],
+                    ['type' => Type::EQUALS, 'attribute' => 'name', 'value' => 'Doc227cPublicNullFolder'],
+                ],
+            ]))
+            ->build();
+
+        $inCatIds = $this->fetchIds(Document::ENTITY_TYPE, $qOrInCat);
+        $this->assertContains($docOwn->getId(), $inCatIds);
+        $this->assertContains($docNullFolder->getId(), $inCatIds);
+        $this->assertNotContains($docSecret->getId(), $inCatIds);
+
+        // 2. W227-03: OR [firstName='Alice227c', account.name='SecretCorp227c'] combined with SELECT accountName +
+        //    ORDER BY accountName must preserve outer projection & order without outer join collision!
+        $ownAcc = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'OwnCorp227c', 'assignedUserId' => $tester->getId()]);
+        $secretAcc = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'SecretCorp227c', 'assignedUserId' => $otherUser->getId()]);
+        $alice = $em->createEntity(Contact::ENTITY_TYPE, ['firstName' => 'Alice227c', 'lastName' => 'Visible', 'accountId' => $ownAcc->getId()]);
+        $bobSecret = $em->createEntity(Contact::ENTITY_TYPE, ['firstName' => 'Bob227c', 'lastName' => 'Hidden', 'accountId' => $secretAcc->getId()]);
+
+        $qProj = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withAccessControlFilter()
+            ->withWherePermissionCheck()
+            ->withSearchParams(SearchParams::fromRaw([
+                'select' => ['id', 'firstName', 'accountName'],
+                'orderBy' => 'accountName',
+                'order' => SearchParams::ORDER_ASC,
+                'where' => [
+                    [
+                        'type' => Type::OR,
+                        'value' => [
+                            ['type' => Type::EQUALS, 'attribute' => 'firstName', 'value' => 'Alice227c'],
+                            ['type' => Type::EQUALS, 'attribute' => 'account.name', 'value' => 'SecretCorp227c'],
+                        ],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $rows = [...$em->getRDBRepository(Contact::ENTITY_TYPE)->clone($qProj)->find()];
+        $this->assertCount(1, $rows);
+        $this->assertSame($alice->getId(), $rows[0]->getId());
+        $this->assertSame('OwnCorp227c', $rows[0]->get('accountName'));
+        $this->assertNotSame($bobSecret->getId(), $rows[0]->getId());
+
+        // 3. W227-04: User read=own MUST NOT probe `system` user via createdBy.userName!
+        $systemUserId = (string) ($this->getConfig()->get('systemUserId') ?: 'system');
+        $sysContact = $em->createEntity(
+            Contact::ENTITY_TYPE,
+            ['firstName' => 'SysCreated227c', 'lastName' => 'Actor'],
+            [SaveOption::CREATED_BY_ID => $systemUserId]
+        );
+        $this->assertNotEmpty($sysContact->getId());
+
+        $qSysProbe = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withAccessControlFilter()
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::EQUALS,
+                'attribute' => 'createdBy.userName',
+                'value' => 'system',
+            ]))
+            ->build();
+        $this->assertSame([], $this->fetchIds(Contact::ENTITY_TYPE, $qSysProbe));
+    }
+
+    public function testWave227cBuiltInCustomWhereAttributesAndAttachmentForbiddenFieldAcl(): void
+    {
+        $em = $this->getEntityManager();
+        $otherUser = $this->createUser('bug45_227c_other_2', []);
+        $ownTeam = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'OwnTeam227c']);
+        $secretTeam = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'SecretTeam227c']);
+
+        $this->createUser(
+            [
+                'userName' => 'bug45_227c_tester_2',
+                'teamsIds' => [$ownTeam->getId()],
+            ],
+            [
+                Role::FIELD_DATA => [
+                    'Contact' => ['read' => 'all'],
+                    'Account' => ['read' => 'own'],
+                    'Opportunity' => ['read' => 'all'],
+                    'Meeting' => ['read' => 'all'],
+                    'Call' => ['read' => 'all'],
+                    'Lead' => false,
+                    'Team' => ['read' => 'team'],
+                    'User' => ['read' => 'all'],
+                    'Email' => ['read' => 'all'],
+                ],
+                Role::FIELD_FIELD_DATA => [
+                    'Email' => [
+                        'body' => ['read' => 'no'],
+                    ],
+                ],
+                'portalPermission' => 'no',
+            ]
+        );
+        $this->authenticate('bug45_227c_tester_2');
+        $tester = $this->getContainer()->getByClass(User::class);
+        $factory = $this->createSelectBuilderFactory();
+
+        // 1. Contact.accountAnyId, Contact.title, Contact.accountIsInactive
+        $ownAcc = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'OwnAcc227cB', 'assignedUserId' => $tester->getId()]);
+        $secretAcc = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'SecretAcc227cB', 'assignedUserId' => $otherUser->getId()]);
+
+        $cOwn = $em->createEntity(Contact::ENTITY_TYPE, ['lastName' => 'C227cOwn', 'accountId' => $ownAcc->getId()]);
+        $cSecret = $em->createEntity(Contact::ENTITY_TYPE, ['lastName' => 'C227cSecret', 'accountId' => $secretAcc->getId()]);
+        $cUnlinked = $em->createEntity(Contact::ENTITY_TYPE, ['lastName' => 'C227cUnlinked']);
+
+        $em->getRDBRepository(Contact::ENTITY_TYPE)->getRelation($cOwn, 'accounts')->updateColumns($ownAcc, ['role' => 'OwnChief227c', 'isInactive' => true]);
+        $em->getRDBRepository(Contact::ENTITY_TYPE)->getRelation($cSecret, 'accounts')->updateColumns($secretAcc, ['role' => 'SecretChief227c', 'isInactive' => true]);
+
+        // accountAnyId on secret Account -> Forbidden!
+        $anyIdForbidden = false;
+        try {
+            $factory->create()
+                ->from(Contact::ENTITY_TYPE)
+                ->forUser($tester)
+                ->withStrictAccessControl()
+                ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'accountAnyId', 'value' => $secretAcc->getId()]))
+                ->build();
+        } catch (Forbidden) {
+            $anyIdForbidden = true;
+        }
+        $this->assertTrue($anyIdForbidden, 'Contact.accountAnyId with unreadable Account ID must throw Forbidden.');
+
+        // accountAnyId on own Account -> returns cOwn.
+        $qAnyOwn = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'accountAnyId', 'value' => $ownAcc->getId()]))
+            ->build();
+        $this->assertSame([$cOwn->getId()], $this->fetchIds(Contact::ENTITY_TYPE, $qAnyOwn));
+
+        // accountAnyId isNull -> treats cSecret identically to cUnlinked (excludes cOwn).
+        $qAnyNull = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::IS_NULL, 'attribute' => 'accountAnyId']))
+            ->build();
+        $anyNullIds = $this->fetchIds(Contact::ENTITY_TYPE, $qAnyNull);
+        $this->assertContains($cSecret->getId(), $anyNullIds);
+        $this->assertContains($cUnlinked->getId(), $anyNullIds);
+        $this->assertNotContains($cOwn->getId(), $anyNullIds);
+
+        // title -> blocks SecretChief227c, matches OwnChief227c.
+        $qTitleSecret = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'title', 'value' => 'SecretChief227c']))
+            ->build();
+        $this->assertSame([], $this->fetchIds(Contact::ENTITY_TYPE, $qTitleSecret));
+
+        $qTitleOwn = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'title', 'value' => 'OwnChief227c']))
+            ->build();
+        $this->assertSame([$cOwn->getId()], $this->fetchIds(Contact::ENTITY_TYPE, $qTitleOwn));
+
+        // accountIsInactive=true -> returns cOwn, NOT cSecret!
+        $qInactive = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::IS_TRUE, 'attribute' => 'accountIsInactive']))
+            ->build();
+        $inactiveIds = $this->fetchIds(Contact::ENTITY_TYPE, $qInactive);
+        $this->assertContains($cOwn->getId(), $inactiveIds);
+        $this->assertNotContains($cSecret->getId(), $inactiveIds);
+
+        // 2. Contact.hasPortalUser with portalPermission=no -> returns 0 rows even when Contact has a Portal user!
+        $portal = $em->createEntity('Portal', ['name' => 'Portal227cCheck']);
+        $this->createUser(
+            ['userName' => 'portal_227c_hidden', 'portalsIds' => [$portal->getId()], 'contactId' => $cOwn->getId()],
+            [],
+            true
+        );
+        $qHasPortal = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::IS_TRUE, 'attribute' => 'hasPortalUser']))
+            ->build();
+        $this->assertSame([], $this->fetchIds(Contact::ENTITY_TYPE, $qHasPortal));
+
+        // 3. User.position notEquals (Finding #4 typo fix + Team ACL)
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($otherUser, 'teams')->relate($secretTeam, ['role' => 'SecretBoss227c']);
+        $qPosSecret = $factory->create()
+            ->from(User::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'position', 'value' => 'SecretBoss227c']))
+            ->build();
+        $this->assertSame([], $this->fetchIds(User::ENTITY_TYPE, $qPosSecret));
+
+        $qPosNotEq = $factory->create()
+            ->from(User::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::NOT_EQUALS, 'attribute' => 'position', 'value' => 'NonExistentRole227c']))
+            ->build();
+        $this->assertContains($tester->getId(), $this->fetchIds(User::ENTITY_TYPE, $qPosNotEq));
+
+        // 4. Meeting.acceptanceStatus & Call.acceptanceStatus with Lead=no: succeeds without Forbidden,
+        //    omits LeadMeeting/CallLead (no secret Lead oracle), still matches readable Contact!
+        $secretLead = $em->createEntity(Lead::ENTITY_TYPE, ['lastName' => 'HiddenLead227c']);
+        $mLeadOnly = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => 'LeadAcceptedMeeting227c',
+            'dateStart' => '2026-12-22 10:00:00',
+            'dateEnd' => '2026-12-22 11:00:00',
+            'assignedUserId' => $otherUser->getId(),
+        ]);
+        $em->getRDBRepository(Meeting::ENTITY_TYPE)->getRelation($mLeadOnly, 'users')->unrelate($otherUser);
+        $em->getRDBRepository(Meeting::ENTITY_TYPE)->getRelation($mLeadOnly, 'leads')->relate($secretLead, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
+
+        $mContactOwn = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => 'ContactAcceptedMeeting227c',
+            'dateStart' => '2026-12-22 12:00:00',
+            'dateEnd' => '2026-12-22 13:00:00',
+            'assignedUserId' => $otherUser->getId(),
+        ]);
+        $em->getRDBRepository(Meeting::ENTITY_TYPE)->getRelation($mContactOwn, 'users')->unrelate($otherUser);
+        $em->getRDBRepository(Meeting::ENTITY_TYPE)->getRelation($mContactOwn, 'contacts')->relate($cOwn, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
+
+        $qMeetAcc = $factory->create()
+            ->from(Meeting::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'acceptanceStatus', 'value' => Meeting::ATTENDEE_STATUS_ACCEPTED]))
+            ->build();
+        $meetAccIds = $this->fetchIds(Meeting::ENTITY_TYPE, $qMeetAcc);
+        $this->assertContains($mContactOwn->getId(), $meetAccIds);
+        $this->assertNotContains($mLeadOnly->getId(), $meetAccIds);
+
+        $cLeadOnly = $em->createEntity(Call::ENTITY_TYPE, [
+            'name' => 'LeadAcceptedCall227c',
+            'dateStart' => '2026-12-22 14:00:00',
+            'dateEnd' => '2026-12-22 14:30:00',
+            'assignedUserId' => $otherUser->getId(),
+        ]);
+        $em->getRDBRepository(Call::ENTITY_TYPE)->getRelation($cLeadOnly, 'users')->unrelate($otherUser);
+        $em->getRDBRepository(Call::ENTITY_TYPE)->getRelation($cLeadOnly, 'leads')->relate($secretLead, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
+
+        $qCallAcc = $factory->create()
+            ->from(Call::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'acceptanceStatus', 'value' => Meeting::ATTENDEE_STATUS_ACCEPTED]))
+            ->build();
+        $this->assertNotContains($cLeadOnly->getId(), $this->fetchIds(Call::ENTITY_TYPE, $qCallAcc));
+
+        // 5. Finding #5 / W227-02: Email.attachments (HAS_CHILDREN) with Email.body read=no MUST NOT leak
+        //    `role = 'Inline Attachment'` filenames while preserving regular `role = 'Attachment'`!
+        $email = $em->createEntity(Email::ENTITY_TYPE, ['name' => 'EmailWithInlineAndFile227c', 'status' => Email::STATUS_ARCHIVED]);
+        $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'inline-body-secret-227c.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $email->getId(),
+        ]);
+        $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'regular-attachment-227c.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'field' => 'attachments',
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $email->getId(),
+        ]);
+
+        $qInlineLeak = $factory->create()
+            ->from(Email::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withAccessControlFilter()
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'attachments.name', 'value' => 'inline-body-secret-227c.png']))
+            ->build();
+        $this->assertSame([], $this->fetchIds(Email::ENTITY_TYPE, $qInlineLeak));
+
+        $qRegularOk = $factory->create()
+            ->from(Email::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withAccessControlFilter()
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'attachments.name', 'value' => 'regular-attachment-227c.pdf']))
+            ->build();
+        $this->assertSame([$email->getId()], $this->fetchIds(Email::ENTITY_TYPE, $qRegularOk));
+
+        // 6. R1 #1: `on` / `expression` operators must NOT bypass custom-where ACL on real MariaDB!
+        $onSecretForbidden = false;
+        try {
+            $factory->create()
+                ->from(Contact::ENTITY_TYPE)
+                ->forUser($tester)
+                ->withStrictAccessControl()
+                ->withWhere(WhereItem::fromRaw(['type' => Type::ON, 'attribute' => 'accountAnyId', 'value' => $secretAcc->getId()]))
+                ->build();
+        } catch (Forbidden) {
+            $onSecretForbidden = true;
+        }
+        $this->assertTrue($onSecretForbidden, 'R1 #1: Contact.accountAnyId with Type::ON on unreadable Account must throw Forbidden.');
+
+        $qOnPortal = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::ON, 'attribute' => 'hasPortalUser', 'value' => true]))
+            ->build();
+        $this->assertSame([], $this->fetchIds(Contact::ENTITY_TYPE, $qOnPortal), 'R1 #1: Type::ON on hasPortalUser must enforce User ACL.');
+
+        $qOnMeet = $factory->create()
+            ->from(Meeting::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::ON, 'attribute' => 'acceptanceStatus', 'value' => Meeting::ATTENDEE_STATUS_ACCEPTED]))
+            ->build();
+        $this->assertNotContains($mLeadOnly->getId(), $this->fetchIds(Meeting::ENTITY_TYPE, $qOnMeet), 'R1 #1: Type::ON on acceptanceStatus must omit forbidden LeadMeeting.');
+
+        // R3 #1: Type::EXPRESSION with trailing colon + space (`title: `, `title!=: `) under withAccessControlFilter()->withWherePermissionCheck()
+        foreach (['title: ', 'title!=: '] as $exprBypass) {
+            $exprBlocked = false;
+            try {
+                $factory->create()
+                    ->from(Contact::ENTITY_TYPE)
+                    ->forUser($tester)
+                    ->withAccessControlFilter()
+                    ->withWherePermissionCheck()
+                    ->withWhere(WhereItem::fromRaw(['type' => Type::EXPRESSION, 'attribute' => $exprBypass]))
+                    ->build();
+            } catch (BadRequest|Forbidden) {
+                $exprBlocked = true;
+            }
+            $this->assertTrue($exprBlocked, "R3 #1: Type::EXPRESSION '{$exprBypass}' must be blocked under withWherePermissionCheck().");
+        }
+
+        // 7. R1 #2 & #3: User with NO forbidden fields on Email (Email read=all, Account read=no) MUST STILL
+        //    enforce cross-entity, same-entity cross-record, and half-bound `related` guards on `Email.attachments`
+        //    (despite LinkConverters\Attachments defining relationConditions['OR'])!
+        $noForbiddenEmailUser = $this->authenticateRegularUser('bug45_227c_att_noforbidden', [
+            'Email' => ['read' => 'all'],
+            'Account' => false,
+        ]);
+
+        $emailA = $em->createEntity(Email::ENTITY_TYPE, ['name' => 'EmailA227cR1', 'status' => Email::STATUS_ARCHIVED]);
+        $emailB = $em->createEntity(Email::ENTITY_TYPE, ['name' => 'EmailB227cR1', 'status' => Email::STATUS_ARCHIVED]);
+
+        // Cross-entity relatedType=Account (forbidden!)
+        $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'cross-entity-related-227c.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'field' => 'attachments',
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $emailA->getId(),
+            'relatedType' => Account::ENTITY_TYPE,
+            'relatedId' => $secretAcc->getId(),
+        ]);
+        // Same-entity cross-record relatedId=$emailB->id != parentId=$emailA->id
+        $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'same-entity-other-record-227c.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'field' => 'attachments',
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $emailA->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $emailB->getId(),
+        ]);
+        // Half-bound relatedType=Account, relatedId=null
+        $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'half-bound-related-227c.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'field' => 'attachments',
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $emailA->getId(),
+            'relatedType' => Account::ENTITY_TYPE,
+            'relatedId' => null,
+        ]);
+        // Positive control: self-related (relatedType=Email, relatedId=$emailA->id)
+        $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'self-related-ok-227c.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'field' => 'attachments',
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $emailA->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $emailA->getId(),
+        ]);
+
+        foreach (['cross-entity-related-227c.pdf', 'same-entity-other-record-227c.pdf', 'half-bound-related-227c.pdf'] as $blockedName) {
+            $qBlocked = $factory->create()
+                ->from(Email::ENTITY_TYPE)
+                ->forUser($noForbiddenEmailUser)
+                ->withAccessControlFilter()
+                ->withWherePermissionCheck()
+                ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'attachments.name', 'value' => $blockedName]))
+                ->build();
+            $this->assertSame([], $this->fetchIds(Email::ENTITY_TYPE, $qBlocked), "R1 #2/#3: Email.attachments must block '$blockedName'.");
+        }
+
+        $qSelfOk = $factory->create()
+            ->from(Email::ENTITY_TYPE)
+            ->forUser($noForbiddenEmailUser)
+            ->withAccessControlFilter()
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'attachments.name', 'value' => 'self-related-ok-227c.pdf']))
+            ->build();
+        $this->assertSame([$emailA->getId()], $this->fetchIds(Email::ENTITY_TYPE, $qSelfOk));
+
+        // 8. R2 #2: Note.attachments must block cross-entity relatedType=Account when Note.parentType != Account,
+        //    while preserving legitimate stream-parent Note attachment (relatedType == Note.parentType && relatedId == Note.parentId)!
+        $noteParent = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'post' => 'Note227cR2',
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $emailA->getId(),
+        ], [SaveOption::CREATED_BY_ID => $noForbiddenEmailUser->getId()]);
+
+        $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'note-cross-entity-secret-227c.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'field' => 'attachments',
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $noteParent->getId(),
+            'relatedType' => Account::ENTITY_TYPE,
+            'relatedId' => $secretAcc->getId(),
+        ]);
+        $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'note-stream-parent-ok-227c.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'field' => 'attachments',
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $noteParent->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $emailA->getId(),
+        ]);
+
+        $qNoteCrossBlocked = $factory->create()
+            ->from(Note::ENTITY_TYPE)
+            ->forUser($noForbiddenEmailUser)
+            ->withAccessControlFilter()
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'attachments.name', 'value' => 'note-cross-entity-secret-227c.pdf']))
+            ->build();
+        $this->assertSame([], $this->fetchIds(Note::ENTITY_TYPE, $qNoteCrossBlocked));
+
+        $qNoteStreamParentOk = $factory->create()
+            ->from(Note::ENTITY_TYPE)
+            ->forUser($noForbiddenEmailUser)
+            ->withAccessControlFilter()
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'attachments.name', 'value' => 'note-stream-parent-ok-227c.pdf']))
+            ->build();
+        $this->assertSame([$noteParent->getId()], $this->fetchIds(Note::ENTITY_TYPE, $qNoteStreamParentOk));
     }
 }

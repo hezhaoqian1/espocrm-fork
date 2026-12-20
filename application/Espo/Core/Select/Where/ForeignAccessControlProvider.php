@@ -45,6 +45,8 @@ use Espo\Core\Select\AccessControl\FilterFactory as AccessControlFilterFactory;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
+use Espo\Entities\Email;
+use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\Defs;
 use Espo\ORM\Name\Attribute;
@@ -79,6 +81,7 @@ class ForeignAccessControlProvider
         string $foreignEntityType,
         User $user,
         string $selectAttribute = Attribute::ID,
+        bool $includeSystemUser = false,
     ): Select|false|null {
 
         if ($user->isSystem()) {
@@ -100,9 +103,48 @@ class ForeignAccessControlProvider
         self::$inProgress[$reentrancyKey] = true;
 
         try {
-            return $this->computeAllowedIdSubQuery($foreignEntityType, $user, $selectAttribute);
+            return $this->computeAllowedIdSubQuery($foreignEntityType, $user, $selectAttribute, $includeSystemUser);
         } finally {
             unset(self::$inProgress[$reentrancyKey]);
+        }
+    }
+
+    /**
+     * Checks whether `$user` has READ access to relation `$link` on `$entityType` and its foreign scope.
+     */
+    public function isLinkReadable(string $entityType, string $link, User $user): bool
+    {
+        if ($user->isSystem()) {
+            return true;
+        }
+
+        if (!$user->isFetched() || !$user->hasId()) {
+            return false;
+        }
+
+        $relationDefs = $this->ormDefs->tryGetEntity($entityType)?->tryGetRelation($link);
+
+        if ($relationDefs === null || !$relationDefs->hasForeignEntityType()) {
+            return false;
+        }
+
+        $acl = $this->createVerifiedUserAcl($user);
+
+        if ($acl === null) {
+            return false;
+        }
+
+        if (
+            in_array($link, $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ), true) ||
+            in_array($link, $acl->getScopeForbiddenLinkList($entityType), true)
+        ) {
+            return false;
+        }
+
+        try {
+            return $acl->checkScope($relationDefs->getForeignEntityType(), Table::ACTION_READ);
+        } catch (NotImplemented) {
+            return false;
         }
     }
 
@@ -111,7 +153,7 @@ class ForeignAccessControlProvider
      *
      * Returns `null` if no extra condition is required.
      *
-     * @return array<string, mixed>|null
+     * @return array<string|int, mixed>|null
      */
     public function getJoinConditions(string $entityType, string $link, User $user): ?array
     {
@@ -154,21 +196,237 @@ class ForeignAccessControlProvider
 
         $allowed = $this->getAllowedIdSubQuery($foreignEntityType, $user, $selectAttribute);
 
-        if ($allowed === null) {
-            return null;
-        }
-
         if ($allowed === false) {
             return [$column . '=' => []];
         }
 
-        return [$column . '=s' => $allowed];
+        $attachmentConditions = $foreignEntityType === Attachment::ENTITY_TYPE
+            ? $this->buildAttachmentJoinConditions($entityType, $relationType, $user)
+            : null;
+
+        if ($allowed === null && $attachmentConditions === null) {
+            return null;
+        }
+
+        // For MANY_MANY joins, BaseQueryComposer evaluates join $conditions against the middle
+        // table rather than the foreign Attachment table — wrap Attachment column guards in a
+        // foreign Attachment subquery on `$column`.
+        if ($relationType === RelationType::MANY_MANY && $attachmentConditions !== null) {
+            $subQueryWhere = $attachmentConditions;
+
+            if ($allowed instanceof Select) {
+                $subQueryWhere[] = [$selectAttribute . '=s' => $allowed];
+            }
+
+            $attachmentSubQuery = SelectBuilder::create()
+                ->from(Attachment::ENTITY_TYPE)
+                ->select([$selectAttribute])
+                ->where($subQueryWhere)
+                ->build();
+
+            return [$column . '=s' => $attachmentSubQuery];
+        }
+
+        if ($allowed === null) {
+            return $attachmentConditions;
+        }
+
+        if ($attachmentConditions === null) {
+            return [$column . '=s' => $allowed];
+        }
+
+        // Return integer-indexed entries so BaseQueryComposer's `array_merge($conditions, $relationConditions)`
+        // never overwrites an ACL `'OR'`/`'AND'` key with a relation's own `'OR'` condition (e.g. LinkConverters\Attachments).
+        return array_merge(
+            [[$column . '=s' => $allowed]],
+            $attachmentConditions,
+        );
+    }
+
+    /**
+     * Restricts parent-delegated Attachment joins according to forbidden fields, inline wysiwyg
+     * fields, and cross-entity/cross-record `related` bindings on `$entityType`.
+     *
+     * Always returns an integer-indexed list so `array_merge($conditions, $relationConditions)` in
+     * `BaseQueryComposer::getJoinItemPart()` can never clobber top-level `'OR'`/`'AND'` keys.
+     *
+     * @return list<array<string|int, mixed>>|null
+     */
+    private function buildAttachmentJoinConditions(string $entityType, string $relationType, User $user): ?array
+    {
+        if ($user->isSystem()) {
+            return null;
+        }
+
+        if (!$user->isFetched() || !$user->hasId()) {
+            return [[Attribute::ID . '=' => []]];
+        }
+
+        $acl = $this->createVerifiedUserAcl($user);
+
+        if ($acl === null) {
+            return [[Attribute::ID . '=' => []]];
+        }
+
+        $forbiddenFields = [];
+
+        foreach (
+            array_merge(
+                $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ),
+                $acl->getScopeForbiddenLinkList($entityType),
+                $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ),
+            ) as $fieldName
+        ) {
+            if (is_string($fieldName) && $fieldName !== '') {
+                $forbiddenFields[$fieldName] = true;
+            }
+        }
+
+        $forbiddenFieldList = array_keys($forbiddenFields);
+
+        $fieldDefs = $this->metadata->get(['entityDefs', $entityType, 'fields']);
+        $hasForbiddenAttachmentMultiple = false;
+        /** @var list<string> $wysiwygFields */
+        $wysiwygFields = [];
+
+        if (is_array($fieldDefs)) {
+            foreach ($fieldDefs as $fieldName => $def) {
+                if (!is_string($fieldName) || !is_array($def)) {
+                    continue;
+                }
+
+                $fieldType = $def['type'] ?? null;
+
+                if ($fieldType === 'attachmentMultiple' && isset($forbiddenFields[$fieldName])) {
+                    $hasForbiddenAttachmentMultiple = true;
+                } elseif ($fieldType === 'wysiwyg') {
+                    $wysiwygFields[] = $fieldName;
+                }
+            }
+        }
+
+        if ($entityType === Email::ENTITY_TYPE && !in_array('body', $wysiwygFields, true)) {
+            $wysiwygFields[] = 'body';
+        }
+
+        $forbiddenWysiwyg = [];
+        $allowedWysiwyg = [];
+
+        foreach ($wysiwygFields as $wysiwygField) {
+            if (isset($forbiddenFields[$wysiwygField])) {
+                $forbiddenWysiwyg[] = $wysiwygField;
+            } else {
+                $allowedWysiwyg[] = $wysiwygField;
+            }
+        }
+
+        $isParentCollection = in_array($relationType, [RelationType::HAS_CHILDREN, RelationType::HAS_MANY], true);
+        /** @var list<array<string|int, mixed>> $andParts */
+        $andParts = [];
+
+        if ($forbiddenFieldList !== []) {
+            if ($hasForbiddenAttachmentMultiple && $isParentCollection) {
+                $andParts[] = ['field!=' => null];
+                $andParts[] = ['field!=' => ''];
+                $andParts[] = ['field!=' => $forbiddenFieldList];
+            } else {
+                $andParts[] = [
+                    'OR' => [
+                        ['field=' => null],
+                        ['field!=' => $forbiddenFieldList],
+                    ],
+                ];
+            }
+        }
+
+        if ($forbiddenWysiwyg !== []) {
+            if ($allowedWysiwyg === [] || ($entityType === Email::ENTITY_TYPE && in_array('body', $forbiddenWysiwyg, true))) {
+                $andParts[] = [
+                    'OR' => [
+                        ['role=' => null],
+                        ['role!=' => Attachment::ROLE_INLINE_ATTACHMENT],
+                    ],
+                ];
+            } else {
+                $andParts[] = [
+                    'OR' => [
+                        ['role=' => null],
+                        ['role!=' => Attachment::ROLE_INLINE_ATTACHMENT],
+                        ['field=' => $allowedWysiwyg],
+                    ],
+                ];
+            }
+        }
+
+        if ($isParentCollection) {
+            $relatedOrBranches = [
+                [
+                    'AND' => [
+                        ['OR' => [['relatedId=' => null], ['relatedId=' => '']]],
+                        ['OR' => [['relatedType=' => null], ['relatedType=' => '']]],
+                    ],
+                ],
+                [
+                    'AND' => [
+                        ['relatedType=' => $entityType],
+                        ['relatedId:' => Attribute::ID],
+                    ],
+                ],
+            ];
+
+            // Note stream attachments may legitimately carry relatedType/relatedId equal to the
+            // Note's own parentType/parentId (matching Attachment\AccessChecker::$isNoteStreamParent).
+            if ($entityType === Note::ENTITY_TYPE) {
+                $relatedOrBranches[] = [
+                    'AND' => [
+                        ['relatedType!=' => null],
+                        ['relatedType!=' => ''],
+                        ['relatedId!=' => null],
+                        ['relatedId!=' => ''],
+                        ['relatedType:' => 'parentType'],
+                        ['relatedId:' => 'parentId'],
+                    ],
+                ];
+            }
+
+            $andParts[] = [
+                'OR' => $relatedOrBranches,
+            ];
+        }
+
+        if ($andParts === []) {
+            return null;
+        }
+
+        return $andParts;
+    }
+
+    private function createVerifiedUserAcl(User $user): ?Acl
+    {
+        try {
+            $aclManager = $this->userAclManagerProvider->get($user);
+        } catch (NotAvailable) {
+            return null;
+        }
+
+        if ($user->isPortal() && !$aclManager instanceof PortalAclManager) {
+            return null;
+        }
+
+        $acl = $aclManager->createUserAcl($user);
+
+        if ($user->isPortal() && !$acl instanceof PortalAcl) {
+            return null;
+        }
+
+        return $acl;
     }
 
     private function computeAllowedIdSubQuery(
         string $foreignEntityType,
         User $user,
         string $selectAttribute,
+        bool $includeSystemUser,
     ): Select|false|null {
 
         try {
@@ -338,10 +596,14 @@ class ForeignAccessControlProvider
             ->limit(null, null)
             ->build();
 
-        // User\AccessControlFilters\Mandatory excludes built-in `type = system` from the User
-        // directory UI, whereas non-secret system-attributed foreign links (e.g. Note.users
-        // isLinked in Stream) must remain visible to internal users with User scope READ.
-        if ($foreignEntityType === User::ENTITY_TYPE && !$user->isPortal()) {
+        // Narrowly preserve `type = system` only when internal users have User READ=all or when
+        // explicitly requested (Note.users isLinked/isNotLinked in Stream), so low-privilege
+        // `User read=own`/`team` users cannot probe `createdBy.*` / `modifiedBy.*` on `system`.
+        if (
+            $foreignEntityType === User::ENTITY_TYPE &&
+            !$user->isPortal() &&
+            ($includeSystemUser || $readLevel === Table::LEVEL_ALL)
+        ) {
             return SelectBuilder::create()
                 ->from(User::ENTITY_TYPE)
                 ->select([$selectAttribute])

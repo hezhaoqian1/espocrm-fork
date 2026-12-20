@@ -203,7 +203,7 @@
                 },
                 "<>": {
                     "whereClause": {
-                        "id=!s": {
+                        "id!=s": {
                             "from": "TeamUser",
                             "select": ["userId"],
                             "whereClause": {

@@ -30,6 +30,7 @@
 namespace Espo\Core\Select\Where;
 
 use DateTimeZone;
+use Espo\Classes\FieldConverters\RelationshipRole;
 use Espo\Core\Di\InjectableFactoryAware;
 use Espo\Core\Di\InjectableFactorySetter;
 use Espo\Core\Exceptions\BadRequest;
@@ -42,6 +43,8 @@ use Espo\Core\Utils\Config;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\ArrayValue;
+use Espo\Entities\Attachment;
+use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\Defs as ORMDefs;
 use Espo\ORM\Defs\Params\AttributeParam;
@@ -54,6 +57,7 @@ use Espo\ORM\Query\Part\WhereClause;
 use Espo\ORM\Query\Part\WhereItem as WhereClauseItem;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\QueryComposer\Util as QueryComposerUtil;
 
 use Exception;
 use RuntimeException;
@@ -167,6 +171,14 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
             case Type::ARRAY_ALL_OF:
             case Type::ARRAY_IS_NOT_EMPTY:
                 return WhereClause::fromRaw($this->groupProcessArray($queryBuilder, $type, $attribute, $value));
+        }
+
+        if ($this->applyAccessControl && !$this->user->isSystem()) {
+            $customWhere = $this->tryConvertAccessControlledCustomWhere($type, $attribute, $value);
+
+            if ($customWhere !== null) {
+                return WhereClause::fromRaw($customWhere);
+            }
         }
 
         if ($type === Type::IN) {
@@ -1446,13 +1458,28 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
             // Trade off is that if a foreign record is deleted but the middle table
             // is not yet deleted, it will give a non-actual result.
             if ($this->applyAccessControl && !$this->user->isSystem()) {
-                $selectAttr = $defs->hasForeignKey() ? $defs->getForeignKey() : Attribute::ID;
-                $allowed = $this->resolveForeignAllowedIdSubQuery($defs->getForeignEntityType(), $selectAttr);
+                if ($defs->getForeignEntityType() === Attachment::ENTITY_TYPE) {
+                    $joinConds = $this->resolveForeignJoinConditions($this->entityType, $link);
 
-                if ($allowed === false) {
-                    $conditions["$key="] = [];
-                } elseif ($allowed instanceof Select) {
-                    $conditions["$key=s"] = $allowed;
+                    if ($joinConds !== null) {
+                        foreach ($joinConds as $condKey => $condValue) {
+                            $conditions[] = is_int($condKey) ? $condValue : [$condKey => $condValue];
+                        }
+                    }
+                } else {
+                    $selectAttr = $defs->hasForeignKey() ? $defs->getForeignKey() : Attribute::ID;
+                    $includeSystemUser = $this->entityType === Note::ENTITY_TYPE && $link === 'users';
+                    $allowed = $this->resolveForeignAllowedIdSubQuery(
+                        $defs->getForeignEntityType(),
+                        $selectAttr,
+                        $includeSystemUser
+                    );
+
+                    if ($allowed === false) {
+                        $conditions[] = ["$key=" => []];
+                    } elseif ($allowed instanceof Select) {
+                        $conditions[] = ["$key=s" => $allowed];
+                    }
                 }
             }
 
@@ -1524,13 +1551,28 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
             // Trade off is that if a foreign record is deleted but the middle table
             // is not yet deleted, it will give a non-actual result.
             if ($this->applyAccessControl && !$this->user->isSystem()) {
-                $selectAttr = $defs->hasForeignKey() ? $defs->getForeignKey() : Attribute::ID;
-                $allowed = $this->resolveForeignAllowedIdSubQuery($defs->getForeignEntityType(), $selectAttr);
+                if ($defs->getForeignEntityType() === Attachment::ENTITY_TYPE) {
+                    $joinConds = $this->resolveForeignJoinConditions($this->entityType, $link);
 
-                if ($allowed === false) {
-                    $conditions["$key="] = [];
-                } elseif ($allowed instanceof Select) {
-                    $conditions["$key=s"] = $allowed;
+                    if ($joinConds !== null) {
+                        foreach ($joinConds as $condKey => $condValue) {
+                            $conditions[] = is_int($condKey) ? $condValue : [$condKey => $condValue];
+                        }
+                    }
+                } else {
+                    $selectAttr = $defs->hasForeignKey() ? $defs->getForeignKey() : Attribute::ID;
+                    $includeSystemUser = $this->entityType === Note::ENTITY_TYPE && $link === 'users';
+                    $allowed = $this->resolveForeignAllowedIdSubQuery(
+                        $defs->getForeignEntityType(),
+                        $selectAttr,
+                        $includeSystemUser
+                    );
+
+                    if ($allowed === false) {
+                        $conditions[] = ["$key=" => []];
+                    } elseif ($allowed instanceof Select) {
+                        $conditions[] = ["$key=s" => $allowed];
+                    }
                 }
             }
 
@@ -1870,6 +1912,7 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
     private function resolveForeignAllowedIdSubQuery(
         string $foreignEntityType,
         string $selectAttribute = Attribute::ID,
+        bool $includeSystemUser = false,
     ): Select|false|null {
 
         if (!$this->applyAccessControl || $this->user->isSystem()) {
@@ -1885,8 +1928,648 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
         return $provider->getAllowedIdSubQuery(
             $foreignEntityType,
             $this->user,
-            $selectAttribute
+            $selectAttribute,
+            $includeSystemUser
         );
+    }
+
+    /**
+     * Compiles built-in metadata custom-`where` attributes (and `RelationshipRole` fields) with
+     * foreign record-level READ ACL when `$this->applyAccessControl` is enabled.
+     *
+     * Never falls through to unrestricted metadata `where` definitions for recognized attributes;
+     * unsupported operators throw `BadRequest`.
+     *
+     * @return array<string|int, mixed>|null
+     * @throws BadRequest
+     */
+    private function tryConvertAccessControlledCustomWhere(
+        string $type,
+        string $attribute,
+        mixed $value,
+    ): ?array {
+        $targetAttribute = $attribute;
+
+        if ($type === Type::EXPRESSION) {
+            $exprAttr = str_ends_with($targetAttribute, ':')
+                ? substr($targetAttribute, 0, -1)
+                : $targetAttribute;
+
+            [$exprAttr] = QueryComposerUtil::splitWhereKey($exprAttr);
+            $targetAttribute = trim($exprAttr);
+        }
+
+        $normalizedType = match ($type) {
+            Type::ON => Type::EQUALS,
+            Type::NOT_ON => Type::NOT_EQUALS,
+            Type::EVER => Type::IS_NOT_NULL,
+            default => $type,
+        };
+        $normalizedValue = $type === Type::EVER ? null : $value;
+
+        if ($this->entityType === 'Contact' && $targetAttribute === 'accountAnyId') {
+            return $this->convertAccessControlledAccountAnyId($type, $normalizedType, $normalizedValue, $targetAttribute);
+        }
+
+        if ($this->entityType === 'Contact' && $targetAttribute === 'hasPortalUser') {
+            return $this->convertAccessControlledHasPortalUser($type, $normalizedType, $normalizedValue, $targetAttribute);
+        }
+
+        if ($this->entityType === 'Contact' && $targetAttribute === 'accountIsInactive') {
+            return $this->convertAccessControlledAccountIsInactive($type, $normalizedType, $normalizedValue, $targetAttribute);
+        }
+
+        if ($this->entityType === 'Contact' && $targetAttribute === 'title') {
+            return $this->convertAccessControlledMiddleRole(
+                originalType: $type,
+                type: $normalizedType,
+                value: $normalizedValue,
+                attribute: $targetAttribute,
+                link: 'accounts',
+                midEntity: 'AccountContact',
+                nearKey: 'contactId',
+                foreignMidKey: 'accountId',
+                column: 'role',
+                foreignEntityType: 'Account',
+                allowIn: false,
+                excludeEmptyOnNullCheck: true,
+            );
+        }
+
+        if ($this->entityType === User::ENTITY_TYPE && $targetAttribute === 'position') {
+            return $this->convertAccessControlledMiddleRole(
+                originalType: $type,
+                type: $normalizedType,
+                value: $normalizedValue,
+                attribute: $targetAttribute,
+                link: 'teams',
+                midEntity: 'TeamUser',
+                nearKey: 'userId',
+                foreignMidKey: 'teamId',
+                column: 'role',
+                foreignEntityType: 'Team',
+                allowIn: false,
+                excludeEmptyOnNullCheck: false,
+            );
+        }
+
+        if (($this->entityType === 'Meeting' || $this->entityType === 'Call') && $targetAttribute === 'acceptanceStatus') {
+            return $this->convertAccessControlledAcceptanceStatus($type, $normalizedType, $normalizedValue, $targetAttribute);
+        }
+
+        $roleDef = $this->resolveRelationshipRoleSpec($targetAttribute);
+
+        if ($roleDef !== null) {
+            return $this->convertAccessControlledMiddleRole(
+                originalType: $type,
+                type: $normalizedType,
+                value: $normalizedValue,
+                attribute: $targetAttribute,
+                link: $roleDef['link'],
+                midEntity: $roleDef['midEntity'],
+                nearKey: $roleDef['nearKey'],
+                foreignMidKey: $roleDef['foreignMidKey'],
+                column: $roleDef['column'],
+                foreignEntityType: $roleDef['foreignEntityType'],
+                allowIn: true,
+                excludeEmptyOnNullCheck: false,
+            );
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array<string|int, mixed>
+     * @throws BadRequest
+     */
+    private function convertAccessControlledAccountAnyId(
+        string $originalType,
+        string $type,
+        mixed $value,
+        string $attribute,
+    ): array {
+        $allowed = $this->resolveForeignAllowedIdSubQuery('Account');
+
+        if ($type === Type::IS_NULL || ($type === Type::EQUALS && $value === null)) {
+            if ($allowed === null) {
+                return ['accountId' => null];
+            }
+
+            if ($allowed === false) {
+                return ['true:' => null];
+            }
+
+            return [
+                'OR' => [
+                    ['accountId=' => null],
+                    ['accountId!=s' => $allowed],
+                ],
+            ];
+        }
+
+        if ($type === Type::IS_NOT_NULL || ($type === Type::NOT_EQUALS && $value === null)) {
+            if ($allowed === null) {
+                return ['accountId!=' => null];
+            }
+
+            if ($allowed === false) {
+                return [Attribute::ID . '=' => []];
+            }
+
+            return ['accountId=s' => $allowed];
+        }
+
+        $isPositive = $type === Type::EQUALS || $type === Type::IN;
+        $isNegated = $type === Type::NOT_EQUALS || $type === Type::NOT_IN;
+
+        if (!$isPositive && !$isNegated) {
+            throw new BadRequest("Unsupported where item type '$originalType' for attribute '$attribute'.");
+        }
+
+        if (($type === Type::IN || $type === Type::NOT_IN) && !is_array($value)) {
+            throw new BadRequest("Bad where item '$originalType'.");
+        }
+
+        if ($allowed === false) {
+            return $isPositive ? [Attribute::ID . '=' => []] : ['true:' => null];
+        }
+
+        $where = [
+            Attribute::DELETED => false,
+            'accountId' => $value,
+        ];
+
+        if ($isNegated) {
+            $where['contactId!='] = null;
+        }
+
+        if ($allowed instanceof Select) {
+            $where['accountId=s'] = $allowed;
+        }
+
+        $subQuery = SelectBuilder::create()
+            ->from('AccountContact')
+            ->select(['contactId'])
+            ->where($where)
+            ->build();
+
+        return [$isPositive ? 'id=s' : 'id!=s' => $subQuery];
+    }
+
+    /**
+     * @return array<string|int, mixed>
+     * @throws BadRequest
+     */
+    private function convertAccessControlledHasPortalUser(
+        string $originalType,
+        string $type,
+        mixed $value,
+        string $attribute,
+    ): array {
+        $expectTrue = $this->resolveBoolCustomWhereExpectation($type, $value);
+
+        if ($expectTrue === null) {
+            throw new BadRequest("Unsupported where item type '$originalType' for attribute '$attribute'.");
+        }
+
+        $alias = 'portalUserHasFilter' . $this->randomStringGenerator->generate();
+        $joinConditions = $this->resolveForeignJoinConditions($this->entityType, 'portalUser');
+
+        $subQueryBuilder = SelectBuilder::create()
+            ->select(Attribute::ID)
+            ->from($this->entityType);
+
+        if ($joinConditions !== null) {
+            $subQueryBuilder->leftJoin('portalUser', $alias, $joinConditions);
+        } else {
+            $subQueryBuilder->leftJoin('portalUser', $alias);
+        }
+
+        $subQuery = $subQueryBuilder
+            ->where([$alias . '.id' . ($expectTrue ? '!=' : '=') => null])
+            ->build();
+
+        return [Attribute::ID . '=s' => $subQuery];
+    }
+
+    /**
+     * @return array<string|int, mixed>
+     * @throws BadRequest
+     */
+    private function convertAccessControlledAccountIsInactive(
+        string $originalType,
+        string $type,
+        mixed $value,
+        string $attribute,
+    ): array {
+        $expectTrue = $this->resolveBoolCustomWhereExpectation($type, $value);
+
+        if ($expectTrue === null) {
+            throw new BadRequest("Unsupported where item type '$originalType' for attribute '$attribute'.");
+        }
+
+        $alias = 'accountContactFilterIsInactive' . $this->randomStringGenerator->generate();
+        $joinConditions = [
+            "$alias.contactId:" => Attribute::ID,
+            "$alias.accountId:" => 'accountId',
+            "$alias.deleted" => false,
+        ];
+
+        $allowed = $this->resolveForeignAllowedIdSubQuery('Account');
+
+        if ($allowed === false) {
+            $joinConditions["$alias.accountId="] = [];
+        } elseif ($allowed instanceof Select) {
+            $joinConditions["$alias.accountId=s"] = $allowed;
+        }
+
+        $where = $expectTrue
+            ? ["$alias.isInactive" => true]
+            : [
+                'OR' => [
+                    ["$alias.isInactive!=" => true],
+                    ["$alias.isInactive=" => null],
+                ],
+            ];
+
+        $subQuery = SelectBuilder::create()
+            ->select(Attribute::ID)
+            ->from($this->entityType)
+            ->leftJoin('AccountContact', $alias, $joinConditions)
+            ->where($where)
+            ->build();
+
+        return [Attribute::ID . '=s' => $subQuery];
+    }
+
+    private function resolveBoolCustomWhereExpectation(string $type, mixed $value): ?bool
+    {
+        if ($type === Type::IS_TRUE) {
+            return true;
+        }
+
+        if ($type === Type::IS_FALSE) {
+            return false;
+        }
+
+        if ($type === Type::EQUALS && is_bool($value)) {
+            return $value;
+        }
+
+        if ($type === Type::NOT_EQUALS && is_bool($value)) {
+            return !$value;
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array<string|int, mixed>
+     * @throws BadRequest
+     */
+    private function convertAccessControlledMiddleRole(
+        string $originalType,
+        string $type,
+        mixed $value,
+        string $attribute,
+        string $link,
+        string $midEntity,
+        string $nearKey,
+        string $foreignMidKey,
+        string $column,
+        string $foreignEntityType,
+        bool $allowIn,
+        bool $excludeEmptyOnNullCheck,
+    ): array {
+        $relationDefs = $this->ormDefs->tryGetEntity($this->entityType)?->tryGetRelation($link);
+        $selectAttr = $relationDefs !== null && $relationDefs->hasForeignKey()
+            ? $relationDefs->getForeignKey()
+            : Attribute::ID;
+        $allowed = $this->resolveForeignAllowedIdSubQuery($foreignEntityType, $selectAttr);
+
+        $isNullCheck = $type === Type::IS_NULL || ($type === Type::EQUALS && $value === null);
+        $isNotNullCheck = $type === Type::IS_NOT_NULL || ($type === Type::NOT_EQUALS && $value === null);
+
+        if ($isNullCheck || $isNotNullCheck) {
+            if ($allowed === false) {
+                return $isNullCheck ? ['true:' => null] : [Attribute::ID . '=' => []];
+            }
+
+            $where = [
+                Attribute::DELETED => false,
+                [$column . '!=' => null],
+            ];
+
+            if ($excludeEmptyOnNullCheck) {
+                $where[] = [$column . '!=' => ''];
+            }
+
+            if ($isNullCheck) {
+                $where[] = [$nearKey . '!=' => null];
+            }
+
+            if ($relationDefs !== null) {
+                foreach ($relationDefs->getConditions() as $condKey => $condValue) {
+                    $where[] = is_int($condKey) ? $condValue : [$condKey => $condValue];
+                }
+            }
+
+            if ($allowed instanceof Select) {
+                $where[$foreignMidKey . '=s'] = $allowed;
+            }
+
+            $subQuery = SelectBuilder::create()
+                ->from($midEntity)
+                ->select([$nearKey])
+                ->where($where)
+                ->build();
+
+            return [$isNotNullCheck ? 'id=s' : 'id!=s' => $subQuery];
+        }
+
+        $isPositive = false;
+        $isLike = false;
+        $matchValue = $value;
+
+        switch ($type) {
+            case Type::EQUALS:
+                if (is_array($value) && !$allowIn) {
+                    throw new BadRequest("Unsupported where item type '$originalType' for attribute '$attribute'.");
+                }
+                $isPositive = true;
+                break;
+
+            case Type::NOT_EQUALS:
+                if (is_array($value) && !$allowIn) {
+                    throw new BadRequest("Unsupported where item type '$originalType' for attribute '$attribute'.");
+                }
+                $isPositive = false;
+                break;
+
+            case Type::IN:
+                if (!$allowIn) {
+                    throw new BadRequest("Unsupported where item type '$originalType' for attribute '$attribute'.");
+                }
+                if (!is_array($value)) {
+                    throw new BadRequest("Bad where item '$originalType'.");
+                }
+                $isPositive = true;
+                break;
+
+            case Type::NOT_IN:
+                if (!$allowIn) {
+                    throw new BadRequest("Unsupported where item type '$originalType' for attribute '$attribute'.");
+                }
+                if (!is_array($value)) {
+                    throw new BadRequest("Bad where item '$originalType'.");
+                }
+                $isPositive = false;
+                break;
+
+            case Type::LIKE:
+                $isPositive = true;
+                $isLike = true;
+                break;
+
+            case Type::NOT_LIKE:
+                $isPositive = false;
+                $isLike = true;
+                break;
+
+            case Type::STARTS_WITH:
+                $isPositive = true;
+                $isLike = true;
+                $matchValue = $value . '%';
+                break;
+
+            case Type::ENDS_WITH:
+                $isPositive = true;
+                $isLike = true;
+                $matchValue = '%' . $value;
+                break;
+
+            case Type::CONTAINS:
+                $isPositive = true;
+                $isLike = true;
+                $matchValue = '%' . $value . '%';
+                break;
+
+            case Type::NOT_CONTAINS:
+                $isPositive = false;
+                $isLike = true;
+                $matchValue = '%' . $value . '%';
+                break;
+
+            default:
+                throw new BadRequest("Unsupported where item type '$originalType' for attribute '$attribute'.");
+        }
+
+        if ($allowed === false) {
+            return $isPositive ? [Attribute::ID . '=' => []] : ['true:' => null];
+        }
+
+        $where = [
+            Attribute::DELETED => false,
+            ($isLike ? $column . '*' : $column) => $matchValue,
+        ];
+
+        if (!$isPositive) {
+            $where[] = [$nearKey . '!=' => null];
+        }
+
+        if ($relationDefs !== null) {
+            foreach ($relationDefs->getConditions() as $condKey => $condValue) {
+                $where[] = is_int($condKey) ? $condValue : [$condKey => $condValue];
+            }
+        }
+
+        if ($allowed instanceof Select) {
+            $where[] = [$foreignMidKey . '=s' => $allowed];
+        }
+
+        $subQuery = SelectBuilder::create()
+            ->from($midEntity)
+            ->select([$nearKey])
+            ->where($where)
+            ->build();
+
+        return [$isPositive ? 'id=s' : 'id!=s' => $subQuery];
+    }
+
+    /**
+     * @return array<string|int, mixed>
+     * @throws BadRequest
+     */
+    private function convertAccessControlledAcceptanceStatus(
+        string $originalType,
+        string $type,
+        mixed $value,
+        string $attribute,
+    ): array {
+        $isPositive = $type === Type::EQUALS || $type === Type::IN;
+        $isNegated = $type === Type::NOT_EQUALS || $type === Type::NOT_IN;
+
+        if ((!$isPositive && !$isNegated) || $value === null) {
+            throw new BadRequest("Unsupported where item type '$originalType' for attribute '$attribute'.");
+        }
+
+        if (($type === Type::IN || $type === Type::NOT_IN) && !is_array($value)) {
+            throw new BadRequest("Bad where item '$originalType'.");
+        }
+
+        $provider = $this->getForeignAccessControlProvider();
+
+        if ($provider === null) {
+            return $isPositive ? [Attribute::ID . '=' => []] : ['true:' => null];
+        }
+
+        $nearKey = $this->entityType === 'Meeting' ? 'meetingId' : 'callId';
+        $branchDefs = $this->entityType === 'Meeting'
+            ? [
+                ['link' => 'contacts', 'mid' => 'ContactMeeting', 'foreignKey' => 'contactId', 'entity' => 'Contact'],
+                ['link' => 'leads', 'mid' => 'LeadMeeting', 'foreignKey' => 'leadId', 'entity' => 'Lead'],
+                ['link' => 'users', 'mid' => 'MeetingUser', 'foreignKey' => 'userId', 'entity' => User::ENTITY_TYPE],
+            ]
+            : [
+                ['link' => 'contacts', 'mid' => 'CallContact', 'foreignKey' => 'contactId', 'entity' => 'Contact'],
+                ['link' => 'leads', 'mid' => 'CallLead', 'foreignKey' => 'leadId', 'entity' => 'Lead'],
+                ['link' => 'users', 'mid' => 'CallUser', 'foreignKey' => 'userId', 'entity' => User::ENTITY_TYPE],
+            ];
+
+        $branches = [];
+
+        foreach ($branchDefs as $spec) {
+            if (!$provider->isLinkReadable($this->entityType, $spec['link'], $this->user)) {
+                continue;
+            }
+
+            $allowed = $provider->getAllowedIdSubQuery($spec['entity'], $this->user, Attribute::ID);
+
+            if ($allowed === false) {
+                continue;
+            }
+
+            $where = [
+                Attribute::DELETED => false,
+                'status' => $value,
+            ];
+
+            if ($isNegated) {
+                $where[$nearKey . '!='] = null;
+            }
+
+            if ($allowed instanceof Select) {
+                $where[$spec['foreignKey'] . '=s'] = $allowed;
+            }
+
+            $branches[] = [
+                ($isPositive ? 'id=s' : 'id!=s') => SelectBuilder::create()
+                    ->from($spec['mid'])
+                    ->select([$nearKey])
+                    ->where($where)
+                    ->build(),
+            ];
+        }
+
+        if ($branches === []) {
+            return $isPositive ? [Attribute::ID . '=' => []] : ['true:' => null];
+        }
+
+        return [
+            ($isPositive ? 'OR' : 'AND') => $branches,
+        ];
+    }
+
+    /**
+     * @return ?array{link: string, midEntity: string, nearKey: string, foreignMidKey: string, column: string, foreignEntityType: string}
+     */
+    private function resolveRelationshipRoleSpec(string $attribute): ?array
+    {
+        $converterClass = $this->metadata->get([
+            'entityDefs',
+            $this->entityType,
+            'fields',
+            $attribute,
+            'converterClassName',
+        ]);
+
+        $data = null;
+
+        if ($converterClass === RelationshipRole::class) {
+            $rawData = $this->metadata->get([
+                'entityDefs',
+                $this->entityType,
+                'fields',
+                $attribute,
+                'converterData',
+            ]);
+
+            if (is_array($rawData)) {
+                $data = $rawData;
+            }
+        } else {
+            $fieldDefs = $this->ormDefs->tryGetEntity($this->entityType)?->tryGetField($attribute);
+
+            if ($fieldDefs?->getParam('converterClassName') === RelationshipRole::class) {
+                $rawData = $fieldDefs->getParam('converterData');
+
+                if (is_array($rawData)) {
+                    $data = $rawData;
+                }
+            } elseif ($this->entityType === 'Opportunity' && $attribute === 'contactRole') {
+                $data = [
+                    'column' => 'role',
+                    'link' => 'contacts',
+                    'relationName' => 'contactOpportunity',
+                    'nearKey' => 'opportunityId',
+                ];
+            } elseif ($this->entityType === 'Contact' && $attribute === 'opportunityRole') {
+                $data = [
+                    'column' => 'role',
+                    'link' => 'opportunities',
+                    'relationName' => 'contactOpportunity',
+                    'nearKey' => 'contactId',
+                ];
+            }
+        }
+
+        if ($data === null) {
+            return null;
+        }
+
+        $column = $data['column'] ?? null;
+        $link = $data['link'] ?? null;
+        $relationName = $data['relationName'] ?? null;
+        $nearKey = $data['nearKey'] ?? null;
+
+        if (
+            !is_string($column) || $column === '' ||
+            !is_string($link) || $link === '' ||
+            !is_string($relationName) || $relationName === '' ||
+            !is_string($nearKey) || $nearKey === ''
+        ) {
+            return null;
+        }
+
+        $relationDefs = $this->ormDefs->tryGetEntity($this->entityType)?->tryGetRelation($link);
+
+        if (
+            $relationDefs === null ||
+            !$relationDefs->hasForeignEntityType() ||
+            !$relationDefs->hasForeignMidKey()
+        ) {
+            return null;
+        }
+
+        return [
+            'link' => $link,
+            'midEntity' => ucfirst($relationName),
+            'nearKey' => $nearKey,
+            'foreignMidKey' => $relationDefs->getForeignMidKey(),
+            'column' => $column,
+            'foreignEntityType' => $relationDefs->getForeignEntityType(),
+        ];
     }
 
     private function getForeignAccessControlProvider(): ?ForeignAccessControlProvider
