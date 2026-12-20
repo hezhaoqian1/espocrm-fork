@@ -96,6 +96,16 @@ class ImportEmlAclHardeningTest extends BaseTestCase
             ]
         );
 
+        $readAllEditOwnUser = $this->createUser(
+            ['userName' => 'eml_read_all_edit_own', 'emailAddress' => 'readall-importer@importeml-test.example'],
+            [
+                Role::FIELD_DATA => [
+                    'Import' => true,
+                    'Email' => ['create' => 'yes', 'read' => 'all', 'edit' => 'own', 'delete' => 'own'],
+                ],
+            ]
+        );
+
         $secretAccount = $em->createEntity(Account::ENTITY_TYPE, [
             'name' => 'Top Secret M&A Target',
             'emailAddress' => 'secret-vip@importeml-test.example',
@@ -265,6 +275,35 @@ class ImportEmlAclHardeningTest extends BaseTestCase
                 $caughtForbidden = true;
             }
             $this->assertTrue($caughtForbidden, 'BUG-46: PostImportEml must reject isBeingUploaded=true Attachment.');
+
+            // V7 (Wave #218 / QA [12:28] HIGH-1): User with Email.read=all + Email.edit=own importing EML
+            // with In-Reply-To pointing to another user's Email MUST NOT mutate target Email.isReplied in DB!
+            $this->authenticate('eml_read_all_edit_own');
+            $readAllAction = $this->getInjectableFactory()->create(PostImportEml::class);
+            $replyRoAtt = $makeUpload(
+                "Message-ID: <reply-to-ro-email@importeml-test.example>\r\n" .
+                "In-Reply-To: <secret-board-minutes@importeml-test.example>\r\n" .
+                "From: readall-importer@importeml-test.example\r\n" .
+                "Subject: Reply To Read-Only Email\r\n\r\nReply body",
+                $readAllEditOwnUser->getId()
+            );
+            $replyRoReq = $this->createMock(Request::class);
+            $replyRoReq->method('getParsedBody')->willReturn((object) ['fileId' => $replyRoAtt->getId()]);
+            $replyRoResp = $readAllAction->process($replyRoReq);
+            $replyRoDecoded = json_decode((string) $replyRoResp->getBody(), true);
+            $this->assertIsArray($replyRoDecoded);
+            /** @var ?Email $importedReplyRo */
+            $importedReplyRo = $em->getEntityById(Email::ENTITY_TYPE, (string) $replyRoDecoded['id']);
+            $this->assertInstanceOf(Email::class, $importedReplyRo);
+            $this->assertSame($secretEmail->getId(), $importedReplyRo->get('repliedId'));
+
+            /** @var ?Email $secretAfterRoReply */
+            $secretAfterRoReply = $em->getEntityById(Email::ENTITY_TYPE, $secretEmail->getId());
+            $this->assertInstanceOf(Email::class, $secretAfterRoReply);
+            $this->assertFalse(
+                (bool) $secretAfterRoReply->get('isReplied'),
+                'Wave #218 / QA [12:28] HIGH-1: Read-only Email must NOT be mutated to isReplied=true by importing user without Email edit ACL.'
+            );
         } finally {
             foreach ($createdAttachments as $att) {
                 try {

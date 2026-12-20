@@ -41,9 +41,11 @@ use Espo\Core\Hook\Hook\AfterUnrelate;
 use Espo\Core\Name\Field;
 use Espo\Entities\Team;
 use Espo\Entities\User;
+use Espo\Hooks\Team\ClearAclCache as TeamClearAclCache;
 use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Exceptions\DeadlockException;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Repository\Option\MassRelateOptions;
@@ -51,6 +53,7 @@ use Espo\ORM\Repository\Option\RelateOptions;
 use Espo\ORM\Repository\Option\RemoveOptions;
 use Espo\ORM\Repository\Option\SaveOptions;
 use Espo\ORM\Repository\Option\UnrelateOptions;
+use PDOException;
 use Throwable;
 use WeakReference;
 
@@ -170,7 +173,8 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
                 $txManager = $this->entityManager->getTransactionManager();
 
                 $needsUnfetchedDefaultTeam = !$hasFetchedDefaultTeam;
-                $needsUnfetchedDefaultTeamName = !$hasFetchedDefaultTeamName;
+                $needsUnfetchedDefaultTeamName = !$hasFetchedDefaultTeamName &&
+                    ($matchesFetched || !$hasFetchedDefaultTeam);
 
                 if (
                     ($matchesCurrent || $matchesFetched || $needsUnfetchedDefaultTeam || $needsUnfetchedDefaultTeamName) &&
@@ -181,9 +185,24 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
                     }
 
                     $userRef = WeakReference::create($entity);
+                    $registeredClearSeq = TeamClearAclCache::getRollbackClearSeq();
+
+                    if ($needsUnfetchedDefaultTeamName) {
+                        $txManager->addAfterCommitCallback(
+                            static function () use ($userRef): void {
+                                $u = $userRef->get();
+
+                                if ($u instanceof BaseEntity) {
+                                    TeamClearAclCache::clearRollbackClearedDefaultTeamName($u);
+                                }
+                            }
+                        );
+                    }
+
                     $txManager->addAfterRollbackCallback(
                         static function () use (
                             $userRef,
+                            $registeredClearSeq,
                             $teamId,
                             $teamName,
                             $matchesCurrent,
@@ -245,20 +264,52 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
                             if ($needsUnfetchedDefaultTeamName) {
                                 $hasLoadedFetchedName = $u->hasLoadedFetchedAttribute('defaultTeamName');
                                 $hasLoadedName = $u->hasLoadedAttribute('defaultTeamName');
+                                $clearedState = TeamClearAclCache::getRollbackClearedDefaultTeamName($u);
+                                $hasInnerValueClear = $clearedState !== null &&
+                                    $clearedState['valueSeq'] > $registeredClearSeq;
+                                $hasInnerFetchedClear = $clearedState !== null &&
+                                    $clearedState['fetchedSeq'] > $registeredClearSeq;
+                                $canRestoreValueFromInnerClear = $teamName !== null &&
+                                    !$u->isPartiallyLoaded() &&
+                                    !$u->isAttributeWritten('defaultTeamName') &&
+                                    $hasInnerValueClear;
+                                $canRestoreFetchedFromInnerClear = $teamName !== null &&
+                                    !$u->isPartiallyLoaded() &&
+                                    $hasInnerFetchedClear;
 
-                                if ($hasLoadedFetchedName || ($hasLoadedName && !$u->isAttributeWritten('defaultTeamName'))) {
+                                if (
+                                    $hasLoadedFetchedName ||
+                                    ($hasLoadedName && !$u->isAttributeWritten('defaultTeamName')) ||
+                                    $canRestoreValueFromInnerClear ||
+                                    $canRestoreFetchedFromInnerClear
+                                ) {
                                     if ($teamName !== null) {
-                                        if ($hasLoadedFetchedName) {
+                                        if ($hasLoadedFetchedName || $canRestoreFetchedFromInnerClear) {
                                             $u->setFetched('defaultTeamName', $teamName);
                                         }
 
-                                        if ($hasLoadedName && !$u->isAttributeWritten('defaultTeamName')) {
+                                        if (
+                                            ($hasLoadedName && !$u->isAttributeWritten('defaultTeamName')) ||
+                                            $canRestoreValueFromInnerClear
+                                        ) {
                                             $u->restoreLoadedAttributeNotWritten('defaultTeamName', $teamName);
+                                        }
+
+                                        if ($hasInnerValueClear || $hasInnerFetchedClear) {
+                                            TeamClearAclCache::clearRollbackClearedDefaultTeamNameSince($u, $registeredClearSeq);
                                         }
                                     } elseif (!$u->isAttributeWritten('defaultTeamName') && $hasLoadedName) {
                                         $u->clearLoadedAttributeAndFetched('defaultTeamName');
+
+                                        if (!$u->isPartiallyLoaded()) {
+                                            TeamClearAclCache::markRollbackClearedDefaultTeamName($u, true, $hasLoadedFetchedName);
+                                        }
                                     } elseif ($hasLoadedFetchedName) {
                                         $u->unsetLoadedFetchedAttribute('defaultTeamName');
+
+                                        if (!$u->isPartiallyLoaded()) {
+                                            TeamClearAclCache::markRollbackClearedDefaultTeamName($u, false, true);
+                                        }
                                     }
                                 }
                             }
@@ -316,6 +367,8 @@ class ClearAclCache implements AfterSave, AfterRemove, AfterRelate, AfterUnrelat
             $name = $this->entityManager->getQueryExecutor()->execute($select)->fetchColumn();
 
             return is_string($name) ? $name : null;
+        } catch (DeadlockException | PDOException $e) {
+            throw $e;
         } catch (Throwable) {
             return null;
         }

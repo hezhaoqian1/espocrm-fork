@@ -579,6 +579,7 @@ class Wave215AuditFixesTest extends TestCase
 
         // 1. HIGH-A: Repositories\Email::fillAccount() must enforce parent.account READ field ACL!
         $account = $this->createMock(Account::class);
+        $account->method('hasId')->willReturn(true);
         $account->method('getId')->willReturn('acc-1');
         $etProp->setValue($account, Account::ENTITY_TYPE);
 

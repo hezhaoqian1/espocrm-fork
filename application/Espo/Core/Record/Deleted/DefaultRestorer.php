@@ -42,6 +42,7 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Repository\Util;
+use Espo\ORM\Type\AttributeType;
 
 /**
  * @implements Restorer<Entity>
@@ -143,21 +144,38 @@ class DefaultRestorer implements Restorer
             ->withDeleted();
 
         $orderBy = $relation->getParam(RelationParam::ORDER_BY);
+        $validOrderBy = false;
 
-        if (
-            is_string($orderBy) &&
-            $orderBy !== '' &&
-            $this->entityManager->getDefs()->tryGetEntity($foreignEntityType)?->hasAttribute($orderBy)
-        ) {
-            $rawOrder = $relation->getParam(RelationParam::ORDER);
-            $direction = is_string($rawOrder) && strtoupper($rawOrder) === Order::DESC
-                ? Order::DESC
-                : Order::ASC;
+        if (is_string($orderBy) && $orderBy !== '') {
+            $attrDefs = $this->entityManager
+                ->getDefs()
+                ->tryGetEntity($foreignEntityType)
+                ?->tryGetAttribute($orderBy);
 
-            $builder->order($orderBy, $direction);
+            if ($attrDefs !== null) {
+                $source = $attrDefs->getParam('source');
+                $isDbSource = $source === null || $source === '' || $source === 'db';
+                $hasValidCustomOrder = $this->hasValidCustomOrder($attrDefs->getParam('order'));
+                $isOrderDisabled = !empty($attrDefs->getParam('orderDisabled')) ||
+                    !empty($this->metadata->get(['entityDefs', $foreignEntityType, 'fields', $orderBy, 'orderDisabled']));
+                $isOrderable = (!$attrDefs->isNotStorable() || $hasValidCustomOrder) &&
+                    $attrDefs->getType() !== AttributeType::FOREIGN &&
+                    $isDbSource &&
+                    !$isOrderDisabled;
+
+                if ($isOrderable) {
+                    $validOrderBy = true;
+                    $rawOrder = $relation->getParam(RelationParam::ORDER);
+                    $direction = is_string($rawOrder) && strtoupper($rawOrder) === Order::DESC
+                        ? Order::DESC
+                        : Order::ASC;
+
+                    $builder->order($orderBy, $direction);
+                }
+            }
         }
 
-        if ($orderBy !== Attribute::ID) {
+        if (!$validOrderBy || $orderBy !== Attribute::ID) {
             $builder->order(Attribute::ID, Order::ASC);
         }
 
@@ -198,6 +216,33 @@ class DefaultRestorer implements Restorer
         $restorer = $this->restorerFactory->create($relatedEntity->getEntityType());
 
         $restorer->restore($relatedEntity);
+    }
+
+    private function hasValidCustomOrder(mixed $orderParam): bool
+    {
+        if (is_string($orderParam)) {
+            return !empty($orderParam);
+        }
+
+        if (!is_array($orderParam)) {
+            return false;
+        }
+
+        if (isset($orderParam['sql']) && is_string($orderParam['sql']) && !empty($orderParam['sql'])) {
+            return true;
+        }
+
+        if (empty($orderParam['order']) || !is_array($orderParam['order'])) {
+            return false;
+        }
+
+        foreach ($orderParam['order'] as $item) {
+            if (!is_array($item) || !isset($item[0]) || !is_string($item[0]) || $item[0] === '') {
+                return false;
+            }
+        }
+
+        return true;
     }
 
 

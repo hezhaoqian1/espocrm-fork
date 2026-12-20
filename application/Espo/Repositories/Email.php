@@ -538,12 +538,26 @@ class Email extends Database implements
                 $replied->getId() !== $entity->getId() &&
                 !$replied->isReplied()
             ) {
-                $replied->setIsReplied();
+                $enforceImportingAcl = !empty($options['enforceImportingAccountAcl']) ||
+                    array_key_exists('importingUserAcl', $options);
+                $importingUserAcl = ($options['importingUserAcl'] ?? null) instanceof Acl
+                    ? $options['importingUserAcl']
+                    : null;
 
-                $this->entityManager->saveEntity($replied, [
-                    SaveOption::SILENT => true,
-                    SaveOption::SKIP_MODIFIED_BY => true,
-                ]);
+                if (
+                    !$enforceImportingAcl ||
+                    (
+                        $importingUserAcl !== null &&
+                        $importingUserAcl->checkEntityEdit($replied)
+                    )
+                ) {
+                    $replied->setIsReplied();
+
+                    $this->entityManager->saveEntity($replied, [
+                        SaveOption::SILENT => true,
+                        SaveOption::SKIP_MODIFIED_BY => true,
+                    ]);
+                }
             }
         }
 

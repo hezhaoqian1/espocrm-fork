@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Mail\Parsers;
 
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Utils\File\MimeType;
 use Espo\Entities\Email;
 use Espo\Entities\Attachment;
@@ -38,6 +39,7 @@ use Espo\Core\Mail\Parser;
 use Espo\Core\Mail\Message\Part;
 use Espo\Core\Mail\Message\MailMimeParser\Part as WrapperPart;
 use LogicException;
+use Throwable;
 use ZBateson\MailMimeParser\Header\AddressHeader;
 use ZBateson\MailMimeParser\Header\HeaderConsts;
 use ZBateson\MailMimeParser\IMessage;
@@ -256,6 +258,20 @@ class MailMimeParser implements Parser
      */
     public function getInlineAttachmentList(Message $message, Email $email): array
     {
+        return $this->parseBodyAndAttachments($message, $email);
+    }
+
+    /**
+     * Parse body, attachments, and optional ICS content for an email.
+     *
+     * @return Attachment[]
+     */
+    public function parseBodyAndAttachments(
+        Message $message,
+        Email $email,
+        bool $skipAttachments = false,
+        ?string $createdById = null,
+    ): array {
         $inlineAttachmentList = [];
 
         $this->loadContent($message);
@@ -311,115 +327,153 @@ class MailMimeParser implements Parser
             $email->setBody($email->getBodyPlain());
         }
 
-        $cidReferenceMap = $this->extractCidReferenceMap($email);
+        /** @var list<Attachment> $savedAttachments */
+        $savedAttachments = [];
+        /** @var list<string> $savedRegularIds */
+        $savedRegularIds = [];
 
-        $attachmentPartList = $this->getMessage($message)->getAllAttachmentParts();
+        try {
+            if (!$skipAttachments) {
+                $cidReferenceMap = $this->extractCidReferenceMap($email);
 
-        $inlineAttachmentMap = [];
+                $attachmentPartList = $this->getMessage($message)->getAllAttachmentParts();
 
-        foreach ($attachmentPartList as $i => $attachmentPart) {
-            if (!$attachmentPart instanceof MimePart) {
-                continue;
-            }
+                $inlineAttachmentMap = [];
 
-            $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getNew();
+                foreach ($attachmentPartList as $i => $attachmentPart) {
+                    if (!$attachmentPart instanceof MimePart) {
+                        continue;
+                    }
 
-            $filename = $this->extractFileName($attachmentPart, $i);
-            $contentType = $this->detectAttachmentContentType($attachmentPart, $filename);
+                    $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getNew();
 
-            if ($contentType) {
-                $contentType = strtolower($contentType);
-            }
+                    $filename = $this->extractFileName($attachmentPart, $i);
+                    $contentType = $this->detectAttachmentContentType($attachmentPart, $filename);
 
-            $attachment->setName($filename);
-            $attachment->setType($contentType);
+                    if ($contentType) {
+                        $contentType = strtolower($contentType);
+                    }
 
-            $content = '';
+                    $attachment->setName($filename);
+                    $attachment->setType($contentType);
 
-            $binaryContentStream = $attachmentPart->getBinaryContentStream();
+                    $content = '';
 
-            if ($binaryContentStream) {
-                $content = $binaryContentStream->getContents();
-            }
+                    $binaryContentStream = $attachmentPart->getBinaryContentStream();
 
-            $contentId = $attachmentPart->getHeaderValue('Content-ID');
+                    if ($binaryContentStream) {
+                        $content = $binaryContentStream->getContents();
+                    }
 
-            if ($contentId) {
-                $contentId = trim($contentId, '<>');
-            }
+                    $contentId = $attachmentPart->getHeaderValue('Content-ID');
 
-            $attachment->setContents($content);
+                    if ($contentId) {
+                        $contentId = trim($contentId, '<>');
+                    }
 
-            $isInline = false;
+                    $attachment->setContents($content);
 
-            // We don't check for content-disposition inline as some clients and servers may neglect setting
-            // the proper value.
+                    $isInline = false;
 
-            if (
-                $contentId &&
-                $email->isHtml() &&
-                array_key_exists($contentId, $cidReferenceMap)
-            ) {
-                $isInline = true;
-            }
+                    // We don't check for content-disposition inline as some clients and servers may neglect setting
+                    // the proper value.
 
-            if ($isInline && !$this->isAttachmentImage($attachment)) {
-                $isInline = false;
-            }
+                    if (
+                        $contentId &&
+                        $email->isHtml() &&
+                        array_key_exists($contentId, $cidReferenceMap)
+                    ) {
+                        $isInline = true;
+                    }
 
-            if ($contentId && array_key_exists($contentId, $inlineAttachmentMap)) {
-                // Prevent orphan duplicate.
-                $isInline = false;
-            }
+                    if ($isInline && !$this->isAttachmentImage($attachment)) {
+                        $isInline = false;
+                    }
 
-            if ($isInline) {
-                $attachment->setRole(Attachment::ROLE_INLINE_ATTACHMENT);
-                $attachment->setTargetField(self::FIELD_BODY);
+                    if ($contentId && array_key_exists($contentId, $inlineAttachmentMap)) {
+                        // Prevent orphan duplicate.
+                        $isInline = false;
+                    }
 
-                if (!$contentId) {
-                    throw new LogicException();
+                    if ($isInline) {
+                        $attachment->setRole(Attachment::ROLE_INLINE_ATTACHMENT);
+                        $attachment->setTargetField(self::FIELD_BODY);
+
+                        if (!$contentId) {
+                            throw new LogicException();
+                        }
+
+                        $inlineAttachmentMap[$contentId] = $attachment;
+                        $inlineAttachmentList[] = $attachment;
+                    } else {
+                        $attachment->setRole(Attachment::ROLE_ATTACHMENT);
+                        $attachment->setTargetField(self::FIELD_ATTACHMENTS);
+                    }
+
+                    $saveOptions = [];
+
+                    if ($createdById !== null && $createdById !== '') {
+                        $attachment->set('createdById', $createdById);
+                        $saveOptions[SaveOption::CREATED_BY_ID] = $createdById;
+                    }
+
+                    $this->entityManager->saveEntity($attachment, $saveOptions);
+                    $savedAttachments[] = $attachment;
+
+                    if (!$isInline) {
+                        $email->addLinkMultipleId(self::FIELD_ATTACHMENTS, $attachment->getId());
+                        $savedRegularIds[] = $attachment->getId();
+                    }
                 }
 
-                $inlineAttachmentMap[$contentId] = $attachment;
-                $inlineAttachmentList[] = $attachment;
-            } else {
-                $attachment->setRole(Attachment::ROLE_ATTACHMENT);
-                $attachment->setTargetField(self::FIELD_ATTACHMENTS);
-            }
+                if ($email->getBody()) {
+                    $newBody = preg_replace_callback(self::PATTERN_CID, function ($matches) use ($inlineAttachmentMap) {
+                        $id = $matches[1];
 
-            $this->entityManager->saveEntity($attachment);
+                        $attachment = $inlineAttachmentMap[$id] ?? null;
 
-            if (!$isInline) {
-                $email->addLinkMultipleId(self::FIELD_ATTACHMENTS, $attachment->getId());
-            }
-        }
+                        if (!$attachment) {
+                            return $matches[0];
+                        }
 
-        if ($email->getBody()) {
-            $newBody = preg_replace_callback(self::PATTERN_CID, function ($matches) use ($inlineAttachmentMap) {
-                $id = $matches[1];
+                        return '?entryPoint=attachment&amp;id=' . $attachment->getId();
+                    }, $email->getBody());
 
-                $attachment = $inlineAttachmentMap[$id] ?? null;
-
-                if (!$attachment) {
-                    return $matches[0];
+                    if ($newBody !== null) {
+                        $email->setBody($newBody);
+                    }
                 }
-
-                return '?entryPoint=attachment&amp;id=' . $attachment->getId();
-            }, $email->getBody());
-
-            if ($newBody !== null) {
-                $email->setBody($newBody);
             }
-        }
 
-        /** @var ?MessagePart $textCalendarPart */
-        $textCalendarPart =
-            $this->getMessage($message)->getAllPartsByMimeType('text/calendar')[0] ??
-            $this->getMessage($message)->getAllPartsByMimeType('application/ics')[0] ??
-            null;
+            /** @var ?MessagePart $textCalendarPart */
+            $textCalendarPart =
+                $this->getMessage($message)->getAllPartsByMimeType('text/calendar')[0] ??
+                $this->getMessage($message)->getAllPartsByMimeType('application/ics')[0] ??
+                null;
 
-        if ($textCalendarPart && $textCalendarPart->hasContent()) {
-            $email->set('icsContents', $textCalendarPart->getContent());
+            if ($textCalendarPart && $textCalendarPart->hasContent()) {
+                $email->set('icsContents', $textCalendarPart->getContent());
+            }
+        } catch (Throwable $e) {
+            foreach ($savedAttachments as $saved) {
+                try {
+                    $this->entityManager->removeEntity($saved);
+                } catch (Throwable) {
+                }
+            }
+
+            if ($savedRegularIds !== []) {
+                $currentIds = $email->get('attachmentsIds');
+
+                if (is_array($currentIds)) {
+                    $email->set(
+                        'attachmentsIds',
+                        array_values(array_diff($currentIds, $savedRegularIds))
+                    );
+                }
+            }
+
+            throw $e;
         }
 
         return $inlineAttachmentList;

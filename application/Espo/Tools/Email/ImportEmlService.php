@@ -29,6 +29,7 @@
 
 namespace Espo\Tools\Email;
 
+use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Di\AclManagerAware;
 use Espo\Core\Exceptions\Conflict;
@@ -76,12 +77,13 @@ class ImportEmlService implements AclManagerAware
      */
     public function import(Attachment $attachment, ?string $userId = null, ?User $user = null): Email
     {
-        $contents = $this->fileStorageManager->getContents($attachment);
-
-        try {
-            $message = new MessageWrapper(1, null, $this->parser, $contents);
-        } catch (ImapError $e) {
-            throw new RuntimeException(previous: $e);
+        if (
+            $user !== null &&
+            is_string($userId) &&
+            $userId !== '' &&
+            $user->getId() !== $userId
+        ) {
+            throw new Forbidden('User mismatch.');
         }
 
         $effectiveUser = $user;
@@ -96,14 +98,33 @@ class ImportEmlService implements AclManagerAware
             $effectiveUser = $loadedUser;
         }
 
-        if (
-            $effectiveUser !== null &&
-            (
+        if ($effectiveUser !== null) {
+            if (
                 $effectiveUser->isPortal() ||
                 ($effectiveUser->has('isActive') && !$effectiveUser->isActive())
-            )
-        ) {
-            throw new Forbidden('User is not allowed to import EML.');
+            ) {
+                throw new Forbidden('User is not allowed to import EML.');
+            }
+
+            if ($this->aclManager !== null) {
+                $userAcl = $this->aclManager->createUserAcl($effectiveUser);
+
+                if (
+                    !$userAcl->checkScope('ImportEml') ||
+                    !$userAcl->checkScope('Import') ||
+                    !$userAcl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE)
+                ) {
+                    throw new Forbidden('User is not allowed to import EML.');
+                }
+            }
+        }
+
+        $contents = $this->fileStorageManager->getContents($attachment);
+
+        try {
+            $message = new MessageWrapper(1, null, $this->parser, $contents);
+        } catch (ImapError $e) {
+            throw new RuntimeException(previous: $e);
         }
 
         $this->checkDuplicate($message, $effectiveUser);

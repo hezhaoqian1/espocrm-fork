@@ -251,6 +251,7 @@ class Wave214ImportEmlHardeningTest extends TestCase
         $em->expects($this->never())->method('removeEntity');
 
         $userAcl = $this->createMock(Acl::class);
+        $userAcl->method('checkScope')->willReturn(true);
         $userAcl->method('checkEntityRead')->willReturnCallback(
             static fn (Entity $e): bool => $e->getId() === 'email-own-111'
         );

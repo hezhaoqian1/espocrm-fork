@@ -267,10 +267,6 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                     $txManager
                 );
 
-                $txManager->addAfterCommitCallback(function (): void {
-                    $this->cacheClearer->clear();
-                });
-
                 return;
             }
 

@@ -42,13 +42,16 @@ use Espo\Entities\User;
 use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Exceptions\DeadlockException;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Repository\Option\MassRelateOptions;
 use Espo\ORM\Repository\Option\RelateOptions;
 use Espo\ORM\Repository\Option\RemoveOptions;
 use Espo\ORM\Repository\Option\UnrelateOptions;
+use PDOException;
 use Throwable;
+use WeakMap;
 use WeakReference;
 
 /**
@@ -60,6 +63,11 @@ use WeakReference;
  */
 class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMassRelate, EntityManagerAware
 {
+    /** @var ?WeakMap<BaseEntity, array{valueSeq: int, fetchedSeq: int}> */
+    private static ?WeakMap $rollbackClearedDefaultTeamName = null;
+
+    private static int $rollbackClearSeq = 0;
+
     private ?EntityManager $entityManager = null;
 
     public function __construct(
@@ -159,7 +167,9 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
                 $txManager = $this->entityManager->getTransactionManager();
 
                 $needsUnfetchedDefaultTeam = $isBaseEntity && !$hasFetchedDefaultTeam;
-                $needsUnfetchedDefaultTeamName = $isBaseEntity && !$hasFetchedDefaultTeamName;
+                $needsUnfetchedDefaultTeamName = $isBaseEntity &&
+                    !$hasFetchedDefaultTeamName &&
+                    ($matchesFetched || !$hasFetchedDefaultTeam);
 
                 if (
                     ($matchesCurrent || $matchesFetched || $needsUnfetchedDefaultTeam || $needsUnfetchedDefaultTeamName) &&
@@ -170,9 +180,24 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
                     }
 
                     $userRef = WeakReference::create($relatedEntity);
+                    $registeredClearSeq = self::getRollbackClearSeq();
+
+                    if ($needsUnfetchedDefaultTeamName && $relatedEntity instanceof BaseEntity) {
+                        $txManager->addAfterCommitCallback(
+                            static function () use ($userRef): void {
+                                $u = $userRef->get();
+
+                                if ($u instanceof BaseEntity) {
+                                    self::clearRollbackClearedDefaultTeamName($u);
+                                }
+                            }
+                        );
+                    }
+
                     $txManager->addAfterRollbackCallback(
                         static function () use (
                             $userRef,
+                            $registeredClearSeq,
                             $teamId,
                             $teamName,
                             $matchesCurrent,
@@ -234,20 +259,52 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
                             if ($needsUnfetchedDefaultTeamName && $u instanceof BaseEntity) {
                                 $hasLoadedFetchedName = $u->hasLoadedFetchedAttribute('defaultTeamName');
                                 $hasLoadedName = $u->hasLoadedAttribute('defaultTeamName');
+                                $clearedState = self::getRollbackClearedDefaultTeamName($u);
+                                $hasInnerValueClear = $clearedState !== null &&
+                                    $clearedState['valueSeq'] > $registeredClearSeq;
+                                $hasInnerFetchedClear = $clearedState !== null &&
+                                    $clearedState['fetchedSeq'] > $registeredClearSeq;
+                                $canRestoreValueFromInnerClear = $teamName !== null &&
+                                    !$u->isPartiallyLoaded() &&
+                                    !$u->isAttributeWritten('defaultTeamName') &&
+                                    $hasInnerValueClear;
+                                $canRestoreFetchedFromInnerClear = $teamName !== null &&
+                                    !$u->isPartiallyLoaded() &&
+                                    $hasInnerFetchedClear;
 
-                                if ($hasLoadedFetchedName || ($hasLoadedName && !$u->isAttributeWritten('defaultTeamName'))) {
+                                if (
+                                    $hasLoadedFetchedName ||
+                                    ($hasLoadedName && !$u->isAttributeWritten('defaultTeamName')) ||
+                                    $canRestoreValueFromInnerClear ||
+                                    $canRestoreFetchedFromInnerClear
+                                ) {
                                     if ($teamName !== null) {
-                                        if ($hasLoadedFetchedName) {
+                                        if ($hasLoadedFetchedName || $canRestoreFetchedFromInnerClear) {
                                             $u->setFetched('defaultTeamName', $teamName);
                                         }
 
-                                        if ($hasLoadedName && !$u->isAttributeWritten('defaultTeamName')) {
+                                        if (
+                                            ($hasLoadedName && !$u->isAttributeWritten('defaultTeamName')) ||
+                                            $canRestoreValueFromInnerClear
+                                        ) {
                                             $u->restoreLoadedAttributeNotWritten('defaultTeamName', $teamName);
+                                        }
+
+                                        if ($hasInnerValueClear || $hasInnerFetchedClear) {
+                                            self::clearRollbackClearedDefaultTeamNameSince($u, $registeredClearSeq);
                                         }
                                     } elseif (!$u->isAttributeWritten('defaultTeamName') && $hasLoadedName) {
                                         $u->clearLoadedAttributeAndFetched('defaultTeamName');
+
+                                        if (!$u->isPartiallyLoaded()) {
+                                            self::markRollbackClearedDefaultTeamName($u, true, $hasLoadedFetchedName);
+                                        }
                                     } elseif ($hasLoadedFetchedName) {
                                         $u->unsetLoadedFetchedAttribute('defaultTeamName');
+
+                                        if (!$u->isPartiallyLoaded()) {
+                                            self::markRollbackClearedDefaultTeamName($u, false, true);
+                                        }
                                     }
                                 }
                             }
@@ -312,6 +369,8 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
             $name = $this->entityManager->getQueryExecutor()->execute($select)->fetchColumn();
 
             return is_string($name) ? $name : null;
+        } catch (DeadlockException | PDOException $e) {
+            throw $e;
         } catch (Throwable) {
             return null;
         }
@@ -352,5 +411,84 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
         }
 
         $fn();
+    }
+
+    /**
+     * @internal
+     */
+    public static function getRollbackClearSeq(): int
+    {
+        return self::$rollbackClearSeq;
+    }
+
+    /**
+     * @internal
+     */
+    public static function markRollbackClearedDefaultTeamName(
+        BaseEntity $user,
+        bool $clearedValue,
+        bool $clearedFetched,
+    ): void {
+        if (self::$rollbackClearedDefaultTeamName === null) {
+            /** @var WeakMap<BaseEntity, array{valueSeq: int, fetchedSeq: int}> $map */
+            $map = new WeakMap();
+            self::$rollbackClearedDefaultTeamName = $map;
+        }
+
+        $prev = self::$rollbackClearedDefaultTeamName[$user] ?? ['valueSeq' => 0, 'fetchedSeq' => 0];
+        $seq = ++self::$rollbackClearSeq;
+
+        self::$rollbackClearedDefaultTeamName[$user] = [
+            'valueSeq' => $clearedValue ? $seq : $prev['valueSeq'],
+            'fetchedSeq' => $clearedFetched ? $seq : $prev['fetchedSeq'],
+        ];
+    }
+
+    /**
+     * @internal
+     * @return ?array{valueSeq: int, fetchedSeq: int}
+     */
+    public static function getRollbackClearedDefaultTeamName(BaseEntity $user): ?array
+    {
+        if (self::$rollbackClearedDefaultTeamName === null) {
+            return null;
+        }
+
+        return self::$rollbackClearedDefaultTeamName[$user] ?? null;
+    }
+
+    /**
+     * @internal
+     */
+    public static function clearRollbackClearedDefaultTeamNameSince(BaseEntity $user, int $sinceSeq): void
+    {
+        if (self::$rollbackClearedDefaultTeamName === null || !isset(self::$rollbackClearedDefaultTeamName[$user])) {
+            return;
+        }
+
+        $state = self::$rollbackClearedDefaultTeamName[$user];
+        $valueSeq = $state['valueSeq'] > $sinceSeq ? 0 : $state['valueSeq'];
+        $fetchedSeq = $state['fetchedSeq'] > $sinceSeq ? 0 : $state['fetchedSeq'];
+
+        if ($valueSeq === 0 && $fetchedSeq === 0) {
+            unset(self::$rollbackClearedDefaultTeamName[$user]);
+
+            return;
+        }
+
+        self::$rollbackClearedDefaultTeamName[$user] = [
+            'valueSeq' => $valueSeq,
+            'fetchedSeq' => $fetchedSeq,
+        ];
+    }
+
+    /**
+     * @internal
+     */
+    public static function clearRollbackClearedDefaultTeamName(BaseEntity $user): void
+    {
+        if (self::$rollbackClearedDefaultTeamName !== null && isset(self::$rollbackClearedDefaultTeamName[$user])) {
+            unset(self::$rollbackClearedDefaultTeamName[$user]);
+        }
     }
 }

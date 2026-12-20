@@ -46,6 +46,7 @@ use Espo\Core\Mail\Message;
 use Espo\Core\Mail\MessageWrapper;
 use Espo\Core\Mail\Parser;
 use Espo\Core\Mail\ParserFactory;
+use Espo\Core\Mail\Parsers\MailMimeParser;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Notification\AssignmentNotificator;
@@ -184,26 +185,37 @@ class DefaultImporter implements Importer, AclManagerAware
 
         try {
             if (!$data->fetchOnlyHeader()) {
-                $inlineAttachmentList = $parser->getInlineAttachmentList($message, $email);
+                $canCreateAttachments = $importingUser === null || (
+                    $importingUserAcl !== null &&
+                    $importingUserAcl->checkScope(Attachment::ENTITY_TYPE, Table::ACTION_CREATE) &&
+                    $importingUserAcl->checkField(Email::ENTITY_TYPE, 'attachments', Table::ACTION_EDIT)
+                );
 
-                if ($importingUser !== null) {
-                    $canCreateAttachments = $importingUserAcl !== null &&
-                        $importingUserAcl->checkScope(Attachment::ENTITY_TYPE, Table::ACTION_CREATE) &&
-                        $importingUserAcl->checkField(Email::ENTITY_TYPE, 'attachments', Table::ACTION_EDIT);
+                if ($parser instanceof MailMimeParser) {
+                    $inlineAttachmentList = $parser->parseBodyAndAttachments(
+                        $message,
+                        $email,
+                        !$canCreateAttachments,
+                        $importingUser?->getId()
+                    );
+                } else {
+                    $inlineAttachmentList = $parser->getInlineAttachmentList($message, $email);
 
-                    if (!$canCreateAttachments) {
-                        $hasRegularAttachments = is_array($email->get('attachmentsIds')) && $email->get('attachmentsIds') !== [];
+                    if ($importingUser !== null) {
+                        if (!$canCreateAttachments) {
+                            $hasRegularAttachments = is_array($email->get('attachmentsIds')) && $email->get('attachmentsIds') !== [];
 
-                        if ($inlineAttachmentList !== [] || $hasRegularAttachments) {
-                            $this->cleanupAttachments($inlineAttachmentList, $email);
-                            $inlineAttachmentList = [];
+                            if ($inlineAttachmentList !== [] || $hasRegularAttachments) {
+                                $this->cleanupAttachments($inlineAttachmentList, $email);
+                                $inlineAttachmentList = [];
 
-                            if ($hasRegularAttachments) {
-                                $email->set('attachmentsIds', []);
+                                if ($hasRegularAttachments) {
+                                    $email->set('attachmentsIds', []);
+                                }
                             }
+                        } else {
+                            $this->stampRegularAttachmentsCreatedBy($email, $importingUser->getId());
                         }
-                    } else {
-                        $this->stampRegularAttachmentsCreatedBy($email, $importingUser->getId());
                     }
                 }
 
@@ -271,8 +283,6 @@ class DefaultImporter implements Importer, AclManagerAware
                     $locked = false;
 
                     if ($data->rejectDuplicates()) {
-                        $this->cleanupAttachments($inlineAttachmentList, $email);
-
                         throw new DuplicateException($duplicate);
                     }
 
@@ -862,7 +872,8 @@ class DefaultImporter implements Importer, AclManagerAware
         if ($importingUser !== null) {
             if (
                 $importingUserAcl === null ||
-                !$importingUserAcl->checkField(Email::ENTITY_TYPE, 'replied', Table::ACTION_EDIT)
+                !$importingUserAcl->checkField(Email::ENTITY_TYPE, 'replied', Table::ACTION_EDIT) ||
+                !$importingUserAcl->checkField(Email::ENTITY_TYPE, 'messageId', Table::ACTION_READ)
             ) {
                 return;
             }
