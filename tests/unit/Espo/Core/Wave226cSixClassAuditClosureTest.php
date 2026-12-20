@@ -247,7 +247,17 @@ class Wave226cSixClassAuditClosureTest extends TestCase
             $dedupBuilder,
             SearchParams::create()->withBoolFilterList(['skipOwn', 'SkipOwn'])
         );
-        $this->addToAssertionCount(1);
+        $dedupWhere = $dedupBuilder->build()->getWhere();
+        $this->assertNotNull(
+            $dedupWhere,
+            'QA LOW-2: Duplicate skipOwn/SkipOwn must pass dedup AND still inject Note list security WHERE guards.'
+        );
+        $dedupWhereJson = (string) json_encode($dedupWhere->getRaw());
+        $this->assertStringContainsString(
+            'createdById=s',
+            $dedupWhereJson,
+            'QA LOW-2: Note list security guards must inject createdById guard on deduped skipOwn query.'
+        );
     }
 
     public function testHigh2NoteAccessCheckerHydratesPartialNotesMissingFetchedAttributes(): void
@@ -709,6 +719,68 @@ class Wave226cSixClassAuditClosureTest extends TestCase
         $this->assertTrue(
             $caughtPathConflict,
             'QA MEDIUM-1: Explicit storageFilePath must trigger conflict check before writing storage.'
+        );
+
+        // QA LOW-2: Pure-DB storageFilePath conflict branch (exists() === false, DB OR[storageFilePath] finds row).
+        $fsExistsFalse = $this->createMock(FileStorageManager::class);
+        $fsExistsFalse->method('exists')->willReturn(false);
+        $fsExistsFalse->expects($this->never())->method('putContents');
+        $fsExistsFalse->expects($this->never())->method('putContentsExclusive');
+
+        $capturedPathDbQueries = [];
+        $sbPathConflict = $this->createMock(RDBSelectBuilder::class);
+        $sbPathConflict->method('limit')->willReturnSelf();
+        $sbPathConflict->method('forShare')->willReturnSelf();
+        $sbPathConflict->method('findOne')->willReturn(new Attachment(Attachment::ENTITY_TYPE, $attDefs));
+
+        $attRepoPathDb = $this->createMock(RDBRepository::class);
+        $attRepoPathDb->method('clone')->willReturnCallback(
+            static function (Select $q) use (&$capturedPathDbQueries, $sbPathConflict): RDBSelectBuilder {
+                $capturedPathDbQueries[] = $q->getRaw();
+
+                return $sbPathConflict;
+            }
+        );
+
+        $txMgrPathDb = $this->createMock(TransactionManager::class);
+        $txMgrPathDb->method('isStarted')->willReturn(true);
+
+        $emPathDb = $this->createMock(EntityManager::class);
+        $emPathDb->method('getTransactionManager')->willReturn($txMgrPathDb);
+        $emPathDb->method('getRDBRepositoryByClass')->with(Attachment::class)->willReturn($attRepoPathDb);
+
+        $repoPathDb = new AttachmentRepository(
+            Attachment::ENTITY_TYPE,
+            $emPathDb,
+            $this->createMock(EntityFactory::class),
+            $metadataHooksOn,
+            $hookManager,
+            $this->createMock(ApplicationState::class),
+            $idGen,
+            $this->createMock(SystemUser::class),
+            null
+        );
+        $repoPathDb->setFileStorageManager($fsExistsFalse);
+        $repoPathDb->setConfig($config);
+
+        $attPureDbPath = new Attachment(Attachment::ENTITY_TYPE, $attDefs);
+        $attPureDbPath->set('storageFilePath', 'custom/db-only-conflict.bin');
+        $attPureDbPath->setContents('should-not-write');
+        $caughtPureDbPathConflict = false;
+        try {
+            $repoPathDb->save($attPureDbPath);
+        } catch (Conflict) {
+            $caughtPureDbPathConflict = true;
+        }
+        $this->assertTrue(
+            $caughtPureDbPathConflict,
+            'QA LOW-2: Pure-DB storageFilePath conflict (exists()===false) must throw Conflict via OR[storageFilePath].'
+        );
+        $this->assertNotEmpty($capturedPathDbQueries);
+        $this->assertSame(
+            'custom/db-only-conflict.bin',
+            $capturedPathDbQueries[0]['whereClause']['OR']['storageFilePath'] ?? null,
+            'QA LOW-2: Pure-DB conflict check must query OR[storageFilePath].'
         );
 
         $attHookAssignedId = new Attachment(Attachment::ENTITY_TYPE, $attDefs);

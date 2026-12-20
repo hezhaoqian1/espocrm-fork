@@ -414,7 +414,7 @@ class Email extends Database implements
                 (
                     $importingUserAcl === null ||
                     !$importingUserAcl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ) ||
-                    !$importingUserAcl->checkField($parent->getEntityType(), 'account', Table::ACTION_READ)
+                    !$this->isAccountLinkReadable($importingUserAcl, $parent->getEntityType())
                 )
             ) {
                 return;
@@ -429,7 +429,7 @@ class Email extends Database implements
                 (
                     $importingUserAcl === null ||
                     !$importingUserAcl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ) ||
-                    !$importingUserAcl->checkField(EmailEntity::ENTITY_TYPE, 'account', Table::ACTION_READ)
+                    !$this->isAccountLinkReadable($importingUserAcl, EmailEntity::ENTITY_TYPE)
                 )
             ) {
                 return;
@@ -445,6 +445,33 @@ class Email extends Database implements
                 $entity->setAccount($account);
             }
         }
+    }
+
+    private function isAccountLinkReadable(Acl $acl, string $scope): bool
+    {
+        if (
+            !$acl->checkField($scope, 'account', Table::ACTION_READ) ||
+            !$acl->checkLink($scope, 'account', Table::ACTION_READ)
+        ) {
+            return false;
+        }
+
+        if (
+            in_array('account', $acl->getScopeForbiddenFieldList($scope, Table::ACTION_READ), true) ||
+            in_array('account', $acl->getScopeForbiddenLinkList($scope, Table::ACTION_READ), true)
+        ) {
+            return false;
+        }
+
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList($scope, Table::ACTION_READ);
+
+        foreach (['account', 'accountId', 'accountName'] as $attr) {
+            if (in_array($attr, $forbiddenAttrs, true)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

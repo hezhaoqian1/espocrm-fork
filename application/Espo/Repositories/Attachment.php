@@ -238,6 +238,12 @@ class Attachment extends Database implements
             return;
         }
 
+        $storage = $entity->getStorage() ?: EspoUploadDir::NAME;
+
+        if ($hasSourceId && $storage === EspoUploadDir::NAME && $this->isUnsafeUploadSourceId($sourceId)) {
+            throw new Conflict("Invalid attachment source ID.");
+        }
+
         if ($this->fileStorageManager->exists($entity)) {
             throw new Conflict("Attachment with this ID already exists.");
         }
@@ -245,8 +251,9 @@ class Attachment extends Database implements
         $orClause = [];
 
         if ($hasSourceId) {
-            $orClause[Attribute::ID] = $sourceId;
-            $orClause['sourceId'] = $sourceId;
+            $sourceIdMatch = $this->buildSourceIdDbMatch($sourceId);
+            $orClause[Attribute::ID] = $sourceIdMatch;
+            $orClause['sourceId'] = $sourceIdMatch;
         }
 
         if ($hasStorageFilePath) {
@@ -319,9 +326,10 @@ class Attachment extends Database implements
         }
 
         try {
+            $sourceIdMatch = $this->buildSourceIdDbMatch($sourceId);
             $orClause = [
-                'sourceId' => $sourceId,
-                'id' => $sourceId,
+                'sourceId' => $sourceIdMatch,
+                'id' => $sourceIdMatch,
             ];
             $storageFilePath = $snapshot->get('storageFilePath');
 
@@ -348,6 +356,29 @@ class Attachment extends Database implements
         } catch (Throwable) {
             return false;
         }
+    }
+
+    private function isUnsafeUploadSourceId(string $sourceId): bool
+    {
+        return $sourceId === '.' ||
+            $sourceId === '..' ||
+            str_contains($sourceId, '/') ||
+            str_contains($sourceId, '\\') ||
+            str_contains($sourceId, "\0");
+    }
+
+    /**
+     * @return string|list<string>
+     */
+    private function buildSourceIdDbMatch(string $sourceId): string|array
+    {
+        $base = basename(str_replace('\\', '/', $sourceId));
+
+        if ($base !== '' && $base !== '.' && $base !== '..' && $base !== $sourceId) {
+            return [$sourceId, $base];
+        }
+
+        return $sourceId;
     }
 
     /**

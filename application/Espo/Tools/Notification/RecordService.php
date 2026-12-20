@@ -1973,6 +1973,14 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             return null;
         }
 
+        $resolverKey = $user->isPortal()
+            ? 'portalAccessControlFilterResolverClassName'
+            : 'accessControlFilterResolverClassName';
+
+        if ($this->metadata->get(['selectDefs', $entityType, $resolverKey])) {
+            return null;
+        }
+
         $activeAcl = $this->getAcl();
         $bindingsBuilder = BindingContainerBuilder::create()
             ->bindInstance(Acl::class, $activeAcl);
@@ -1984,37 +1992,37 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         if ($user->isPortal()) {
             if (
                 !$activeAcl instanceof PortalAcl ||
-                ($this->aclManager !== null && !$this->aclManager instanceof PortalAclManager)
+                !$this->aclManager instanceof PortalAclManager
             ) {
                 return null;
             }
 
             $bindingsBuilder->bindInstance(PortalAcl::class, $activeAcl);
-
-            if ($this->aclManager instanceof PortalAclManager) {
-                $bindingsBuilder->bindInstance(PortalAclManager::class, $this->aclManager);
-            }
+            $bindingsBuilder->bindInstance(PortalAclManager::class, $this->aclManager);
         }
 
-        $filterFactory = $this->injectableFactory->createWithBinding(
-            AccessControlFilterFactory::class,
-            $bindingsBuilder->build()
-        );
+        try {
+            $filterFactory = $this->injectableFactory->createWithBinding(
+                AccessControlFilterFactory::class,
+                $bindingsBuilder->build()
+            );
 
-        if (!$filterFactory->has($entityType, $streamFilterName)) {
+            if (!$filterFactory->has($entityType, $streamFilterName)) {
+                return null;
+            }
+
+            $streamBuilder = SelectBuilder::create()
+                ->from($entityType)
+                ->select([Attribute::ID]);
+
+            if ($filterFactory->has($entityType, 'mandatory')) {
+                $filterFactory->create($entityType, $user, 'mandatory')->apply($streamBuilder);
+            }
+
+            $filterFactory->create($entityType, $user, $streamFilterName)->apply($streamBuilder);
+        } catch (Throwable) {
             return null;
         }
-
-        $streamBuilder = SelectBuilder::create()
-            ->from($entityType)
-            ->select([Attribute::ID])
-            ->where([Attribute::DELETED => false]);
-
-        if ($filterFactory->has($entityType, 'mandatory')) {
-            $filterFactory->create($entityType, $user, 'mandatory')->apply($streamBuilder);
-        }
-
-        $filterFactory->create($entityType, $user, $streamFilterName)->apply($streamBuilder);
 
         return $streamBuilder
             ->select([Attribute::ID])

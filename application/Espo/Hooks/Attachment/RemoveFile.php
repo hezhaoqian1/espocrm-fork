@@ -143,13 +143,32 @@ class RemoveFile implements AfterRemove
 
     private function removeFileIfUnreferenced(Attachment $entity): void
     {
+        $sourceId = $entity->getSourceId();
+        $sourceIdMatch = $sourceId;
+
+        if (is_string($sourceId) && $sourceId !== '') {
+            $base = basename(str_replace('\\', '/', $sourceId));
+
+            if ($base !== '' && $base !== '.' && $base !== '..' && $base !== $sourceId) {
+                $sourceIdMatch = [$sourceId, $base];
+            }
+        }
+
+        $orClause = [
+            'sourceId' => $sourceIdMatch,
+            'id' => $sourceIdMatch,
+        ];
+
+        $storageFilePath = $entity->get('storageFilePath');
+
+        if (is_string($storageFilePath) && $storageFilePath !== '') {
+            $orClause['storageFilePath'] = $storageFilePath;
+        }
+
         $duplicateCount = $this->entityManager
             ->getRDBRepositoryByClass(Attachment::class)
             ->where([
-                'OR' => [
-                    'sourceId' => $entity->getSourceId(),
-                    'id' => $entity->getSourceId(),
-                ]
+                'OR' => $orClause,
             ])
             ->count();
 

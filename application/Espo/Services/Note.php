@@ -59,6 +59,7 @@ use Espo\ORM\Query\Select as SelectQuery;
 use Espo\ORM\Repository\RDBRelation;
 use Espo\Tools\Stream\RecordService\QueryHelper;
 use PDO;
+use ReflectionProperty;
 use stdClass;
 use Throwable;
 
@@ -184,15 +185,19 @@ class Note extends Record
         /** @var list<string> $extraAddedAttrs */
         $extraAddedAttrs = [];
 
-        if ($select !== null && $select !== [] && !in_array('*', $select, true)) {
-            $extraAddedAttrs = array_values(array_diff(
-                self::REQUIRED_ACL_ATTRIBUTES,
-                array_merge($select, [Attribute::ID])
-            ));
+        if ($select !== null && $select !== [] && array_values($select) !== ['*']) {
+            $contractualSelect = $this->resolveContractualSelectAttributeList($preparedSearchParams, $user);
 
             $batchSearchParams = $batchSearchParams->withSelect(
                 array_values(array_unique(array_merge($select, self::REQUIRED_ACL_ATTRIBUTES)))
             );
+
+            $batchContractualSelect = $this->resolveContractualSelectAttributeList($batchSearchParams, $user);
+
+            $extraAddedAttrs = array_values(array_diff(
+                array_values(array_unique(array_merge(self::REQUIRED_ACL_ATTRIBUTES, $batchContractualSelect))),
+                $contractualSelect
+            ));
         }
 
         $bindingBuilder = BindingContainerBuilder::create()
@@ -478,6 +483,101 @@ class Note extends Record
         }
 
         return RecordCollection::create($collection, $readableCount);
+    }
+
+    /**
+     * Mirror `Core\Select\Select\Applier::getSelectAttributeList()` so partial selects
+     * preserve contractual `id`, `acl{,Portal}AttributeList`, `orderBy` / default `orderBy`,
+     * and `selectAttributesDependencyMap` attributes while stripping only ACL-only additions.
+     *
+     * @return list<string>
+     */
+    private function resolveContractualSelectAttributeList(SearchParams $preparedSearchParams, User $user): array
+    {
+        $passedAttributeList = $preparedSearchParams->getSelect() ?? [];
+        $entityDefs = $this->entityManager->getDefs()->tryGetEntity($this->entityType);
+        $hasAttribute = static fn (string $attribute): bool =>
+            $entityDefs !== null && $entityDefs->hasAttribute($attribute);
+
+        /** @var list<string> $attributeList */
+        $attributeList = [Attribute::ID];
+
+        $rawAclAttrList = $user->isPortal()
+            ? $this->metadata->get(['selectDefs', $this->entityType, 'aclPortalAttributeList'])
+            : $this->metadata->get(['selectDefs', $this->entityType, 'aclAttributeList']);
+
+        $aclAttrList = is_array($rawAclAttrList)
+            ? $rawAclAttrList
+            : ($user->isPortal()
+                ? ['assignedUserId', 'createdById', 'contactId', 'accountId']
+                : ['assignedUserId', 'createdById']);
+
+        foreach ($aclAttrList as $attribute) {
+            if (
+                is_string($attribute) &&
+                !in_array($attribute, $attributeList, true) &&
+                $hasAttribute($attribute)
+            ) {
+                $attributeList[] = $attribute;
+            }
+        }
+
+        foreach ($passedAttributeList as $attribute) {
+            if (
+                !in_array($attribute, $attributeList, true) &&
+                ($entityDefs === null || $entityDefs->hasAttribute($attribute))
+            ) {
+                $attributeList[] = $attribute;
+            }
+        }
+
+        $orderByField = $preparedSearchParams->getOrderBy();
+
+        if ($orderByField === null) {
+            $defaultOrderBy = $this->metadata->get(['entityDefs', $this->entityType, 'collection', 'orderBy']);
+            $orderByField = is_string($defaultOrderBy) && $defaultOrderBy !== '' ? $defaultOrderBy : null;
+        }
+
+        if ($orderByField !== null && $orderByField !== '') {
+            $hasFieldUtil = (new ReflectionProperty($this, 'fieldUtil'))->isInitialized($this);
+            $sortByAttributeList = $hasFieldUtil
+                ? $this->fieldUtil->getAttributeList($this->entityType, $orderByField)
+                : [$orderByField];
+
+            foreach ($sortByAttributeList as $attribute) {
+                if (
+                    !in_array($attribute, $attributeList, true) &&
+                    $hasAttribute($attribute)
+                ) {
+                    $attributeList[] = $attribute;
+                }
+            }
+        }
+
+        $depMap = $this->metadata->get(['selectDefs', $this->entityType, 'selectAttributesDependencyMap']);
+
+        if (is_array($depMap)) {
+            foreach ($depMap as $attribute => $dependantAttributeList) {
+                if (
+                    !is_string($attribute) ||
+                    !is_array($dependantAttributeList) ||
+                    !in_array($attribute, $attributeList, true)
+                ) {
+                    continue;
+                }
+
+                foreach ($dependantAttributeList as $dependantAttribute) {
+                    if (
+                        is_string($dependantAttribute) &&
+                        !in_array($dependantAttribute, $attributeList, true)
+                    ) {
+                        $attributeList[] = $dependantAttribute;
+                    }
+                }
+            }
+        }
+
+        return $attributeList;
     }
 
     /**

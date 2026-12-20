@@ -41,12 +41,14 @@ use Espo\ORM\Defs\RelationDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Join\JoinType;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\QueryComposer\Functions;
 use Espo\ORM\QueryComposer\Util as QueryComposerUtil;
 use Espo\ORM\Repository\Util;
 use Espo\ORM\Type\AttributeType;
+use PDO;
 use RuntimeException;
 use Throwable;
 use WeakMap;
@@ -62,6 +64,81 @@ class DefaultRestorer implements Restorer
     private const array EXTRA_ORM_FUNCTIONS = [
         'ABS',
         'CURRENCY_RATE',
+    ];
+
+    /** @var string[] */
+    private const array DISALLOWED_ORDER_FUNCTIONS = [
+        'ROW',
+        'COUNT',
+        'SUM',
+        'AVG',
+        'MAX',
+        'MIN',
+        'ANY_VALUE',
+        'MATCH_BOOLEAN',
+        'MATCH_NATURAL_LANGUAGE',
+    ];
+
+    /** @var string[] */
+    private const array ALLOWED_ORDER_PARAM_KEYS = [
+        'order',
+        'leftJoins',
+        'joins',
+        'additionalSelect',
+    ];
+
+    /** @var string[] */
+    private const array ALLOWED_JOIN_CONDITION_OPERATORS = [
+        '=',
+        '!=',
+        '<',
+        '>',
+        '<=',
+        '>=',
+        '*',
+        '!*',
+    ];
+
+    /** @var string[] */
+    private const array EXACT_ONE_ARG_ORM_FUNCTIONS = [
+        'ABS',
+        'CURRENCY_RATE',
+    ];
+
+    /** @var string[] */
+    private const array EXACT_TWO_ARG_ORM_FUNCTIONS = [
+        'TZ',
+        'IFNULL',
+        'NULLIF',
+        'LEFT',
+        'TIMESTAMPDIFF_YEAR',
+        'TIMESTAMPDIFF_MONTH',
+        'TIMESTAMPDIFF_WEEK',
+        'TIMESTAMPDIFF_DAY',
+        'TIMESTAMPDIFF_HOUR',
+        'TIMESTAMPDIFF_MINUTE',
+        'TIMESTAMPDIFF_SECOND',
+    ];
+
+    /** @var string[] */
+    private const array EXACT_THREE_ARG_ORM_FUNCTIONS = [
+        'IF',
+        'REPLACE',
+    ];
+
+    /** @var string[] */
+    private const array MIN_TWO_ARG_ORM_FUNCTIONS = [
+        'IN',
+        'NOT_IN',
+        'SWITCH',
+        'GREATEST',
+        'LEAST',
+        'POSITION_IN_LIST',
+    ];
+
+    /** @var string[] */
+    private const array MIN_THREE_ARG_ORM_FUNCTIONS = [
+        'MAP',
     ];
 
     /**
@@ -225,7 +302,7 @@ class DefaultRestorer implements Restorer
         $link = $relation->getName();
 
         $builder = SelectBuilder::create()
-            ->from($foreignEntityType)
+            ->from($foreignEntityType, $this->toDbName($foreignEntityType))
             ->withDeleted();
 
         $orderBy = $relation->getParam(RelationParam::ORDER_BY);
@@ -420,6 +497,14 @@ class DefaultRestorer implements Restorer
                 continue;
             }
 
+            $fullNameAdditionalList = $fieldDef['fullNameAdditionalAttributeList'] ?? null;
+
+            if (is_array($fullNameAdditionalList) && in_array($attribute, $fullNameAdditionalList, true)) {
+                $matched[] = $fieldName;
+
+                continue;
+            }
+
             $fieldType = $fieldDef['type'] ?? null;
 
             if (!is_string($fieldType) || $fieldType === '') {
@@ -427,22 +512,37 @@ class DefaultRestorer implements Restorer
             }
 
             $fieldTypeDefs = $this->metadata->get(['fields', $fieldType]);
-
-            if (!is_array($fieldTypeDefs)) {
-                continue;
-            }
-
-            $naming = is_string($fieldTypeDefs['naming'] ?? null)
+            $naming = is_array($fieldTypeDefs) && is_string($fieldTypeDefs['naming'] ?? null)
                 ? $fieldTypeDefs['naming']
                 : 'suffix';
 
-            foreach (['actualFields', 'notActualFields'] as $listKey) {
-                $partList = $fieldTypeDefs[$listKey] ?? null;
+            $additionalParts = is_array($fieldDef['additionalAttributeList'] ?? null)
+                ? $fieldDef['additionalAttributeList']
+                : [];
 
-                if (!is_array($partList)) {
-                    continue;
+            if (
+                $fieldType === 'linkMultiple' &&
+                !in_array('columns', $additionalParts, true) &&
+                !empty($fieldDef['columns'])
+            ) {
+                $additionalParts[] = 'columns';
+            }
+
+            $partLists = [];
+
+            if ($additionalParts !== []) {
+                $partLists[] = $additionalParts;
+            }
+
+            if (is_array($fieldTypeDefs)) {
+                foreach (['actualFields', 'notActualFields'] as $listKey) {
+                    if (is_array($fieldTypeDefs[$listKey] ?? null)) {
+                        $partLists[] = $fieldTypeDefs[$listKey];
+                    }
                 }
+            }
 
+            foreach ($partLists as $partList) {
                 foreach ($partList as $part) {
                     if (!is_string($part) || $part === '') {
                         continue;
@@ -466,8 +566,23 @@ class DefaultRestorer implements Restorer
 
     private function hasValidCustomOrder(mixed $orderParam, EntityDefs $foreignEntityDefs): bool
     {
-        // Reject legacy raw SQL strings/keys; BaseQueryComposer interpolates them verbatim.
+        // Reject legacy raw SQL strings/keys and any unexpected custom order keys.
         if (!is_array($orderParam) || isset($orderParam['sql'])) {
+            return false;
+        }
+
+        foreach (array_keys($orderParam) as $key) {
+            if (!is_string($key) || !in_array($key, self::ALLOWED_ORDER_PARAM_KEYS, true)) {
+                return false;
+            }
+        }
+
+        // Reject INNER joins: BaseQueryComposer appends `foreign.deleted = 0` on INNER joins,
+        // which would silently drop soft-deleted children with NULL FKs or deleted join targets.
+        if (
+            array_key_exists('joins', $orderParam) &&
+            (!is_array($orderParam['joins']) || $orderParam['joins'] !== [])
+        ) {
             return false;
         }
 
@@ -508,12 +623,29 @@ class DefaultRestorer implements Restorer
             }
         }
 
+        if (array_key_exists('additionalSelect', $orderParam) && $orderParam['additionalSelect'] !== null) {
+            if (!is_array($orderParam['additionalSelect'])) {
+                return false;
+            }
+
+            foreach ($orderParam['additionalSelect'] as $selectExpr) {
+                if (
+                    !is_string($selectExpr) ||
+                    $selectExpr === '' ||
+                    trim($selectExpr) !== $selectExpr ||
+                    !$this->isValidOrderExpression($selectExpr, $foreignEntityDefs, $allowedJoinAliases, 0, false)
+                ) {
+                    return false;
+                }
+            }
+        }
+
         return true;
     }
 
     /**
-     * Extract validated join aliases declared by the custom order spec's leftJoins / joins.
-     * Returns null if any join definition is malformed or references an unjoinable/missing target.
+     * Extract validated join aliases declared by the custom order spec's leftJoins.
+     * Returns null if any join definition, ON condition, or option is malformed or unsafe.
      *
      * @param array<mixed, mixed> $orderParam
      * @return ?array<string, EntityDefs>
@@ -522,93 +654,352 @@ class DefaultRestorer implements Restorer
     {
         /** @var array<string, EntityDefs> $aliases */
         $aliases = [];
-        $defs = $this->entityManager->getDefs();
 
-        foreach (['leftJoins', 'joins'] as $joinKey) {
-            if (!array_key_exists($joinKey, $orderParam)) {
+        if (!array_key_exists('leftJoins', $orderParam) || $orderParam['leftJoins'] === null) {
+            return $aliases;
+        }
+
+        $joinList = $orderParam['leftJoins'];
+
+        if (!is_array($joinList)) {
+            return null;
+        }
+
+        $defs = $this->entityManager->getDefs();
+        $fromTable = $this->toDbName($foreignEntityDefs->getName());
+        /** @var array<string, true> $usedAliases */
+        $usedAliases = [strtolower($fromTable) => true];
+
+        foreach ($joinList as $join) {
+            if (is_string($join)) {
+                if ($join === '' || !$foreignEntityDefs->hasRelation($join)) {
+                    return null;
+                }
+
+                $relDefs = $foreignEntityDefs->getRelation($join);
+
+                if ($relDefs->getType() === Entity::BELONGS_TO_PARENT) {
+                    return null;
+                }
+
+                $lowerJoin = strtolower($join);
+
+                if (isset($usedAliases[$lowerJoin])) {
+                    return null;
+                }
+
+                if ($relDefs->getType() === Entity::MANY_MANY && isset($usedAliases[$lowerJoin . 'middle'])) {
+                    return null;
+                }
+
+                $targetType = $relDefs->tryGetForeignEntityType();
+                $targetEntityDefs = $targetType !== null ? $defs->tryGetEntity($targetType) : null;
+
+                if ($targetEntityDefs === null) {
+                    return null;
+                }
+
+                $usedAliases[$lowerJoin] = true;
+
+                if ($relDefs->getType() === Entity::MANY_MANY) {
+                    $usedAliases[$lowerJoin . 'middle'] = true;
+                }
+
+                $aliases[$join] = $targetEntityDefs;
+
                 continue;
             }
 
-            $joinList = $orderParam[$joinKey];
-
-            if (!is_array($joinList)) {
+            if (!is_array($join) || !isset($join[0]) || !is_string($join[0]) || $join[0] === '') {
                 return null;
             }
 
-            foreach ($joinList as $join) {
-                if (is_string($join)) {
-                    if ($join === '' || !$foreignEntityDefs->hasRelation($join)) {
-                        return null;
-                    }
+            if (array_key_exists(1, $join) && $join[1] !== null && !is_string($join[1])) {
+                return null;
+            }
 
-                    $relDefs = $foreignEntityDefs->getRelation($join);
-
-                    if ($relDefs->getType() === Entity::BELONGS_TO_PARENT) {
-                        return null;
-                    }
-
-                    $targetType = $relDefs->tryGetForeignEntityType();
-                    $targetEntityDefs = $targetType !== null ? $defs->tryGetEntity($targetType) : null;
-
-                    if ($targetEntityDefs === null) {
-                        return null;
-                    }
-
-                    $aliases[$join] = $targetEntityDefs;
-
-                    continue;
-                }
-
-                if (!is_array($join) || !isset($join[0]) || !is_string($join[0]) || $join[0] === '') {
+            if (array_key_exists(3, $join) && $join[3] !== null) {
+                if (!is_array($join[3])) {
                     return null;
                 }
 
-                if (isset($join[3]) && is_array($join[3]) && !empty($join[3]['onlyMiddle'])) {
+                foreach ($join[3] as $optKey => $optValue) {
+                    if ($optKey !== 'type' || ($optValue !== 'left' && $optValue !== JoinType::left)) {
+                        return null;
+                    }
+                }
+            }
+
+            $target = $join[0];
+            $alias = $join[1] ?? $target;
+
+            if (
+                !is_string($alias) ||
+                $alias === '' ||
+                preg_match('/^[A-Za-z][A-Za-z0-9_]*$/', $target) !== 1 ||
+                preg_match('/^[A-Za-z][A-Za-z0-9_]*$/', $alias) !== 1
+            ) {
+                return null;
+            }
+
+            $lowerAlias = strtolower($alias);
+
+            if (isset($usedAliases[$lowerAlias])) {
+                return null;
+            }
+
+            $relDefs = null;
+
+            if ($foreignEntityDefs->hasRelation($target)) {
+                $relDefs = $foreignEntityDefs->getRelation($target);
+
+                if ($relDefs->getType() === Entity::BELONGS_TO_PARENT) {
                     return null;
                 }
 
-                $target = $join[0];
-                $alias = $join[1] ?? $target;
-
-                if (
-                    !is_string($alias) ||
-                    $alias === '' ||
-                    preg_match('/^[A-Za-z][A-Za-z0-9_]*$/', $target) !== 1 ||
-                    preg_match('/^[A-Za-z][A-Za-z0-9_]*$/', $alias) !== 1
-                ) {
+                if ($relDefs->getType() === Entity::MANY_MANY && isset($usedAliases[$lowerAlias . 'middle'])) {
                     return null;
                 }
 
-                if ($foreignEntityDefs->hasRelation($target)) {
-                    $relDefs = $foreignEntityDefs->getRelation($target);
+                $targetType = $relDefs->tryGetForeignEntityType();
+                $targetEntityDefs = $targetType !== null ? $defs->tryGetEntity($targetType) : null;
 
-                    if ($relDefs->getType() === Entity::BELONGS_TO_PARENT) {
-                        return null;
-                    }
-
-                    $targetType = $relDefs->tryGetForeignEntityType();
-                    $targetEntityDefs = $targetType !== null ? $defs->tryGetEntity($targetType) : null;
-
-                    if ($targetEntityDefs === null) {
-                        return null;
-                    }
-
-                    $aliases[$alias] = $targetEntityDefs;
-
-                    continue;
+                if ($targetEntityDefs === null) {
+                    return null;
                 }
-
+            } else {
                 $targetEntityDefs = $defs->tryGetEntity($target);
 
                 if ($targetEntityDefs === null) {
                     return null;
                 }
 
-                $aliases[$alias] = $targetEntityDefs;
+                // Direct entity LEFT JOIN without ON condition produces invalid SQL.
+                if (!array_key_exists(2, $join) || !is_array($join[2]) || $join[2] === []) {
+                    return null;
+                }
             }
+
+            $isManyMany = $relDefs !== null && $relDefs->getType() === Entity::MANY_MANY;
+
+            if (array_key_exists(2, $join) && $join[2] !== null) {
+                if (!is_array($join[2])) {
+                    return null;
+                }
+
+                $conditionAliases = $aliases;
+                $conditionAliases[$fromTable] = $foreignEntityDefs;
+
+                // MANY_MANY appends join[2] conditions to the middle join BEFORE the distant table
+                // alias is introduced, so only the middle alias (not the distant alias) is in scope.
+                if (!$isManyMany) {
+                    $conditionAliases[$alias] = $targetEntityDefs;
+                } else {
+                    $relationName = $relDefs->getParam('relationName');
+
+                    if (is_string($relationName) && $relationName !== '') {
+                        $middleDefs = $defs->tryGetEntity(ucfirst($relationName));
+
+                        if ($middleDefs !== null) {
+                            $conditionAliases[$alias . 'Middle'] = $middleDefs;
+                        }
+                    }
+                }
+
+                if (
+                    !$this->isValidJoinConditionMap(
+                        $join[2],
+                        $foreignEntityDefs,
+                        $targetEntityDefs,
+                        $relDefs,
+                        $conditionAliases,
+                        0,
+                    )
+                ) {
+                    return null;
+                }
+            }
+
+            $usedAliases[$lowerAlias] = true;
+
+            if ($isManyMany) {
+                $usedAliases[$lowerAlias . 'middle'] = true;
+            }
+
+            $aliases[$alias] = $targetEntityDefs;
         }
 
         return $aliases;
+    }
+
+    private function toDbName(string $name): string
+    {
+        if ($name === '') {
+            return '';
+        }
+
+        $name[0] = strtolower($name[0]);
+
+        /** @var string $dbName */
+        $dbName = preg_replace_callback(
+            '/([A-Z])/',
+            static fn (array $matches): string => '_' . strtolower($matches[1]),
+            $name
+        );
+
+        return $dbName;
+    }
+
+    /**
+     * @param array<mixed, mixed> $conditions
+     * @param array<string, EntityDefs> $conditionAliases
+     */
+    private function isValidJoinConditionMap(
+        array $conditions,
+        EntityDefs $foreignEntityDefs,
+        EntityDefs $targetEntityDefs,
+        ?RelationDefs $relDefs,
+        array $conditionAliases,
+        int $depth,
+    ): bool {
+        if ($depth > self::MAX_ORDER_EXPRESSION_DEPTH) {
+            return false;
+        }
+
+        foreach ($conditions as $leftKey => $right) {
+            if (is_int($leftKey) || $leftKey === 'AND' || $leftKey === 'OR' || $leftKey === 'NOT') {
+                if (!is_array($right) || $right === []) {
+                    return false;
+                }
+
+                if (
+                    !$this->isValidJoinConditionMap(
+                        $right,
+                        $foreignEntityDefs,
+                        $targetEntityDefs,
+                        $relDefs,
+                        $conditionAliases,
+                        $depth + 1,
+                    )
+                ) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($leftKey === '' || trim($leftKey) !== $leftKey || $leftKey === 'EXISTS') {
+                return false;
+            }
+
+            $isNotValue = str_ends_with($leftKey, ':');
+            $rawLeft = $isNotValue ? substr($leftKey, 0, -1) : $leftKey;
+            [$leftExpr, $operatorOrm] = QueryComposerUtil::splitWhereKey($rawLeft);
+
+            if (
+                $leftExpr === '' ||
+                !in_array($operatorOrm, self::ALLOWED_JOIN_CONDITION_OPERATORS, true)
+            ) {
+                return false;
+            }
+
+            if (QueryComposerUtil::isComplexExpression($leftExpr)) {
+                if (
+                    !$this->isValidOrderExpression(
+                        $leftExpr,
+                        $foreignEntityDefs,
+                        $conditionAliases,
+                        $depth + 1,
+                        false,
+                    )
+                ) {
+                    return false;
+                }
+            } elseif ($relDefs !== null && $relDefs->getType() === Entity::MANY_MANY) {
+                if (!$this->isValidManyManyMiddleColumn($relDefs, $leftExpr)) {
+                    return false;
+                }
+            } elseif (!$this->isValidStorableDbAttribute($targetEntityDefs, $leftExpr)) {
+                return false;
+            }
+
+            if ($isNotValue) {
+                if (
+                    !is_string($right) ||
+                    $right === '' ||
+                    !$this->isValidOrderExpression(
+                        $right,
+                        $foreignEntityDefs,
+                        $conditionAliases,
+                        $depth + 1,
+                        false,
+                    )
+                ) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (is_array($right)) {
+                if ($operatorOrm !== '=' && $operatorOrm !== '!=') {
+                    return false;
+                }
+
+                foreach ($right as $item) {
+                    if (!is_string($item) && !is_int($item) && !is_float($item) && !is_bool($item)) {
+                        return false;
+                    }
+                }
+
+                continue;
+            }
+
+            if ($right === null) {
+                if ($operatorOrm !== '=' && $operatorOrm !== '!=') {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (!is_string($right) && !is_int($right) && !is_float($right) && !is_bool($right)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function isValidManyManyMiddleColumn(RelationDefs $relDefs, string $column): bool
+    {
+        if ($column === Attribute::ID || $column === Attribute::DELETED) {
+            return true;
+        }
+
+        $midKeys = $relDefs->getParam('midKeys');
+
+        if (is_array($midKeys) && in_array($column, $midKeys, true)) {
+            return true;
+        }
+
+        $additionalColumns = $relDefs->getParam('additionalColumns');
+
+        if (is_array($additionalColumns) && array_key_exists($column, $additionalColumns)) {
+            return true;
+        }
+
+        $relationName = $relDefs->getParam('relationName');
+
+        if (is_string($relationName) && $relationName !== '') {
+            $middleDefs = $this->entityManager->getDefs()->tryGetEntity(ucfirst($relationName));
+
+            if ($middleDefs !== null && $this->isValidStorableDbAttribute($middleDefs, $column)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -665,8 +1056,8 @@ class DefaultRestorer implements Restorer
 
             $args = QueryComposerUtil::parseArgumentListFromFunctionContent($inner);
 
-            if ($args === []) {
-                return $function === 'NOW';
+            if (!$this->hasValidOrmFunctionArgs($function, $args)) {
+                return false;
             }
 
             foreach ($args as $arg) {
@@ -695,6 +1086,78 @@ class DefaultRestorer implements Restorer
         return $this->isValidStorableDbAttribute($foreignEntityDefs, $expr);
     }
 
+    /**
+     * @param string[] $args
+     */
+    private function hasValidOrmFunctionArgs(string $function, array $args): bool
+    {
+        $upper = strtoupper($function);
+        $argCount = count($args);
+
+        if ($upper === 'NOW') {
+            return $argCount === 0;
+        }
+
+        if ($argCount === 0) {
+            return false;
+        }
+
+        if (in_array($upper, self::EXACT_ONE_ARG_ORM_FUNCTIONS, true)) {
+            if ($argCount !== 1) {
+                return false;
+            }
+
+            if ($upper === 'CURRENCY_RATE') {
+                return QueryComposerUtil::isArgumentString(trim($args[0]));
+            }
+
+            return true;
+        }
+
+        if (in_array($upper, self::EXACT_TWO_ARG_ORM_FUNCTIONS, true) && $argCount !== 2) {
+            return false;
+        }
+
+        if (in_array($upper, self::EXACT_THREE_ARG_ORM_FUNCTIONS, true) && $argCount !== 3) {
+            return false;
+        }
+
+        if (
+            (
+                in_array($upper, Functions::COMPARISON_FUNCTION_LIST, true) ||
+                in_array($upper, Functions::MATH_OPERATION_FUNCTION_LIST, true) ||
+                in_array($upper, self::MIN_TWO_ARG_ORM_FUNCTIONS, true)
+            ) &&
+            $argCount < 2
+        ) {
+            return false;
+        }
+
+        if (in_array($upper, self::MIN_THREE_ARG_ORM_FUNCTIONS, true) && $argCount < 3) {
+            return false;
+        }
+
+        if ($upper === 'TZ') {
+            $offsetRaw = trim($args[1]);
+
+            if (str_starts_with($offsetRaw, '\'') && str_ends_with($offsetRaw, '\'') && strlen($offsetRaw) >= 2) {
+                $offsetRaw = substr($offsetRaw, 1, -1);
+            }
+
+            if (!is_numeric($offsetRaw)) {
+                return false;
+            }
+
+            $offset = (float) $offsetRaw;
+
+            if (!is_finite($offset) || abs($offset) > 24) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private function isValidStorableDbAttribute(EntityDefs $entityDefs, string $attribute): bool
     {
         $attrDefs = $entityDefs->tryGetAttribute($attribute);
@@ -702,11 +1165,17 @@ class DefaultRestorer implements Restorer
         return $attrDefs !== null &&
             !$attrDefs->isNotStorable() &&
             $attrDefs->getType() !== AttributeType::FOREIGN &&
-            $this->isDbSourceAttribute($attrDefs);
+            $this->isDbSourceAttribute($attrDefs) &&
+            empty($attrDefs->getParam('select')) &&
+            empty($attrDefs->getParam('selectForeign'));
     }
 
     private function isAllowedOrmFunction(string $function): bool
     {
+        if (in_array(strtoupper($function), self::DISALLOWED_ORDER_FUNCTIONS, true)) {
+            return false;
+        }
+
         if (
             in_array($function, Functions::FUNCTION_LIST, true) ||
             in_array($function, self::EXTRA_ORM_FUNCTIONS, true)
@@ -714,22 +1183,41 @@ class DefaultRestorer implements Restorer
             return true;
         }
 
-        $platforms = $this->metadata->get(['app', 'orm', 'platforms']);
+        $platform = $this->resolveCurrentOrmPlatform();
 
-        if (is_array($platforms)) {
-            foreach ($platforms as $platformConfig) {
-                if (
-                    is_array($platformConfig) &&
-                    isset($platformConfig['functionConverterClassNameMap']) &&
-                    is_array($platformConfig['functionConverterClassNameMap']) &&
-                    array_key_exists($function, $platformConfig['functionConverterClassNameMap'])
-                ) {
-                    return true;
-                }
-            }
+        if ($platform === null) {
+            return false;
         }
 
-        return false;
+        $platformMap = $this->metadata->get(['app', 'orm', 'platforms', $platform, 'functionConverterClassNameMap']);
+
+        if (is_array($platformMap) && array_key_exists($function, $platformMap)) {
+            return true;
+        }
+
+        $legacyMap = $this->metadata->get(['app', 'orm', 'functionConverterClassNameMap_' . $platform]);
+
+        return is_array($legacyMap) && array_key_exists($function, $legacyMap);
+    }
+
+    private function resolveCurrentOrmPlatform(): ?string
+    {
+        try {
+            $pdo = $this->entityManager->getPDO();
+            $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+        } catch (Throwable) {
+            return null;
+        }
+
+        if (!is_string($driver) || $driver === '') {
+            return null;
+        }
+
+        return match (strtolower($driver)) {
+            'mysql' => 'Mysql',
+            'pgsql' => 'Postgresql',
+            default => ucfirst(strtolower($driver)),
+        };
     }
 
     private function hasBalancedParentheses(string $content): bool

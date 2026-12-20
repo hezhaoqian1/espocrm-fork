@@ -957,11 +957,21 @@ class QueryHelper implements
                 ($this->metadata?->get(['selectDefs', Note::ENTITY_TYPE, 'boolFilterClassNameMap', $filterName]) ?: null) ??
                 ($this->metadata?->get(['app', 'select', 'boolFilterClassNameMap', $filterName]) ?: null);
 
-            if (
-                is_string($mappedClass) &&
-                in_array(strtolower(ltrim($mappedClass, '\\')), $guardedClasses, true)
-            ) {
-                return true;
+            if (is_string($mappedClass)) {
+                $normalizedClass = ltrim($mappedClass, '\\');
+
+                if (
+                    in_array(strtolower($normalizedClass), $guardedClasses, true) ||
+                    (
+                        class_exists($normalizedClass) &&
+                        (
+                            is_a($normalizedClass, \Espo\Classes\Select\Note\BoolFilters\SkipOwn::class, true) ||
+                            is_a($normalizedClass, \Espo\Core\Select\Bool\Filters\OnlyMy::class, true)
+                        )
+                    )
+                ) {
+                    return true;
+                }
             }
         }
 

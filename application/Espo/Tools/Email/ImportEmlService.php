@@ -268,7 +268,12 @@ class ImportEmlService implements AclManagerAware
             'parentId',
             'relatedType',
             'relatedId',
+            'field',
             'createdById',
+            'storage',
+            'storageFilePath',
+            'sourceId',
+            'type',
         ];
         $isPartial = $attachment->isPartiallyLoaded();
         $missing = false;

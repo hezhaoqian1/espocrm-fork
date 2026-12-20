@@ -889,7 +889,11 @@ class Wave226aImportEmlImporterRestorerTest extends TestCase
             ],
             'relations' => [
                 'parent' => ['type' => Entity::BELONGS_TO, 'entity' => 'ParentRec'],
-                'emailAddresses' => ['type' => Entity::MANY_MANY, 'entity' => 'EmailAddress'],
+                'emailAddresses' => [
+                    'type' => Entity::MANY_MANY,
+                    'entity' => 'EmailAddress',
+                    'additionalColumns' => ['primary' => ['type' => AttributeType::BOOL]],
+                ],
             ],
         ], 'RichOrderItem');
 
@@ -1191,6 +1195,104 @@ class Wave226aImportEmlImporterRestorerTest extends TestCase
             1,
             $subclassCalled,
             'R1-MEDIUM #6: Subclass of DefaultRestorer overriding restore() must not be bypassed.'
+        );
+
+        // QA LOW-2: Mutual cycle (CycleA -> CycleB -> CycleA) via custom Restorer intermediary must
+        // terminate cleanly via inProgress guard, AND nested exception must roll back visited snapshot!
+        $cycleADefs = EntityDefs::fromRaw([
+            'attributes' => [Attribute::ID => ['type' => Entity::ID], Attribute::DELETED => ['type' => Entity::BOOL], Field::MODIFIED_AT => ['type' => Entity::DATETIME]],
+            'relations' => [
+                'bs' => ['type' => Entity::HAS_MANY, 'entity' => 'CycleB', 'foreign' => 'a', 'cascadeRemoval' => true],
+                'a' => ['type' => Entity::BELONGS_TO, 'entity' => 'CycleB'],
+            ],
+        ], 'CycleA');
+        $cycleBDefs = EntityDefs::fromRaw([
+            'attributes' => [Attribute::ID => ['type' => Entity::ID], Attribute::DELETED => ['type' => Entity::BOOL], Field::MODIFIED_AT => ['type' => Entity::DATETIME]],
+            'relations' => [
+                'a' => ['type' => Entity::BELONGS_TO, 'entity' => 'CycleA'],
+                'as' => ['type' => Entity::HAS_MANY, 'entity' => 'CycleA', 'foreign' => 'a', 'cascadeRemoval' => true],
+            ],
+        ], 'CycleB');
+
+        $cycleDefs = $this->createMock(Defs::class);
+        $cycleDefs->method('getEntity')->willReturnCallback(
+            static fn (string $t): EntityDefs => $t === 'CycleA' ? $cycleADefs : $cycleBDefs
+        );
+        $cycleDefs->method('tryGetEntity')->willReturnCallback(
+            static fn (string $t): ?EntityDefs => match ($t) {
+                'CycleA' => $cycleADefs,
+                'CycleB' => $cycleBDefs,
+                default => null,
+            }
+        );
+
+        $cycleLog = [];
+        $failBOnce = true;
+        $cycleTx = $this->createMock(TransactionManager::class);
+        $cycleTx->method('run')->willReturnCallback(static fn (Closure $fn) => $fn());
+
+        $cycleEm = $this->createMock(EntityManager::class);
+        $cycleEm->method('getTransactionManager')->willReturn($cycleTx);
+        $cycleEm->method('getDefs')->willReturn($cycleDefs);
+        $cycleEm->method('getRDBRepository')->willReturnCallback(
+            function (string $t) use (&$cycleLog, &$failBOnce): RDBRepository {
+                $r = $this->createMock(RDBRepository::class);
+                $r->method('restoreDeleted')->willReturnCallback(
+                    static function (string $id) use ($t, &$cycleLog, &$failBOnce): void {
+                        $cycleLog[] = "$t:$id";
+                        if ($t === 'CycleB' && $failBOnce) {
+                            $failBOnce = false;
+                            throw new RuntimeException('Simulated nested savepoint rollback');
+                        }
+                    }
+                );
+
+                return $r;
+            }
+        );
+        $cycleEm->method('getRelation')->willReturnCallback(
+            function (Entity $p, string $link) use ($makeEntity): RDBRelation {
+                $items = match ([$p->getEntityType(), $link]) {
+                    ['CycleA', 'bs'] => [$makeEntity('CycleB', 'b-1')],
+                    ['CycleB', 'as'] => [$makeEntity('CycleA', 'a-1')], // mutual back-edge!
+                    default => [],
+                };
+                $sb = $this->createMock(RDBRelationSelectBuilder::class);
+                $sb->method('sth')->willReturnSelf();
+                $sb->method('where')->willReturnSelf();
+                $sb->method('find')->willReturn(new EntityCollection($items));
+                $rel = $this->createMock(RDBRelation::class);
+                $rel->method('clone')->willReturn($sb);
+
+                return $rel;
+            }
+        );
+
+        $cycleRf = $this->createMock(RestorerFactory::class);
+        $cycleRestorerA = new DefaultRestorer($cycleEm, $metadata, $cycleRf);
+        $cycleRestorerBInner = new DefaultRestorer($cycleEm, $metadata, $cycleRf);
+        $cycleRestorerB = new class ($cycleRestorerBInner) implements Restorer {
+            public function __construct(private DefaultRestorer $inner) {}
+
+            public function restore(Entity $entity): void
+            {
+                try {
+                    $this->inner->restore($entity);
+                } catch (RuntimeException) {
+                    // Caller swallows nested failure and retries CycleB inside same outer restore!
+                    $this->inner->restore($entity);
+                }
+            }
+        };
+        $cycleRf->method('create')->willReturnCallback(
+            static fn (string $t): Restorer => $t === 'CycleB' ? $cycleRestorerB : $cycleRestorerA
+        );
+
+        $cycleRestorerA->restore($makeEntity('CycleA', 'a-1'));
+        $this->assertSame(
+            ['CycleA:a-1', 'CycleB:b-1', 'CycleB:b-1'],
+            $cycleLog,
+            'QA LOW-2: Nested exception must restore visited snapshot (allowing CycleB retry) AND inProgress guard must break mutual CycleB->CycleA recursion.'
         );
     }
 

@@ -189,7 +189,7 @@ class EspoUploadDir implements Storage, Local
      */
     private function publishExclusive(string $tmpPath, string $filePath): void
     {
-        if (@link($tmpPath, $filePath)) {
+        if ($this->createHardLink($tmpPath, $filePath)) {
             @unlink($tmpPath);
 
             return;
@@ -197,7 +197,7 @@ class EspoUploadDir implements Storage, Local
 
         clearstatcache(true, $filePath);
 
-        if (file_exists($filePath)) {
+        if (file_exists($filePath) || is_link($filePath)) {
             throw new Conflict("Attachment with this ID already exists.");
         }
 
@@ -207,7 +207,7 @@ class EspoUploadDir implements Storage, Local
         if ($destFp === false) {
             clearstatcache(true, $filePath);
 
-            if (file_exists($filePath)) {
+            if (file_exists($filePath) || is_link($filePath)) {
                 throw new Conflict("Attachment with this ID already exists.");
             }
 
@@ -247,6 +247,11 @@ class EspoUploadDir implements Storage, Local
         @unlink($tmpPath);
     }
 
+    protected function createHardLink(string $tmpPath, string $filePath): bool
+    {
+        return @link($tmpPath, $filePath);
+    }
+
     public function getLocalFilePath(Attachment $attachment): string
     {
         return $this->getFilePath($attachment);
@@ -254,10 +259,23 @@ class EspoUploadDir implements Storage, Local
 
     /**
      * @return string
+     * @throws FileError
      */
     protected function getFilePath(Attachment $attachment)
     {
         $sourceId = $attachment->getSourceId();
+
+        if (
+            $sourceId === '' ||
+            $sourceId === '.' ||
+            $sourceId === '..' ||
+            str_contains($sourceId, '/') ||
+            str_contains($sourceId, '\\') ||
+            str_contains($sourceId, "\0")
+        ) {
+            throw new FileError("Invalid attachment source ID.");
+        }
+
         $file = basename($sourceId);
 
         return 'data/upload/' . $file;
