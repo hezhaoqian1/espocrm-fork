@@ -3770,6 +3770,7 @@ $saveVcFailureArtifacts = {
 }
 
 $overallPass = $false
+$liveBuildLock = $null
 
 try {
     $extraPhpArgs = @(Get-QaPhpDisableShellExecArgs -Toolchain $toolchain)
@@ -3878,11 +3879,12 @@ try {
         Write-VcLog "Live-HEAD bug repro checks queued: $($effectiveLiveBugIds -join ', ')" 'Cyan'
     }
 
-    # 2. Recover any leftover HEAD backup, prepare clean HEAD build package, and isolate MariaDB 3307
+    # 2. Acquire cross-process live-build lock, recover any leftover HEAD backup, prepare clean HEAD build package, and isolate MariaDB 3307
     $espoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
     $liveBuildDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion"
     $headBackupDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion.qa-head-backup-$runId"
 
+    $liveBuildLock = Enter-QaLiveBuildLock -RepoRoot $repoRoot -EspoVersion $espoVersion -CallerName 'verify-change.ps1' -RunId $runId
     $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $espoVersion
     if ($recovery.Recovered) {
         Write-VcLog "[RECOVERY] Restored interrupted HEAD backup '$($recovery.RestoredFrom)' into '$liveBuildDir'." 'Yellow'
@@ -5178,6 +5180,10 @@ finally {
             try { Remove-QaDirectorySafe -Path $tmpDir }
             catch { Write-VcLog "[WARN] Failed removing temp dir '$tmpDir': $($_.Exception.Message)" 'Yellow' }
         }
+    }
+    if ($null -ne $liveBuildLock) {
+        Exit-QaLiveBuildLock -LockHandle $liveBuildLock
+        $liveBuildLock = $null
     }
     try {
         $env:PATH = $origPath

@@ -240,7 +240,7 @@ else {
             if (-not $Obj.PSObject.Properties['ok'] -or ($Obj.ok -isnot [bool])) {
                 return $false
             }
-            if (-not $Obj.PSObject.Properties['checks'] -or $null -eq $Obj.checks -or ($Obj.checks -isnot [System.Array])) {
+            if (-not $Obj.PSObject.Properties['checks'] -or $null -eq $Obj.checks -or ($Obj.checks -isnot [System.Array]) -or ($Obj.checks.Count -eq 0)) {
                 return $false
             }
             if ($Obj.PSObject.Properties['phpVersion']) {

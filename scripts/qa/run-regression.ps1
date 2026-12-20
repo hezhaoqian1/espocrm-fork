@@ -636,15 +636,21 @@ function Invoke-QaHttpProbe {
         }
         $ok = $statusOk -and [string]::IsNullOrWhiteSpace($bodyError)
 
+        $probeSecretsVar = Get-Variable -Scope Script -Name 'qaRedactionSecrets' -ErrorAction SilentlyContinue
+        $probeSecrets = if ($null -ne $probeSecretsVar -and $null -ne $probeSecretsVar.Value) { @($probeSecretsVar.Value) } else { @() }
+        $safeBodyFull = Protect-QaSecretText -Text $body -Secrets $probeSecrets
+        $safeBodySample = if ($safeBodyFull.Length -gt 300) { $safeBodyFull.Substring(0, 300) } else { $safeBodyFull }
+        $safeBodyError = Protect-QaSecretText -Text $bodyError -Secrets $probeSecrets
+
         return [PSCustomObject]@{
             name        = $Name
-            url         = $Url
+            url         = (Protect-QaSecretText -Text $Url -Secrets $probeSecrets)
             statusCode  = $code
             expected    = ($ExpectedStatusCodes -join '/')
             contentType = $contentType
             ok          = $ok
-            bodyError   = $bodyError
-            bodySample  = if ($body.Length -gt 300) { $body.Substring(0, 300) } else { $body }
+            bodyError   = $safeBodyError
+            bodySample  = $safeBodySample
         }
     }
     finally {
@@ -764,12 +770,14 @@ if ($SkipBuild) { $commandSummary += ' -SkipBuild' }
 
 $smokeDir = ''
 $smokeDirCreated = $false
+$liveBuildLock = $null
 
 try {
     Write-QaLog "Starting EspoCRM QA regression pipeline (RunId=$runId, Suite=$Suite, Workers=$Workers, Repeat=$Repeat)" 'Cyan'
 
-    # Unconditionally recover any leftover HEAD backup from a killed verify-repro/verify-change run (even with -SkipBuild)
+    # Acquire cross-process live-build lock & unconditionally recover any leftover HEAD backup (even with -SkipBuild)
     $espoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
+    $liveBuildLock = Enter-QaLiveBuildLock -RepoRoot $repoRoot -EspoVersion $espoVersion -CallerName 'run-regression.ps1' -RunId $runId
     $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $espoVersion
     if ($recovery.Recovered) {
         Write-QaLog "[RECOVERY] Restored interrupted HEAD backup '$($recovery.RestoredFrom)' into build/EspoCRM-$espoVersion." 'Yellow'
@@ -1501,8 +1509,17 @@ function Clear-QaSingleWorkerNonDbEnv {
                     $workerTimingsDesc.Add("w$($spec.Index)=${wSec}s")
                     $workerExitCodes.Add([int]$ws.ExitCode)
 
-                    $wStdoutText = if (Test-Path -LiteralPath $spec.StdoutLog -PathType Leaf) { Get-Content -LiteralPath $spec.StdoutLog -Raw -Encoding UTF8 -ErrorAction SilentlyContinue } else { '' }
-                    $wStderrText = if (Test-Path -LiteralPath $spec.StderrLog -PathType Leaf) { Get-Content -LiteralPath $spec.StderrLog -Raw -Encoding UTF8 -ErrorAction SilentlyContinue } else { '' }
+                    $wRedSecrets = @($script:qaRedactionSecrets)
+                    $wStdoutRaw = if (Test-Path -LiteralPath $spec.StdoutLog -PathType Leaf) { Get-Content -LiteralPath $spec.StdoutLog -Raw -Encoding UTF8 -ErrorAction SilentlyContinue } else { '' }
+                    $wStderrRaw = if (Test-Path -LiteralPath $spec.StderrLog -PathType Leaf) { Get-Content -LiteralPath $spec.StderrLog -Raw -Encoding UTF8 -ErrorAction SilentlyContinue } else { '' }
+                    $wStdoutText = Protect-QaSecretText -Text ([string]$wStdoutRaw) -Secrets $wRedSecrets
+                    $wStderrText = Protect-QaSecretText -Text ([string]$wStderrRaw) -Secrets $wRedSecrets
+                    if (Test-Path -LiteralPath $spec.StdoutLog -PathType Leaf) {
+                        [System.IO.File]::WriteAllText($spec.StdoutLog, $wStdoutText, [System.Text.UTF8Encoding]::new($false))
+                    }
+                    if (Test-Path -LiteralPath $spec.StderrLog -PathType Leaf) {
+                        [System.IO.File]::WriteAllText($spec.StderrLog, $wStderrText, [System.Text.UTF8Encoding]::new($false))
+                    }
                     Add-Content -LiteralPath $consoleLogPath -Value "`n--- Worker [$($spec.Label)] stdout (exit=$($ws.ExitCode), elapsed=${wSec}s) ---`n$wStdoutText" -Encoding UTF8
                     if (-not [string]::IsNullOrWhiteSpace($wStderrText)) {
                         Add-Content -LiteralPath $consoleLogPath -Value "`n--- Worker [$($spec.Label)] stderr ---`n$wStderrText" -Encoding UTF8
@@ -1702,7 +1719,12 @@ function Clear-QaSingleWorkerNonDbEnv {
                     $env:TMP = $singleTmpDir
                     $env:TMPDIR = $singleTmpDir
                     $PSNativeCommandUseErrorActionPreference = $false
-                    & $toolchain.PhpBin @phpunitArgs 2>&1 | Tee-Object -FilePath $consoleLogPath -Append
+                    $singleRedSecrets = @($script:qaRedactionSecrets)
+                    & $toolchain.PhpBin @phpunitArgs 2>&1 | ForEach-Object {
+                        $safeLine = Protect-QaSecretText -Text $_.ToString() -Secrets $singleRedSecrets
+                        Write-Host $safeLine
+                        Add-Content -LiteralPath $consoleLogPath -Value $safeLine -Encoding UTF8
+                    }
                     $puExit = $LASTEXITCODE
                 }
                 finally {
@@ -1971,6 +1993,11 @@ finally {
         }
     }
 
+    if ($null -ne $liveBuildLock) {
+        Exit-QaLiveBuildLock -LockHandle $liveBuildLock
+        $liveBuildLock = $null
+    }
+
     # Restore process environment variables
     foreach ($k in $envKeysToSave) {
         [Environment]::SetEnvironmentVariable($k, $savedEnv[$k], 'Process')
@@ -1992,6 +2019,7 @@ if ($junitFiles.Count -gt 0 -or (Test-Path -LiteralPath $installSmokeJsonPath -P
         ArtifactDir      = $artifactDir
         Workers          = $Workers
         WallClockSeconds = $wallClockTotalSec
+        RedactSecrets    = @($script:qaRedactionSecrets)
     }
     if (Test-Path -LiteralPath $installSmokeJsonPath -PathType Leaf) {
         $reportArgs['InstallSmokeJson'] = $installSmokeJsonPath

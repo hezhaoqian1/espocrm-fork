@@ -728,6 +728,8 @@ function Invoke-QaExternalCleanup {
     }
 }
 
+$liveBuildLock = $null
+
 try {
     if ($isSelfHosted) {
         New-Item -ItemType Directory -Path $runLogDir -Force | Out-Null
@@ -737,8 +739,9 @@ try {
     }
 
     if ($isSelfHosted) {
-        # Recover any leftover HEAD backup from a killed verify-repro/verify-change run (only in self-hosted mode so -BaseUrl never mutates local build/)
+        # Acquire cross-process live-build lock & recover any leftover HEAD backup (only in self-hosted mode so -BaseUrl never mutates local build/)
         $startupEspoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
+        $liveBuildLock = Enter-QaLiveBuildLock -RepoRoot $repoRoot -EspoVersion $startupEspoVersion -CallerName 'http-smoke.ps1' -RunId $runId
         $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $startupEspoVersion
         if ($recovery.Recovered) {
             Write-QaSmokeLog "[RECOVERY] Restored interrupted HEAD backup '$($recovery.RestoredFrom)' into build/EspoCRM-$startupEspoVersion." 'Yellow'
@@ -2242,6 +2245,11 @@ finally {
     }
     if ($isSelfHosted -and (Get-Variable -Name 'installTmpDir' -ErrorAction SilentlyContinue) -and -not [string]::IsNullOrWhiteSpace($installTmpDir) -and (Test-Path -LiteralPath $installTmpDir)) {
         try { Remove-QaDirectorySafe -Path $installTmpDir } catch { }
+    }
+
+    if ($null -ne $liveBuildLock) {
+        Exit-QaLiveBuildLock -LockHandle $liveBuildLock
+        $liveBuildLock = $null
     }
 
     # 5. Always restore process environment variables.

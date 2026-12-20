@@ -2947,6 +2947,65 @@ function Test-QaBuildPackageStale {
     return $false
 }
 
+function Enter-QaLiveBuildLock {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$EspoVersion,
+        [string]$CallerName = 'QA script',
+        [string]$RunId = ''
+    )
+
+    $lockPath = Join-Path $RepoRoot "build\.qa-live-build-$EspoVersion.lock"
+    $lockParent = Split-Path -Parent $lockPath
+    if (-not [string]::IsNullOrWhiteSpace($lockParent) -and -not (Test-Path -LiteralPath $lockParent -PathType Container)) {
+        New-Item -ItemType Directory -Path $lockParent -Force | Out-Null
+    }
+
+    $stream = $null
+    try {
+        $stream = [System.IO.File]::Open(
+            $lockPath,
+            [System.IO.FileMode]::OpenOrCreate,
+            [System.IO.FileAccess]::ReadWrite,
+            [System.IO.FileShare]::None
+        )
+        $lockBytes = [System.Text.Encoding]::UTF8.GetBytes("pid=$PID caller=$CallerName runId=$RunId`n")
+        $stream.SetLength(0)
+        $stream.Write($lockBytes, 0, $lockBytes.Length)
+        $stream.Flush()
+    }
+    catch {
+        if ($null -ne $stream) {
+            try { $stream.Dispose() } catch {}
+        }
+        throw "Another QA process holds the live build lock '$lockPath'. Wait for it to finish before running $CallerName ($($_.Exception.Message))."
+    }
+
+    return [PSCustomObject]@{
+        LockPath = $lockPath
+        Stream   = $stream
+    }
+}
+
+function Exit-QaLiveBuildLock {
+    param(
+        [AllowNull()]$LockHandle
+    )
+
+    if ($null -eq $LockHandle) {
+        return
+    }
+    $stream = if ($LockHandle.PSObject.Properties['Stream']) { $LockHandle.Stream } else { $null }
+    $lockPath = if ($LockHandle.PSObject.Properties['LockPath']) { [string]$LockHandle.LockPath } else { '' }
+    if ($null -ne $stream) {
+        try { $stream.Dispose() } catch {}
+        $LockHandle.Stream = $null
+    }
+    if (-not [string]::IsNullOrWhiteSpace($lockPath) -and (Test-Path -LiteralPath $lockPath -PathType Leaf)) {
+        try { Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue } catch {}
+    }
+}
+
 function Restore-QaInterruptedHeadBackup {
     param(
         [Parameter(Mandatory = $true)][string]$RepoRoot,

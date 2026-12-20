@@ -528,20 +528,48 @@ if ($realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
         if ($deniedIntegRelMap !== []) {
             /** @var array<string, bool> $mc */
             $mc = $missingClassesProp->getValue($loader);
+            $isWinFsInteg = DIRECTORY_SEPARATOR === '\\';
+            $realRepoIntegDir = realpath($repoIntegDir) ?: $repoIntegDir;
+            $realRepoIntegNorm = rtrim(str_replace('\\', '/', $realRepoIntegDir), '/');
+            $realRepoIntegCmp = $isWinFsInteg ? strtolower($realRepoIntegNorm) : $realRepoIntegNorm;
+            $realRepoIntegPrefixCmp = $realRepoIntegCmp . '/';
+
             foreach ($deniedIntegFileMap as $origRel) {
-                $deniedClass = 'tests\\integration\\' . str_replace('/', '\\', substr($origRel, 0, -4));
-                $overrideCand = $realOverrideIntegDir !== null
-                    ? $realOverrideIntegDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $origRel)
-                    : null;
-                if ($overrideCand === null || !is_file($overrideCand)) {
-                    $mc[$deniedClass] = true;
+                $candidateRels = [$origRel];
+                $repoCandPath = $repoIntegDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $origRel);
+                $realRepoCand = is_file($repoCandPath) ? realpath($repoCandPath) : false;
+                if ($realRepoCand !== false) {
+                    $realCandNorm = str_replace('\\', '/', $realRepoCand);
+                    $realCandCmp = $isWinFsInteg ? strtolower($realCandNorm) : $realCandNorm;
+                    if (str_starts_with($realCandCmp, $realRepoIntegPrefixCmp)) {
+                        $canonRel = substr($realCandNorm, strlen($realRepoIntegNorm) + 1);
+                        if ($canonRel !== '' && str_ends_with(strtolower($canonRel), '.php') && $canonRel !== $origRel) {
+                            $candidateRels[] = $canonRel;
+                        }
+                    }
+                }
+                foreach ($candidateRels as $relEntry) {
+                    $overrideCand = $realOverrideIntegDir !== null
+                        ? $realOverrideIntegDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relEntry)
+                        : null;
+                    if ($overrideCand === null || !is_file($overrideCand)) {
+                        $deniedClass = 'tests\\integration\\' . str_replace('/', '\\', substr($relEntry, 0, -4));
+                        $mc[$deniedClass] = true;
+                    }
                 }
             }
-            $realRepoIntegDir = realpath($repoIntegDir) ?: $repoIntegDir;
             foreach ($deniedIntegDirPrefixes as $origDir) {
                 $scanDir = $repoIntegDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $origDir);
                 $realScanDir = is_dir($scanDir) ? realpath($scanDir) : false;
                 if ($realScanDir === false || !is_dir($realScanDir)) {
+                    continue;
+                }
+                $realScanNorm = rtrim(str_replace('\\', '/', $realScanDir), '/');
+                $realScanCmp = $isWinFsInteg ? strtolower($realScanNorm) : $realScanNorm;
+                if (
+                    $realScanCmp !== $realRepoIntegCmp
+                    && !str_starts_with($realScanCmp, $realRepoIntegPrefixCmp)
+                ) {
                     continue;
                 }
                 $it = new RecursiveIteratorIterator(
@@ -552,8 +580,13 @@ if ($realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
                     if (!$fileInfo->isFile()) {
                         continue;
                     }
-                    $fullPath = $fileInfo->getPathname();
-                    $relFromRoot = ltrim(str_replace('\\', '/', substr($fullPath, strlen($realRepoIntegDir))), '/');
+                    $realFullPath = $fileInfo->getRealPath();
+                    $fullNorm = str_replace('\\', '/', $realFullPath !== false ? $realFullPath : $fileInfo->getPathname());
+                    $fullCmp = $isWinFsInteg ? strtolower($fullNorm) : $fullNorm;
+                    if (!str_starts_with($fullCmp, $realRepoIntegPrefixCmp)) {
+                        continue;
+                    }
+                    $relFromRoot = ltrim(substr($fullNorm, strlen($realRepoIntegNorm) + 1), '/');
                     if (!str_ends_with(strtolower($relFromRoot), '.php')) {
                         continue;
                     }

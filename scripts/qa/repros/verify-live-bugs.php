@@ -731,6 +731,16 @@ function reproGetOpt(array $options, string $key, string $default = ''): string
     return $default;
 }
 
+function reproJsonEmitState(?bool $setEmitted = null): bool
+{
+    static $emitted = false;
+    if ($setEmitted !== null) {
+        $emitted = $setEmitted;
+    }
+
+    return $emitted;
+}
+
 /**
  * @param array<string, mixed> $payload
  */
@@ -742,7 +752,28 @@ function reproEmitJsonAndExit(array $payload, int $exitCode, int $startedAt): ne
 
     $payload['elapsedMs'] = (int) round((hrtime(true) - $startedAt) / 1_000_000);
 
-    echo json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) . PHP_EOL;
+    $encoded = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    if (!is_string($encoded)) {
+        $exitCode = 1;
+        $encoded = json_encode([
+            'ok' => false,
+            'error' => 'Failed to encode verify-live-bugs.php JSON payload.',
+            'elapsedMs' => $payload['elapsedMs'],
+            'summary' => [
+                'total' => 0,
+                'reproduced' => 0,
+                'fixed' => 0,
+                'errors' => 1,
+            ],
+            'results' => [],
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    }
+
+    reproJsonEmitState(true);
+    echo (is_string($encoded)
+        ? $encoded
+        : '{"ok":false,"error":"JSON encoding failure","summary":{"total":0,"reproduced":0,"fixed":0,"errors":1},"results":[]}'
+    ) . PHP_EOL;
 
     exit($exitCode);
 }
@@ -28782,6 +28813,49 @@ function runBug64TargetListUnlinkAllForeignScopeAndRecordAclBypass(
 $startedAt = hrtime(true);
 ob_start();
 
+register_shutdown_function(static function () use ($startedAt): void {
+    if (reproJsonEmitState()) {
+        return;
+    }
+
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+
+    $lastErr = error_get_last();
+    $errMsg = is_array($lastErr)
+        ? sprintf(
+            'Fatal shutdown error (%d): %s (%s:%d)',
+            $lastErr['type'],
+            $lastErr['message'],
+            $lastErr['file'],
+            $lastErr['line']
+        )
+        : 'verify-live-bugs.php terminated unexpectedly before emitting JSON.';
+
+    $payload = [
+        'ok' => false,
+        'timestamp' => (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format(DateTimeInterface::ATOM),
+        'espoVersion' => null,
+        'phpVersion' => PHP_VERSION,
+        'error' => $errMsg,
+        'elapsedMs' => (int) round((hrtime(true) - $startedAt) / 1_000_000),
+        'summary' => [
+            'total' => 0,
+            'reproduced' => 0,
+            'fixed' => 0,
+            'errors' => 1,
+        ],
+        'results' => [],
+    ];
+    $encoded = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    reproJsonEmitState(true);
+    echo (is_string($encoded)
+        ? $encoded
+        : '{"ok":false,"error":"Fatal shutdown error","summary":{"total":0,"reproduced":0,"fixed":0,"errors":1},"results":[]}'
+    ) . PHP_EOL;
+});
+
 $options = getopt('', [
     'target-dir:',
     'db-host:',
@@ -29021,6 +29095,26 @@ try {
         throw new InvalidArgumentException("Invalid --db-host value '{$dbHost}': must be a valid RFC 1123 hostname, IPv4, or IPv6 address (without port).");
     }
 
+    if (!in_array($dbPlatform, ['Mysql', 'Postgresql'], true)) {
+        throw new InvalidArgumentException("Invalid --db-platform value '{$dbPlatform}': must be 'Mysql' or 'Postgresql'.");
+    }
+
+    $parsedSiteUrl = preg_match('/[\x00-\x1F\x7F\s]/', $siteUrl) === 1 ? false : parse_url($siteUrl);
+    $siteScheme = is_array($parsedSiteUrl) && isset($parsedSiteUrl['scheme']) ? strtolower((string) $parsedSiteUrl['scheme']) : '';
+    $siteHost = is_array($parsedSiteUrl) && isset($parsedSiteUrl['host']) ? (string) $parsedSiteUrl['host'] : '';
+    if (
+        !is_array($parsedSiteUrl)
+        || !in_array($siteScheme, ['http', 'https'], true)
+        || $siteHost === ''
+        || filter_var($siteUrl, FILTER_VALIDATE_URL) === false
+    ) {
+        throw new InvalidArgumentException("Invalid --site-url value '{$siteUrl}': must be a valid absolute http:// or https:// URL without whitespace or control characters.");
+    }
+
+    if (preg_match('/[\x00-\x20\x7F:]/', $adminUser) === 1) {
+        throw new InvalidArgumentException("Invalid --admin-user value '{$adminUser}': must not contain whitespace, control characters, or ':'.");
+    }
+
     $realTargetDir = realpath($targetDir);
     if ($realTargetDir === false || !is_dir($realTargetDir)) {
         throw new RuntimeException("Target directory does not exist: {$targetDir}");
@@ -29053,6 +29147,14 @@ try {
     if (!$skipInstall) {
         require_once $installerPath;
 
+        $installConfigFile = $realTargetDir . DIRECTORY_SEPARATOR . 'install' . DIRECTORY_SEPARATOR . 'config.php';
+        $installConfigData = is_file($installConfigFile) ? (include $installConfigFile) : null;
+        $alreadyInstalled = (is_array($installConfigData) && !empty($installConfigData['isInstalled']))
+            || (class_exists(Application::class) && (new Application($applicationParams))->isInstalled());
+        if ($alreadyInstalled) {
+            throw new RuntimeException("Target directory is already installed: {$realTargetDir}. Pass --skip-install to reuse an existing installation.");
+        }
+
         $databaseParams = [
             'platform' => $dbPlatform,
             'host' => $dbHost,
@@ -29069,6 +29171,10 @@ try {
         }
 
         $installer = new $installerClass($applicationParams);
+
+        if (is_object($installer) && method_exists($installer, 'isInstalled') && $installer->isInstalled()) {
+            throw new RuntimeException("Target directory is already installed: {$realTargetDir}. Pass --skip-install to reuse an existing installation.");
+        }
 
         if (!is_object($installer)
             || !method_exists($installer, 'checkDatabaseConnection')

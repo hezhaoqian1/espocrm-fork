@@ -205,12 +205,14 @@ function Test-LiveReproStdoutNoise {
             -and $Obj.PSObject.Properties['summary'] -and ($Obj.summary -is [PSCustomObject]))) {
             return $false
         }
-        if (-not $Obj.summary.PSObject.Properties['total'] -or -not ($Obj.summary.total -is [int] -or $Obj.summary.total -is [long])) {
+        if (-not $Obj.summary.PSObject.Properties['total'] -or -not ($Obj.summary.total -is [int] -or $Obj.summary.total -is [long]) -or ([long]$Obj.summary.total -lt 0L)) {
             return $false
         }
         foreach ($optKey in @('reproduced', 'fixed', 'errors')) {
-            if ($Obj.summary.PSObject.Properties[$optKey] -and -not ($Obj.summary.$optKey -is [int] -or $Obj.summary.$optKey -is [long])) {
-                return $false
+            if ($Obj.summary.PSObject.Properties[$optKey]) {
+                if ((-not ($Obj.summary.$optKey -is [int] -or $Obj.summary.$optKey -is [long])) -or ([long]$Obj.summary.$optKey -lt 0L)) {
+                    return $false
+                }
             }
         }
         return $true
@@ -231,6 +233,7 @@ function Test-LiveReproStdoutNoise {
     # 3-tier priority: Tier 1 primary (ok:bool + results:array + summary.total:int) > Tier 2 error-only (ok:false + error:string) > Tier 3 fallback object.
     $primaryCount = 0
     $errorCount = 0
+    $standaloneErrorCount = 0
     if (-not [string]::IsNullOrWhiteSpace($StdoutText)) {
         $len = $StdoutText.Length
         $i = 0
@@ -286,6 +289,7 @@ function Test-LiveReproStdoutNoise {
                 try {
                     $parsedSpan = $candSpan | ConvertFrom-Json -ErrorAction Stop
                     if ($null -ne $parsedSpan -and $parsedSpan -is [PSCustomObject]) {
+                        $prevAnyEnd = $lastAnyEnd
                         $parsedOk = $true
                         $lastAnyStart = $i
                         $lastAnyEnd = $spanEnd
@@ -301,6 +305,16 @@ function Test-LiveReproStdoutNoise {
                             $lastErrorStart = $i
                             $lastErrorEnd = $spanEnd
                             $lastErrorSlice = $candSpan
+                            $lineStartIdx = if ($i -gt 0) { $StdoutText.LastIndexOf("`n", $i - 1) } else { -1 }
+                            $prefixSeg = if ($lineStartIdx -ge 0) { $StdoutText.Substring($lineStartIdx + 1, $i - $lineStartIdx - 1) } else { $StdoutText.Substring(0, $i) }
+                            $afterPrevOnlyWs = ($prevAnyEnd -ge 0) -and ([string]::IsNullOrWhiteSpace($StdoutText.Substring($prevAnyEnd + 1, $i - $prevAnyEnd - 1)))
+                            $startsClean = [string]::IsNullOrWhiteSpace($prefixSeg) -or $afterPrevOnlyWs
+                            $nextNlIdx = if (($spanEnd + 1) -lt $len) { $StdoutText.IndexOf("`n", $spanEnd + 1) } else { -1 }
+                            $suffixSeg = if (($spanEnd + 1) -ge $len) { '' } elseif ($nextNlIdx -ge 0) { $StdoutText.Substring($spanEnd + 1, $nextNlIdx - $spanEnd - 1) } else { $StdoutText.Substring($spanEnd + 1) }
+                            $endsClean = [string]::IsNullOrWhiteSpace($suffixSeg) -or $suffixSeg.TrimStart().StartsWith('{')
+                            if ($startsClean -and $endsClean) {
+                                $standaloneErrorCount++
+                            }
                         }
                     }
                 }
@@ -324,6 +338,18 @@ function Test-LiveReproStdoutNoise {
                 HasNoise      = $true
                 HasFatalNoise = $true
                 NoiseExcerpt  = if ($multiNoise.Length -gt 400) { $multiNoise.Substring(0, 400) + '...' } else { $multiNoise }
+                JsonStart     = -1
+                JsonEnd       = -1
+                JsonSlice     = ''
+            }
+        }
+        if ($primaryCount -gt 0 -and $standaloneErrorCount -gt 0) {
+            $mixedMsg = "Both live-repro primary ($primaryCount) and standalone error ($standaloneErrorCount) JSON report objects detected on stdout; failing closed."
+            $mixedNoise = (@($mixedMsg, $StderrText.Trim()) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
+            return [PSCustomObject]@{
+                HasNoise      = $true
+                HasFatalNoise = $true
+                NoiseExcerpt  = if ($mixedNoise.Length -gt 400) { $mixedNoise.Substring(0, 400) + '...' } else { $mixedNoise }
                 JsonStart     = -1
                 JsonEnd       = -1
                 JsonSlice     = ''
@@ -399,7 +425,9 @@ function Test-LiveReproStdoutNoise {
 }
 
 $mariaDbHandle = $null
+$liveBuildLock = $null
 $dbReady = $false
+$rlrRedactSecrets = @(@($DbPassword, 'QaRepro123!') | Where-Object { -not [string]::IsNullOrEmpty($_) })
 $runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 $livePhpTmpDir = Join-Path $defaults.RunsRoot "php-tmp-live-$runId"
 $rlrConsoleLogPath = Join-Path $defaults.TmpRoot "espocrm-qa-live-repros-console-$runId.log"
@@ -573,11 +601,37 @@ function Export-LiveReproGitBlob {
     param(
         [Parameter(Mandatory = $true)][string]$RepoRootPath,
         [Parameter(Mandatory = $true)][string]$GitSpec,
-        [Parameter(Mandatory = $true)][string]$DestinationPath
+        [Parameter(Mandatory = $true)][string]$DestinationPath,
+        [string]$PackageRoot = ''
     )
 
+    if (Test-Path -LiteralPath $DestinationPath -PathType Container) {
+        Remove-QaDirectorySafe -Path $DestinationPath
+    }
     $destParent = Split-Path -Parent $DestinationPath
     if (-not [string]::IsNullOrWhiteSpace($destParent)) {
+        $normPkgRoot = if (-not [string]::IsNullOrWhiteSpace($PackageRoot)) { [System.IO.Path]::GetFullPath($PackageRoot).TrimEnd('\', '/') } else { '' }
+        $cursor = [System.IO.Path]::GetFullPath($destParent).TrimEnd('\', '/')
+        while (-not [string]::IsNullOrWhiteSpace($cursor)) {
+            if (-not [string]::IsNullOrWhiteSpace($normPkgRoot)) {
+                if (
+                    [string]::Equals($cursor, $normPkgRoot, [System.StringComparison]::OrdinalIgnoreCase) -or
+                    (-not $cursor.StartsWith($normPkgRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase))
+                ) {
+                    break
+                }
+            }
+            if (Test-Path -LiteralPath $cursor -PathType Container) {
+                break
+            }
+            if (Test-Path -LiteralPath $cursor -PathType Leaf) {
+                Remove-Item -LiteralPath $cursor -Force -ErrorAction Stop
+                break
+            }
+            $nextCursor = Split-Path -Parent $cursor
+            if ($nextCursor -eq $cursor) { break }
+            $cursor = $nextCursor
+        }
         New-Item -ItemType Directory -Path $destParent -Force | Out-Null
     }
 
@@ -664,7 +718,8 @@ try {
     $dbReady = $true
     Write-Host "[DB] Connected MariaDB version: $mariaDbVersion" -ForegroundColor DarkGray
 
-    # 2. Recover any leftover HEAD backup & ensure build/EspoCRM-<version> exists (or build / sync if stale)
+    # 2. Acquire cross-process live-build lock, recover any leftover HEAD backup & ensure build/EspoCRM-<version> exists
+    $liveBuildLock = Enter-QaLiveBuildLock -RepoRoot $repoRoot -EspoVersion $espoVersion -CallerName 'run-live-repros.ps1' -RunId $runId
     $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $espoVersion
     if ($recovery.Recovered) {
         Write-Host "[RECOVERY] Restored interrupted HEAD backup '$($recovery.RestoredFrom)' into build/EspoCRM-$espoVersion." -ForegroundColor Yellow
@@ -745,19 +800,30 @@ try {
                 $dirtyPreview = ($dirtyInfo.Paths | Select-Object -First 8) -join ', '
                 if ($dirtyInfo.Paths.Count -gt 8) { $dirtyPreview += ", ... (+$($dirtyInfo.Paths.Count - 8) more)" }
                 Write-Host "[WARN] Dirty working tree detected under runtime overlay paths ($($dirtyInfo.Paths.Count) path(s): $dirtyPreview). Overlays diff against HEAD; syncing dirty path(s) in build/repro-live cleanly to TargetRef '$TargetRef' ($resolvedTargetSha) so uncommitted drift does not contaminate the overlay." -ForegroundColor Yellow
+                $dirtyBlobEntries = [System.Collections.Generic.List[object]]::new()
+                $dirtyNonBlobEntries = [System.Collections.Generic.List[object]]::new()
                 foreach ($dirtyRel in $dirtyInfo.Paths) {
                     $destFile = Join-Path $reproInstallDir ($dirtyRel -replace '/', '\')
-                    $null = & git -C $repoRoot cat-file -e "${targetFull}:${dirtyRel}" 2>$null
-                    if ($LASTEXITCODE -eq 0) {
-                        Export-LiveReproGitBlob -RepoRootPath $repoRoot -GitSpec "${targetFull}:${dirtyRel}" -DestinationPath $destFile
-                        Format-QaOverlayExportedFile -RelativePath $dirtyRel -DestinationPath $destFile -EspoVersion $espoVersion
-                        [void]$syncedPaths.Add($dirtyRel)
+                    $objTypeOut = & git -C $repoRoot cat-file -t "${targetFull}:${dirtyRel}" 2>$null
+                    $objType = if ($LASTEXITCODE -eq 0 -and $null -ne $objTypeOut) { (@($objTypeOut) -join '').Trim() } else { '' }
+                    if ($objType -ceq 'blob') {
+                        $dirtyBlobEntries.Add([PSCustomObject]@{ Rel = $dirtyRel; Dest = $destFile })
+                    }
+                    else {
+                        $dirtyNonBlobEntries.Add([PSCustomObject]@{ Rel = $dirtyRel; Dest = $destFile })
+                    }
+                }
+                foreach ($nb in $dirtyNonBlobEntries) {
+                    if (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $reproInstallDir -FilePath $nb.Dest) {
+                        [void]$syncedPaths.Add($nb.Rel)
                         $overlaid++
                     }
-                    elseif (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $reproInstallDir -FilePath $destFile) {
-                        [void]$syncedPaths.Add($dirtyRel)
-                        $overlaid++
-                    }
+                }
+                foreach ($be in $dirtyBlobEntries) {
+                    Export-LiveReproGitBlob -RepoRootPath $repoRoot -GitSpec "${targetFull}:$($be.Rel)" -DestinationPath $be.Dest -PackageRoot $reproInstallDir
+                    Format-QaOverlayExportedFile -RelativePath $be.Rel -DestinationPath $be.Dest -EspoVersion $espoVersion
+                    [void]$syncedPaths.Add($be.Rel)
+                    $overlaid++
                 }
             }
 
@@ -765,6 +831,8 @@ try {
                 $overlayPathspecs = @(Get-QaOverlayPathspecs)
                 $diffLines = @(& git -C $repoRoot -c core.quotepath=false diff --name-status --no-renames $headFull $targetFull -- @overlayPathspecs 2>&1)
                 if ($LASTEXITCODE -ne 0) { throw "git diff failed for -TargetRef '$TargetRef': $($diffLines -join ' ')" }
+                $diffDeleteEntries = [System.Collections.Generic.List[object]]::new()
+                $diffExportEntries = [System.Collections.Generic.List[object]]::new()
                 foreach ($dl in $diffLines) {
                     if ([string]::IsNullOrWhiteSpace($dl)) { continue }
                     $parts = $dl -split "`t", 2
@@ -774,15 +842,21 @@ try {
                     if ($syncedPaths.Contains($relPath)) { continue }
                     $destFile = Join-Path $reproInstallDir ($relPath -replace '/', '\')
                     if ($st -eq 'D') {
-                        if (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $reproInstallDir -FilePath $destFile) {
-                            $overlaid++
-                        }
+                        $diffDeleteEntries.Add([PSCustomObject]@{ Rel = $relPath; Dest = $destFile })
                     }
                     else {
-                        Export-LiveReproGitBlob -RepoRootPath $repoRoot -GitSpec "${targetFull}:${relPath}" -DestinationPath $destFile
-                        Format-QaOverlayExportedFile -RelativePath $relPath -DestinationPath $destFile -EspoVersion $espoVersion
+                        $diffExportEntries.Add([PSCustomObject]@{ Rel = $relPath; Dest = $destFile })
+                    }
+                }
+                foreach ($de in $diffDeleteEntries) {
+                    if (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $reproInstallDir -FilePath $de.Dest) {
                         $overlaid++
                     }
+                }
+                foreach ($ee in $diffExportEntries) {
+                    Export-LiveReproGitBlob -RepoRootPath $repoRoot -GitSpec "${targetFull}:$($ee.Rel)" -DestinationPath $ee.Dest -PackageRoot $reproInstallDir
+                    Format-QaOverlayExportedFile -RelativePath $ee.Rel -DestinationPath $ee.Dest -EspoVersion $espoVersion
+                    $overlaid++
                 }
                 Write-QaOverlayBuildMeta -PackageDir $reproInstallDir -RefSha $targetFull -Reason 'live-repro-target-overlay'
                 Write-Host "[OVERLAY] Applied TargetRef '$TargetRef' ($resolvedTargetSha) onto build/repro-live ($overlaid file(s), repo untouched)." -ForegroundColor Cyan
@@ -853,9 +927,11 @@ try {
 
     $stdoutText = (@($rawOut | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
     $stderrText = (@($rawOut | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+    $safeStdoutText = Protect-QaSecretText -Text $stdoutText -Secrets $rlrRedactSecrets
+    $safeStderrText = Protect-QaSecretText -Text $stderrText -Secrets $rlrRedactSecrets
 
     try {
-        $consoleBody = "=== EXIT=$phpExitCode ===`n--- STDOUT ---`n$stdoutText`n--- STDERR ---`n$stderrText`n"
+        $consoleBody = "=== EXIT=$phpExitCode ===`n--- STDOUT ---`n$safeStdoutText`n--- STDERR ---`n$safeStderrText`n"
         $rlrConsoleParent = Split-Path -Parent $rlrConsoleLogPath
         if (-not [string]::IsNullOrWhiteSpace($rlrConsoleParent)) {
             New-Item -ItemType Directory -Path $rlrConsoleParent -Force | Out-Null
@@ -864,17 +940,18 @@ try {
     }
     catch { }
 
-    if (-not [string]::IsNullOrWhiteSpace($stderrText)) {
-        Write-Host "[STDERR]`n$stderrText" -ForegroundColor Yellow
+    if (-not [string]::IsNullOrWhiteSpace($safeStderrText)) {
+        Write-Host "[STDERR]`n$safeStderrText" -ForegroundColor Yellow
     }
 
     $jsonStart = $stdoutText.IndexOf('{')
     $jsonEnd = $stdoutText.LastIndexOf('}')
     $stdoutNoise = Test-LiveReproStdoutNoise -StdoutText $stdoutText -JsonStart $jsonStart -JsonEnd $jsonEnd -StderrText $stderrText
     if ($stdoutNoise.HasNoise) {
-        Write-Host "[WARN] verify-live-bugs.php emitted non-JSON stdout/stderr noise: $($stdoutNoise.NoiseExcerpt)" -ForegroundColor Yellow
+        $safeNoiseExcerpt = Protect-QaSecretText -Text $stdoutNoise.NoiseExcerpt -Secrets $rlrRedactSecrets
+        Write-Host "[WARN] verify-live-bugs.php emitted non-JSON stdout/stderr noise: $safeNoiseExcerpt" -ForegroundColor Yellow
         if ($stdoutNoise.HasFatalNoise) {
-            throw "verify-live-bugs.php emitted fatal/uncaught PHP noise on stdout/stderr (exit=$phpExitCode): $($stdoutNoise.NoiseExcerpt)"
+            throw "verify-live-bugs.php emitted fatal/uncaught PHP noise on stdout/stderr (exit=$phpExitCode): $safeNoiseExcerpt"
         }
     }
     $jsonSlice = if (-not [string]::IsNullOrWhiteSpace($stdoutNoise.JsonSlice)) {
@@ -888,7 +965,7 @@ try {
     }
 
     if ([string]::IsNullOrWhiteSpace($jsonSlice)) {
-        throw "verify-live-bugs.php produced empty stdout (exit=$phpExitCode):`nSTDERR: $stderrText"
+        throw "verify-live-bugs.php produced empty stdout (exit=$phpExitCode):`nSTDERR: $safeStderrText"
     }
 
     $report = $null
@@ -896,11 +973,11 @@ try {
         $report = $jsonSlice | ConvertFrom-Json
     }
     catch {
-        throw "verify-live-bugs.php produced invalid JSON (exit=$phpExitCode):`nSTDOUT: $stdoutText`nSTDERR: $stderrText"
+        throw "verify-live-bugs.php produced invalid JSON (exit=$phpExitCode):`nSTDOUT: $safeStdoutText`nSTDERR: $safeStderrText"
     }
 
     if ($null -eq $report -or $report -isnot [PSCustomObject]) {
-        throw "verify-live-bugs.php did not produce a JSON object (exit=$phpExitCode):`nSTDOUT: $stdoutText`nSTDERR: $stderrText"
+        throw "verify-live-bugs.php did not produce a JSON object (exit=$phpExitCode):`nSTDOUT: $safeStdoutText`nSTDERR: $safeStderrText"
     }
 
     $resultsList = if ($report.PSObject.Properties['results'] -and $null -ne $report.results -and ($report.results -is [System.Array])) { @($report.results) } else { @() }
@@ -928,7 +1005,8 @@ try {
         Write-Host ''
         $errPrefix = if (-not [string]::IsNullOrWhiteSpace($topLevelException)) { "${topLevelException}: " } else { '' }
         $errSuffix = if (-not [string]::IsNullOrWhiteSpace($topLevelLocation)) { " ($topLevelLocation)" } else { '' }
-        Write-Host "[PHP ERROR] ${errPrefix}${topLevelError}${errSuffix}" -ForegroundColor Red
+        $safeTopLevelError = Protect-QaSecretText -Text $topLevelError -Secrets $rlrRedactSecrets
+        Write-Host "[PHP ERROR] ${errPrefix}${safeTopLevelError}${errSuffix}" -ForegroundColor Red
     }
 
     function Get-QaLiveReproItemField {
@@ -981,8 +1059,8 @@ try {
     foreach ($item in $resultsList) {
         $st = Get-QaLiveReproItemField -Item $item -Name 'status' -Default 'ERROR'
         $bugIdStr = Get-QaLiveReproItemField -Item $item -Name 'bugId' -Default '(missing)'
-        $expectedStr = Get-QaLiveReproItemField -Item $item -Name 'expected' -Default ''
-        $actualStr = Get-QaLiveReproItemField -Item $item -Name 'actual' -Default ''
+        $expectedStr = Protect-QaSecretText -Text (Get-QaLiveReproItemField -Item $item -Name 'expected' -Default '') -Secrets $rlrRedactSecrets
+        $actualStr = Protect-QaSecretText -Text (Get-QaLiveReproItemField -Item $item -Name 'actual' -Default '') -Secrets $rlrRedactSecrets
         $hdrColor = if ([string]::Equals($st, 'REPRODUCED', [System.StringComparison]::Ordinal)) {
             'Yellow'
         }
@@ -1035,7 +1113,7 @@ try {
             results        = @($resultsList)
         }
         if (-not [string]::IsNullOrWhiteSpace($topLevelError)) {
-            $outPayload['error'] = $topLevelError
+            $outPayload['error'] = Protect-QaSecretText -Text $topLevelError -Secrets $rlrRedactSecrets
             if (-not [string]::IsNullOrWhiteSpace($topLevelException)) {
                 $outPayload['exception'] = $topLevelException
             }
@@ -1048,7 +1126,8 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($outParent)) {
             New-Item -ItemType Directory -Path $outParent -Force | Out-Null
         }
-        [System.IO.File]::WriteAllText($resolvedOutputJson, ($outPayload | ConvertTo-Json -Depth 12), [System.Text.UTF8Encoding]::new($false))
+        $safeOutJson = Protect-QaSecretText -Text ($outPayload | ConvertTo-Json -Depth 12) -Secrets $rlrRedactSecrets
+        [System.IO.File]::WriteAllText($resolvedOutputJson, $safeOutJson, [System.Text.UTF8Encoding]::new($false))
         Write-Host ''
         Write-Host "[OUTPUT] JSON report written to: $resolvedOutputJson" -ForegroundColor Cyan
     }
@@ -1072,7 +1151,7 @@ try {
     }
 }
 catch {
-    Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "[ERROR] $(Protect-QaSecretText -Text $_.Exception.Message -Secrets $rlrRedactSecrets)" -ForegroundColor Red
     $exitCode = 1
 }
 finally {
@@ -1100,7 +1179,7 @@ finally {
             Write-Host "[ARTIFACTS] Failure artifacts saved: $rlrArtDir" -ForegroundColor Yellow
         }
         catch {
-            Write-Host "[WARN] Failed saving failure artifacts: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "[WARN] Failed saving failure artifacts: $(Protect-QaSecretText -Text $_.Exception.Message -Secrets $rlrRedactSecrets)" -ForegroundColor Yellow
         }
     }
 
@@ -1111,7 +1190,7 @@ finally {
             Write-Host "[CLEANUP] Stopped isolated MariaDB (PID=$stoppedMariaPid)." -ForegroundColor DarkGray
         }
         catch {
-            Write-Host "[WARN] Failed while stopping MariaDB: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "[WARN] Failed while stopping MariaDB: $(Protect-QaSecretText -Text $_.Exception.Message -Secrets $rlrRedactSecrets)" -ForegroundColor Yellow
         }
     }
 
@@ -1121,7 +1200,7 @@ finally {
             Remove-QaDirectorySafe -Path $reproInstallDir
         }
         catch {
-            Write-Host "[WARN] Failed to remove '$reproInstallDir': $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "[WARN] Failed to remove '$reproInstallDir': $(Protect-QaSecretText -Text $_.Exception.Message -Secrets $rlrRedactSecrets)" -ForegroundColor Yellow
         }
     }
 
@@ -1130,6 +1209,11 @@ finally {
     }
     if (-not [string]::IsNullOrWhiteSpace($rlrConsoleLogPath) -and (Test-Path -LiteralPath $rlrConsoleLogPath -PathType Leaf)) {
         try { Remove-Item -LiteralPath $rlrConsoleLogPath -Force -ErrorAction SilentlyContinue } catch { }
+    }
+
+    if ($null -ne $liveBuildLock) {
+        Exit-QaLiveBuildLock -LockHandle $liveBuildLock
+        $liveBuildLock = $null
     }
 
     foreach ($k in $envKeysToSave) {

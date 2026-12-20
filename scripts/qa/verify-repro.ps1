@@ -70,11 +70,37 @@ function Invoke-GitCapture {
 function Export-GitBlobToFile {
     param(
         [string]$GitSpec,
-        [string]$DestinationPath
+        [string]$DestinationPath,
+        [string]$PackageRoot = ''
     )
 
+    if (Test-Path -LiteralPath $DestinationPath -PathType Container) {
+        Remove-QaDirectorySafe -Path $DestinationPath
+    }
     $parent = Split-Path -Parent $DestinationPath
     if (-not [string]::IsNullOrWhiteSpace($parent)) {
+        $normPkgRoot = if (-not [string]::IsNullOrWhiteSpace($PackageRoot)) { [System.IO.Path]::GetFullPath($PackageRoot).TrimEnd('\', '/') } else { '' }
+        $cursor = [System.IO.Path]::GetFullPath($parent).TrimEnd('\', '/')
+        while (-not [string]::IsNullOrWhiteSpace($cursor)) {
+            if (-not [string]::IsNullOrWhiteSpace($normPkgRoot)) {
+                if (
+                    [string]::Equals($cursor, $normPkgRoot, [System.StringComparison]::OrdinalIgnoreCase) -or
+                    (-not $cursor.StartsWith($normPkgRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase))
+                ) {
+                    break
+                }
+            }
+            if (Test-Path -LiteralPath $cursor -PathType Container) {
+                break
+            }
+            if (Test-Path -LiteralPath $cursor -PathType Leaf) {
+                Remove-Item -LiteralPath $cursor -Force -ErrorAction Stop
+                break
+            }
+            $nextCursor = Split-Path -Parent $cursor
+            if ($nextCursor -eq $cursor) { break }
+            $cursor = $nextCursor
+        }
         New-Item -ItemType Directory -Path $parent -Force | Out-Null
     }
 
@@ -198,10 +224,13 @@ function Sync-QaReproOverlayDir {
         }
     }
 
-    # Pass 2: Restore all HEAD blobs (clearing any remaining obstructing leaf file along parent segments first)
+    # Pass 2: Restore all HEAD blobs (clearing any obstructing container at dest or obstructing leaf file along parent segments first)
     $normTargetRoot = [System.IO.Path]::GetFullPath($TargetDir).TrimEnd('\', '/')
     foreach ($relPath in $blobPaths) {
         $destFile = Join-Path $TargetDir ($relPath.Replace('/', '\'))
+        if (Test-Path -LiteralPath $destFile -PathType Container) {
+            Remove-QaDirectorySafe -Path $destFile
+        }
         $parent = Split-Path -Parent $destFile
         if (-not [string]::IsNullOrWhiteSpace($parent)) {
             $cursor = [System.IO.Path]::GetFullPath($parent).TrimEnd('\', '/')
@@ -1049,8 +1078,7 @@ foreach ($k in $envKeysToSave) {
 }
 
 $mariaDbHandle = $null
-$liveBuildLockPath = Join-Path $repoRoot "build\.qa-live-build-$espoVersion.lock"
-$liveBuildLockStream = $null
+$liveBuildLock = $null
 $dbReady = $false
 $verified = $false
 $artifactsSaved = $false
@@ -1186,7 +1214,7 @@ function Invoke-ReproPhpUnit {
         }
     }
 
-    $outText = (@($rawOut) | Out-String)
+    $outText = Protect-QaSecretText -Text (@($rawOut) | Out-String) -Secrets @($DbPassword)
     Add-Content -LiteralPath $consoleLogPath -Value "=== [$Label] (exit=$exitCode) ===`n$outText" -Encoding UTF8
 
     $parsed = Parse-QaJunitFile -JunitFile $JunitPath
@@ -1209,25 +1237,7 @@ try {
     Remove-Item Env:ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS -ErrorAction SilentlyContinue
 
     # Acquire cross-process exclusive lock around repo-global build/EspoCRM-<version> recovery, build, and swap window
-    $liveBuildLockParent = Split-Path -Parent $liveBuildLockPath
-    if (-not [string]::IsNullOrWhiteSpace($liveBuildLockParent) -and -not (Test-Path -LiteralPath $liveBuildLockParent -PathType Container)) {
-        New-Item -ItemType Directory -Path $liveBuildLockParent -Force | Out-Null
-    }
-    try {
-        $liveBuildLockStream = [System.IO.File]::Open(
-            $liveBuildLockPath,
-            [System.IO.FileMode]::OpenOrCreate,
-            [System.IO.FileAccess]::ReadWrite,
-            [System.IO.FileShare]::None
-        )
-        $lockBytes = [System.Text.Encoding]::UTF8.GetBytes("pid=$PID runId=$runId`n")
-        $liveBuildLockStream.SetLength(0)
-        $liveBuildLockStream.Write($lockBytes, 0, $lockBytes.Length)
-        $liveBuildLockStream.Flush()
-    }
-    catch {
-        throw "Another QA process holds the live build lock '$liveBuildLockPath'. Wait for it to finish before running verify-repro.ps1 ($($_.Exception.Message))."
-    }
+    $liveBuildLock = Enter-QaLiveBuildLock -RepoRoot $repoRoot -EspoVersion $espoVersion -CallerName 'verify-repro.ps1' -RunId $runId
 
     # Recover any leftover HEAD backup from an interrupted verify-repro/verify-change run BEFORE checking/building package
     $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $espoVersion
@@ -1313,13 +1323,16 @@ try {
     Invoke-QaRobocopy -SourceDir $cleanSourceDir -DestinationDir $unfixedDir -Mirror
 
     foreach ($entry in $touchedEntries) {
-        $targetFile = Join-Path $unfixedDir ($entry.Path.Replace('/', '\'))
         if ($entry.Status -eq 'A') {
+            $targetFile = Join-Path $unfixedDir ($entry.Path.Replace('/', '\'))
             $null = Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $unfixedDir -FilePath $targetFile
         }
-        else {
+    }
+    foreach ($entry in $touchedEntries) {
+        if ($entry.Status -ne 'A') {
+            $targetFile = Join-Path $unfixedDir ($entry.Path.Replace('/', '\'))
             # M or D in fix commit: restore pre-fix content from <FixCommit>~1
-            Export-GitBlobToFile -GitSpec "${fullSha}~1:$($entry.Path)" -DestinationPath $targetFile
+            Export-GitBlobToFile -GitSpec "${fullSha}~1:$($entry.Path)" -DestinationPath $targetFile -PackageRoot $unfixedDir
             Format-QaOverlayExportedFile -RelativePath $entry.Path -DestinationPath $targetFile -EspoVersion $espoVersion
         }
     }
@@ -1561,7 +1574,8 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($outParent)) {
         New-Item -ItemType Directory -Path $outParent -Force | Out-Null
     }
-    [System.IO.File]::WriteAllText($OutputJson, ($proofObj | ConvertTo-Json -Depth 8), [System.Text.UTF8Encoding]::new($false))
+    $safeProofJson = Protect-QaSecretText -Text ($proofObj | ConvertTo-Json -Depth 8) -Secrets @($DbPassword)
+    [System.IO.File]::WriteAllText($OutputJson, $safeProofJson, [System.Text.UTF8Encoding]::new($false))
     Write-Host "Proof JSON written: $OutputJson" -ForegroundColor Cyan
 
     if (-not $verified) {
@@ -1603,6 +1617,7 @@ try {
             Command        = "pwsh -File scripts/qa/verify-repro.ps1 -FixCommit $shortSha -TestPath $TestPath$(if ($Filter) { " -Filter $Filter" })$allowErrFlags -RepeatFixed $RepeatFixed"
             PhpVersion     = $phpVersion
             MariaDbVersion = $mariaDbVersion
+            RedactSecrets  = @($DbPassword)
         }
         if (-not [string]::IsNullOrWhiteSpace($savedArtifactDir)) {
             $reportParams.ArtifactDir = $savedArtifactDir
@@ -1646,7 +1661,7 @@ finally {
             Stop-QaMariaDb -Handle $mariaDbHandle
         }
         catch {
-            Write-Host "[WARN] Could not stop isolated QA MariaDB cleanly: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "[WARN] Could not stop isolated QA MariaDB cleanly: $(Protect-QaSecretText -Text $_.Exception.Message -Secrets @($DbPassword))" -ForegroundColor Yellow
         }
     }
 
@@ -1686,12 +1701,9 @@ finally {
         Write-Host "[WARN] Preserved HEAD build backup because restoration did not complete: $headBackupDir" -ForegroundColor Yellow
     }
 
-    if ($null -ne $liveBuildLockStream) {
-        try { $liveBuildLockStream.Dispose() } catch {}
-        $liveBuildLockStream = $null
-        if (Test-Path -LiteralPath $liveBuildLockPath -PathType Leaf) {
-            try { Remove-Item -LiteralPath $liveBuildLockPath -Force -ErrorAction SilentlyContinue } catch {}
-        }
+    if ($null -ne $liveBuildLock) {
+        Exit-QaLiveBuildLock -LockHandle $liveBuildLock
+        $liveBuildLock = $null
     }
 
     foreach ($k in $envKeysToSave) {
