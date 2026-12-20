@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -19517,7 +19517,7 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
             @{ Uri = '/%2e/api/v1/index.php'; ExpectCode = 400; ExpectRet = $true; MustBody = '' },
             @{ Uri = '/%5c%5cweb.config'; ExpectCode = 403; ExpectRet = $true; MustBody = 'Forbidden' },
             @{ Uri = '//web.config'; ExpectCode = 403; ExpectRet = $true; MustBody = 'Forbidden' },
-            @{ Uri = '/custom.php'; ExpectCode = 200; ExpectRet = $true; MustBody = 'IDX_DISPATCHED:/index.php' },
+            @{ Uri = '/custom.php'; ExpectCode = 403; ExpectRet = $true; MustBody = 'Forbidden' },
             @{ Uri = '/index.php'; ExpectCode = 200; ExpectRet = $true; MustBody = 'IDX_DISPATCHED:/index.php' },
             @{ Uri = '/api/v1/index.php'; ExpectCode = 200; ExpectRet = $true; MustBody = 'API_DISPATCHED:/api/v1/index.php' },
             @{ Uri = '/ok.txt'; ExpectCode = 200; ExpectRet = $false; MustBody = '' }
@@ -19867,7 +19867,7 @@ try {
         }
         $q4402Ok = ($q4402Fail.Count -eq 0)
 
-        # Q44-03: router.php dispatches shipped public PHP entrypoints (/oauth-callback.php, /portal/oauth-callback.php, /install/index.php) while routing non-allowlisted /custom.php to /index.php
+        # Q44-03: router.php dispatches shipped public PHP entrypoints (/oauth-callback.php, /portal/oauth-callback.php, /install/index.php) while denying non-allowlisted /custom.php with 403
         $q4403Fail = [System.Collections.Generic.List[string]]::new()
         $fakePub83 = Join-Path $t83Dir 'r83-app\public'
         New-Item -ItemType Directory -Path (Join-Path $fakePub83 'portal'), (Join-Path $fakePub83 'install') -Force | Out-Null
@@ -19896,7 +19896,7 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
             @{ Uri = '/portal/oauth-callback.php'; ExpectCode = 200; MustBody = 'PORTAL_OAUTH_CB:/portal/oauth-callback.php' },
             @{ Uri = '/install/index.php'; ExpectCode = 200; MustBody = 'INSTALL_IDX:/install/index.php' },
             @{ Uri = '/portal/foo'; ExpectCode = 200; MustBody = 'PORTAL_IDX:/portal/index.php' },
-            @{ Uri = '/custom.php'; ExpectCode = 200; MustBody = 'IDX:/index.php' }
+            @{ Uri = '/custom.php'; ExpectCode = 403; MustBody = 'Forbidden' }
         )) {
             $resR83 = & $runPhp83 @() $r83ProbePhp @($fakePub83, $routerPath83, $rc83.Uri)
             $r83Code = if ($null -ne $resR83.Obj) { [int]$resR83.Obj.code } else { -1 }
@@ -19989,7 +19989,7 @@ echo json_encode(['ok' => ($fails === []), 'fails' => $fails]);
         else { $q4405Fail.Add('vc-missing-map-fn') }
 
         $regSecFn83 = Get-AstFunctionDefinition -ScriptPath $hsPath83 -FunctionName 'Register-QaSecretValue'
-        $protSecFn83 = Get-AstFunctionDefinition -ScriptPath $hsPath83 -FunctionName 'Protect-QaSecretText'
+        $protSecFn83 = Get-AstFunctionDefinition -ScriptPath $hsPath83 -FunctionName 'Protect-QaSmokeSecretText'
         if ($null -ne $regSecFn83 -and $null -ne $protSecFn83) {
             $secRes83 = & {
                 $secretValues = [System.Collections.Generic.List[string]]::new()
@@ -19999,11 +19999,11 @@ echo json_encode(['ok' => ($fails === []), 'fails' => $fails]);
                 Register-QaSecretValue -Value 'a' -MinLength 1
                 Register-QaSecretValue -Value 'QaAdmin123!' -MinLength 1
                 return [PSCustomObject]@{
-                    Prose    = Protect-QaSecretText -Text 'account status 200 ok'
-                    CliEq    = Protect-QaSecretText -Text '--admin-password=a done'
-                    JsonKv   = Protect-QaSecretText -Text '{"password":"a","ok":true}'
-                    EnvKv    = Protect-QaSecretText -Text 'ESPO_QA_ADMIN_PASSWORD=a'
-                    LongText = Protect-QaSecretText -Text 'leaked QaAdmin123! here'
+                    Prose    = Protect-QaSmokeSecretText -RegisteredOnly -Text 'account status 200 ok'
+                    CliEq    = Protect-QaSmokeSecretText -RegisteredOnly -Text '--admin-password=a done'
+                    JsonKv   = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"a","ok":true}'
+                    EnvKv    = Protect-QaSmokeSecretText -RegisteredOnly -Text 'ESPO_QA_ADMIN_PASSWORD=a'
+                    LongText = Protect-QaSmokeSecretText -RegisteredOnly -Text 'leaked QaAdmin123! here'
                 }
             }
             if ($secRes83.Prose -cne 'account status 200 ok') { $q4405Fail.Add("short-mangled-prose:$($secRes83.Prose)") }
@@ -20216,7 +20216,7 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
         # Q45-05: http-smoke short-secret redacts PS -AdminPassword/-DbPassword & auth headers/apiKey without corrupting hyphenated longer tokens, and reproSweepNewEntities physically deletes soft-deleted CategoryTree rows
         $q4505Fail = [System.Collections.Generic.List[string]]::new()
         $regSecFn84 = Get-AstFunctionDefinition -ScriptPath $hsPath84 -FunctionName 'Register-QaSecretValue'
-        $protSecFn84 = Get-AstFunctionDefinition -ScriptPath $hsPath84 -FunctionName 'Protect-QaSecretText'
+        $protSecFn84 = Get-AstFunctionDefinition -ScriptPath $hsPath84 -FunctionName 'Protect-QaSmokeSecretText'
         if ($null -ne $regSecFn84 -and $null -ne $protSecFn84) {
             $secRes84 = & {
                 $secretValues = [System.Collections.Generic.List[string]]::new()
@@ -20226,13 +20226,13 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
                 Register-QaSecretValue -Value 'a' -MinLength 1
                 Register-QaSecretValue -Value 'x1' -MinLength 1
                 return [PSCustomObject]@{
-                    PsUnq     = Protect-QaSecretText -Text 'http-smoke.ps1 -AdminPassword a -DbPassword x1'
-                    PsQuot    = Protect-QaSecretText -Text 'http-smoke.ps1 -AdminPassword "a" -DbPassword ''x1'''
-                    Bearer    = Protect-QaSecretText -Text 'Authorization: Bearer a'
-                    EspoAuth  = Protect-QaSecretText -Text 'Espo-Authorization: a'
-                    EspoAuth0 = Protect-QaSecretText -Text 'Espo-Authorization:a'
-                    ApiKey    = Protect-QaSecretText -Text '{"apiKey":"a"}'
-                    HyphenPw  = Protect-QaSecretText -Text '--admin-password=a-other-longer-pw'
+                    PsUnq     = Protect-QaSmokeSecretText -RegisteredOnly -Text 'http-smoke.ps1 -AdminPassword a -DbPassword x1'
+                    PsQuot    = Protect-QaSmokeSecretText -RegisteredOnly -Text 'http-smoke.ps1 -AdminPassword "a" -DbPassword ''x1'''
+                    Bearer    = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Authorization: Bearer a'
+                    EspoAuth  = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Espo-Authorization: a'
+                    EspoAuth0 = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Espo-Authorization:a'
+                    ApiKey    = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"apiKey":"a"}'
+                    HyphenPw  = Protect-QaSmokeSecretText -RegisteredOnly -Text '--admin-password=a-other-longer-pw'
                 }
             }
             if ($secRes84.PsUnq -cne 'http-smoke.ps1 -AdminPassword [REDACTED] -DbPassword [REDACTED]') { $q4505Fail.Add("ps-unq:$($secRes84.PsUnq)") }
@@ -20394,7 +20394,7 @@ try {
         # Q46-03: http-smoke Protect-QaSecretText redacts short secrets before ./:/, in URI user:pass@host, and in Authorization: Basic / X-Api-Key without corrupting longer tokens or hostnames
         $q4603Fail = [System.Collections.Generic.List[string]]::new()
         $regSecFn85 = Get-AstFunctionDefinition -ScriptPath $hsPath85 -FunctionName 'Register-QaSecretValue'
-        $protSecFn85 = Get-AstFunctionDefinition -ScriptPath $hsPath85 -FunctionName 'Protect-QaSecretText'
+        $protSecFn85 = Get-AstFunctionDefinition -ScriptPath $hsPath85 -FunctionName 'Protect-QaSmokeSecretText'
         if ($null -ne $regSecFn85 -and $null -ne $protSecFn85) {
             $secRes85 = & {
                 $secretValues = [System.Collections.Generic.List[string]]::new()
@@ -20404,19 +20404,19 @@ try {
                 Register-QaSecretValue -Value 'a' -MinLength 1
                 Register-QaSecretValue -Value 'x1' -MinLength 1
                 return [PSCustomObject]@{
-                    DotEnd    = Protect-QaSecretText -Text 'Failed with password=a.'
-                    DotCli    = Protect-QaSecretText -Text 'Failed with --admin-password=x1.'
-                    Colon     = Protect-QaSecretText -Text 'Auth error (token=a: invalid)'
-                    Slash     = Protect-QaSecretText -Text 'password=a/extra'
-                    UriPass   = Protect-QaSecretText -Text 'http://root:x1@127.0.0.1:3307'
-                    BasicAuth = Protect-QaSecretText -Text 'Authorization: Basic a'
-                    XApiKey   = Protect-QaSecretText -Text 'X-Api-Key: a'
-                    XApiKey0  = Protect-QaSecretText -Text 'X-Api-Key:x1'
-                    JsonXApi  = Protect-QaSecretText -Text '{"X-Api-Key":"a","Espo-Authorization":"x1"}'
-                    NegHyphen = Protect-QaSecretText -Text '--admin-password=a-other-longer-pw'
-                    NegDomain = Protect-QaSecretText -Text 'password=a.example.com'
-                    NegUri    = Protect-QaSecretText -Text 'http://root:x1longer@127.0.0.1:3307'
-                    PerfMs    = & { $sw85 = [System.Diagnostics.Stopwatch]::StartNew(); $null = Protect-QaSecretText -Text ('a' * 30000); $sw85.Stop(); return $sw85.ElapsedMilliseconds }
+                    DotEnd    = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Failed with password=a.'
+                    DotCli    = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Failed with --admin-password=x1.'
+                    Colon     = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Auth error (token=a: invalid)'
+                    Slash     = Protect-QaSmokeSecretText -RegisteredOnly -Text 'password=a/extra'
+                    UriPass   = Protect-QaSmokeSecretText -RegisteredOnly -Text 'http://root:x1@127.0.0.1:3307'
+                    BasicAuth = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Authorization: Basic a'
+                    XApiKey   = Protect-QaSmokeSecretText -RegisteredOnly -Text 'X-Api-Key: a'
+                    XApiKey0  = Protect-QaSmokeSecretText -RegisteredOnly -Text 'X-Api-Key:x1'
+                    JsonXApi  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"X-Api-Key":"a","Espo-Authorization":"x1"}'
+                    NegHyphen = Protect-QaSmokeSecretText -RegisteredOnly -Text '--admin-password=a-other-longer-pw'
+                    NegDomain = Protect-QaSmokeSecretText -RegisteredOnly -Text 'password=a.example.com'
+                    NegUri    = Protect-QaSmokeSecretText -RegisteredOnly -Text 'http://root:x1longer@127.0.0.1:3307'
+                    PerfMs    = & { $sw85 = [System.Diagnostics.Stopwatch]::StartNew(); $null = Protect-QaSmokeSecretText -RegisteredOnly -Text ('a' * 30000); $sw85.Stop(); return $sw85.ElapsedMilliseconds }
                 }
             }
             if ($secRes85.DotEnd -cne 'Failed with password=[REDACTED].') { $q4603Fail.Add("dot-end:$($secRes85.DotEnd)") }
@@ -20664,7 +20664,7 @@ echo json_encode([
         # Q47-03: http-smoke Protect-QaSecretText redacts short secrets inside quoted CLI flags and before URL #fragment / ? without corrupting words
         $q4703Fail = [System.Collections.Generic.List[string]]::new()
         $regSecFn86 = Get-AstFunctionDefinition -ScriptPath $hsPath86 -FunctionName 'Register-QaSecretValue'
-        $protSecFn86 = Get-AstFunctionDefinition -ScriptPath $hsPath86 -FunctionName 'Protect-QaSecretText'
+        $protSecFn86 = Get-AstFunctionDefinition -ScriptPath $hsPath86 -FunctionName 'Protect-QaSmokeSecretText'
         if ($null -ne $regSecFn86 -and $null -ne $protSecFn86) {
             $secRes86 = & {
                 $secretValues = [System.Collections.Generic.List[string]]::new()
@@ -20673,14 +20673,14 @@ echo json_encode([
                 Invoke-Expression $protSecFn86.Extent.Text
                 Register-QaSecretValue -Value 'ab' -MinLength 1
                 return [PSCustomObject]@{
-                    DblQuotCli = Protect-QaSecretText -Text 'Argument "--admin-password=ab" failed'
-                    SglQuotCli = Protect-QaSecretText -Text "Invalid '--db-password=ab' option"
-                    SpaceQuot  = Protect-QaSecretText -Text 'Running "--admin-password ab" failed'
-                    UrlFrag    = Protect-QaSecretText -Text 'curl https://example.test/api?password=ab#frag'
-                    UrlQuery   = Protect-QaSecretText -Text 'password=ab?next'
-                    DotQuote   = Protect-QaSecretText -Text 'Error "password=ab." occurred'
-                    NegAbout   = Protect-QaSecretText -Text 'password=about token=abstract'
-                    NegDomain  = Protect-QaSecretText -Text 'password=ab.example.com'
+                    DblQuotCli = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Argument "--admin-password=ab" failed'
+                    SglQuotCli = Protect-QaSmokeSecretText -RegisteredOnly -Text "Invalid '--db-password=ab' option"
+                    SpaceQuot  = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Running "--admin-password ab" failed'
+                    UrlFrag    = Protect-QaSmokeSecretText -RegisteredOnly -Text 'curl https://example.test/api?password=ab#frag'
+                    UrlQuery   = Protect-QaSmokeSecretText -RegisteredOnly -Text 'password=ab?next'
+                    DotQuote   = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Error "password=ab." occurred'
+                    NegAbout   = Protect-QaSmokeSecretText -RegisteredOnly -Text 'password=about token=abstract'
+                    NegDomain  = Protect-QaSmokeSecretText -RegisteredOnly -Text 'password=ab.example.com'
                 }
             }
             if ($secRes86.DblQuotCli -cne 'Argument "--admin-password=[REDACTED]" failed') { $q4703Fail.Add("dq-cli:$($secRes86.DblQuotCli)") }
@@ -20999,7 +20999,7 @@ echo json_encode([
         # Q48-04: http-smoke.ps1 Protect-QaSecretText redacts JSON/quoted Authorization Bearer/Basic short secrets
         $q4804Fail = [System.Collections.Generic.List[string]]::new()
         $hsRegFn87 = Get-AstFunctionDefinition -ScriptPath $hsPs87 -FunctionName 'Register-QaSecretValue'
-        $hsProFn87 = Get-AstFunctionDefinition -ScriptPath $hsPs87 -FunctionName 'Protect-QaSecretText'
+        $hsProFn87 = Get-AstFunctionDefinition -ScriptPath $hsPs87 -FunctionName 'Protect-QaSmokeSecretText'
         if ($null -eq $hsRegFn87 -or $null -eq $hsProFn87) {
             $q4804Fail.Add('hs:missing-secret-helpers')
         }
@@ -21012,11 +21012,11 @@ echo json_encode([
                 Register-QaSecretValue -Value 'a' -MinLength 1
                 Register-QaSecretValue -Value 'x9' -MinLength 1
                 return [PSCustomObject]@{
-                    JsonBearer  = Protect-QaSecretText -Text '{"Authorization": "Bearer a"}'
-                    JsonBasic   = Protect-QaSecretText -Text '{"Authorization":"Basic x9"}'
-                    SingleQuot  = Protect-QaSecretText -Text "'Authorization': 'Bearer a'"
-                    RawHeader   = Protect-QaSecretText -Text 'Authorization: Bearer a'
-                    BenignProse = Protect-QaSecretText -Text 'Authorization info: Bear a and x9bar'
+                    JsonBearer  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"Authorization": "Bearer a"}'
+                    JsonBasic   = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"Authorization":"Basic x9"}'
+                    SingleQuot  = Protect-QaSmokeSecretText -RegisteredOnly -Text "'Authorization': 'Bearer a'"
+                    RawHeader   = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Authorization: Bearer a'
+                    BenignProse = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Authorization info: Bear a and x9bar'
                 }
             }
             if ($hsEval87.JsonBearer -cne '{"Authorization": "Bearer [REDACTED]"}') { $q4804Fail.Add("json-bearer=$($hsEval87.JsonBearer)") }
@@ -21365,7 +21365,7 @@ echo json_encode(['fails' => $fails]);
         # Q49-05: http-smoke Protect-QaSecretText redacts Authorization=Bearer/Basic and backslash-escaped JSON quotes
         $q4905Fail = [System.Collections.Generic.List[string]]::new()
         $hsRegFn88 = Get-AstFunctionDefinition -ScriptPath $hsPs88 -FunctionName 'Register-QaSecretValue'
-        $hsProFn88 = Get-AstFunctionDefinition -ScriptPath $hsPs88 -FunctionName 'Protect-QaSecretText'
+        $hsProFn88 = Get-AstFunctionDefinition -ScriptPath $hsPs88 -FunctionName 'Protect-QaSmokeSecretText'
         if ($null -eq $hsRegFn88 -or $null -eq $hsProFn88) {
             $q4905Fail.Add('hs:missing-helpers')
         }
@@ -21377,11 +21377,11 @@ echo json_encode(['fails' => $fails]);
                 Invoke-Expression $hsProFn88.Extent.Text
                 Register-QaSecretValue -Value 'ab' -MinLength 1
                 return [PSCustomObject]@{
-                    EqBearer   = Protect-QaSecretText -Text 'Authorization=Bearer ab'
-                    EqBasicQ   = Protect-QaSecretText -Text 'Authorization="Basic ab"'
-                    EscJson    = Protect-QaSecretText -Text '{"err":"{\"Authorization\":\"Bearer ab\"}"}'
-                    TrailSpace = Protect-QaSecretText -Text '{"Authorization": "Bearer ab "}'
-                    Benign     = Protect-QaSecretText -Text 'Authorization about abcd and abacus'
+                    EqBearer   = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Authorization=Bearer ab'
+                    EqBasicQ   = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Authorization="Basic ab"'
+                    EscJson    = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"Authorization\":\"Bearer ab\"}"}'
+                    TrailSpace = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"Authorization": "Bearer ab "}'
+                    Benign     = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Authorization about abcd and abacus'
                 }
             }
             if ($hsEval88.EqBearer -cne 'Authorization=Bearer [REDACTED]') { $q4905Fail.Add("eq-bearer=$($hsEval88.EqBearer)") }
@@ -21442,7 +21442,7 @@ try {
         # Q50-01: http-smoke Protect-QaSecretText redacts escaped JSON for non-Authorization keys, double-escaped JSON, leading/trailing spaces, and \n / \" boundaries
         $q5001Fail = [System.Collections.Generic.List[string]]::new()
         $hsRegFn89 = Get-AstFunctionDefinition -ScriptPath $hsPs89 -FunctionName 'Register-QaSecretValue'
-        $hsProFn89 = Get-AstFunctionDefinition -ScriptPath $hsPs89 -FunctionName 'Protect-QaSecretText'
+        $hsProFn89 = Get-AstFunctionDefinition -ScriptPath $hsPs89 -FunctionName 'Protect-QaSmokeSecretText'
         if ($null -eq $hsRegFn89 -or $null -eq $hsProFn89) {
             $q5001Fail.Add('hs:missing-helpers')
         }
@@ -21454,22 +21454,22 @@ try {
                 Invoke-Expression $hsProFn89.Extent.Text
                 Register-QaSecretValue -Value 'ab' -MinLength 1
                 return [PSCustomObject]@{
-                    EscEspoAuth  = Protect-QaSecretText -Text '{"err":"{\"Espo-Authorization\":\"ab\"}"}'
-                    EscEspoTok   = Protect-QaSecretText -Text '{"err":"{\"Espo-Authorization-By-Token\":\"ab\"}"}'
-                    EscPwd       = Protect-QaSecretText -Text '{"err":"{\"password\":\"ab\"}"}'
-                    EscTok       = Protect-QaSecretText -Text '{"err":"{\"token\":\"ab\"}"}'
-                    EscApiKey    = Protect-QaSecretText -Text '{"err":"{\"apiKey\":\"ab\"}"}'
-                    EscXApiKey   = Protect-QaSecretText -Text '{"err":"{\"X-Api-Key\":\"ab\"}"}'
-                    DblEscAuth   = Protect-QaSecretText -Text '{\\"Authorization\\":\\"Bearer ab\\"}'
-                    DblEscEspo   = Protect-QaSecretText -Text '{\\"Espo-Authorization\\":\\"ab\\"}'
-                    PwdTrailSp   = Protect-QaSecretText -Text '{"password": "ab "}'
-                    PwdLeadSp    = Protect-QaSecretText -Text '{"password": " ab"}'
-                    AuthLeadSp   = Protect-QaSecretText -Text '{"Authorization": " Bearer ab"}'
-                    AuthNl       = Protect-QaSecretText -Text '{"err":"Authorization: Bearer ab\n"}'
-                    AuthEscQuote = Protect-QaSecretText -Text '{"err":"Authorization: Bearer ab\""}'
-                    CliEqNl      = Protect-QaSecretText -Text '{"err":"--admin-password=ab\n"}'
-                    CliSpNl      = Protect-QaSecretText -Text '{"err":"--admin-password ab\n"}'
-                    BenignProse  = Protect-QaSecretText -Text 'password about abcd and {"password":"abcd"}'
+                    EscEspoAuth  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"Espo-Authorization\":\"ab\"}"}'
+                    EscEspoTok   = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"Espo-Authorization-By-Token\":\"ab\"}"}'
+                    EscPwd       = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"password\":\"ab\"}"}'
+                    EscTok       = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"token\":\"ab\"}"}'
+                    EscApiKey    = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"apiKey\":\"ab\"}"}'
+                    EscXApiKey   = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"X-Api-Key\":\"ab\"}"}'
+                    DblEscAuth   = Protect-QaSmokeSecretText -RegisteredOnly -Text '{\\"Authorization\\":\\"Bearer ab\\"}'
+                    DblEscEspo   = Protect-QaSmokeSecretText -RegisteredOnly -Text '{\\"Espo-Authorization\\":\\"ab\\"}'
+                    PwdTrailSp   = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password": "ab "}'
+                    PwdLeadSp    = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password": " ab"}'
+                    AuthLeadSp   = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"Authorization": " Bearer ab"}'
+                    AuthNl       = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"Authorization: Bearer ab\n"}'
+                    AuthEscQuote = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"Authorization: Bearer ab\""}'
+                    CliEqNl      = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"--admin-password=ab\n"}'
+                    CliSpNl      = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"--admin-password ab\n"}'
+                    BenignProse  = Protect-QaSmokeSecretText -RegisteredOnly -Text 'password about abcd and {"password":"abcd"}'
                 }
             }
             $expect89Map = [ordered]@{
@@ -22070,7 +22070,7 @@ try {
         # Q51-02: http-smoke Protect-QaSecretText redacts JSON-escaped whitespace inside quotes, inner-quoted Authorization tokens, and JSON-escaped / double-escaped long secrets containing quotes/backslashes
         $q5102Fail = [System.Collections.Generic.List[string]]::new()
         $hsRegFn90 = Get-AstFunctionDefinition -ScriptPath $hsPs90 -FunctionName 'Register-QaSecretValue'
-        $hsProFn90 = Get-AstFunctionDefinition -ScriptPath $hsPs90 -FunctionName 'Protect-QaSecretText'
+        $hsProFn90 = Get-AstFunctionDefinition -ScriptPath $hsPs90 -FunctionName 'Protect-QaSmokeSecretText'
         if ($null -eq $hsRegFn90 -or $null -eq $hsProFn90) {
             $q5102Fail.Add('hs:missing-helpers')
         }
@@ -22085,22 +22085,22 @@ try {
                 Register-QaSecretValue -Value 'Qa"Pass\123' -MinLength 4
                 Register-QaSecretValue -Value 'Qa/Pass+123=' -MinLength 4
                 return [PSCustomObject]@{
-                    JsonEscNlPwd     = Protect-QaSecretText -Text '{"password":"ab\n"}'
-                    JsonEscTabCrLf   = Protect-QaSecretText -Text '{"password":"\tab\r\n"}'
-                    DblEscNlPwd      = Protect-QaSecretText -Text '{"err":"{\"password\":\"ab\\n\"}"}'
-                    AuthEscCrLf      = Protect-QaSecretText -Text '{"Authorization":"Bearer ab\r\n"}'
-                    AuthInnerDblQ    = Protect-QaSecretText -Text '{"Authorization":"Bearer \"ab\""}'
-                    AuthInnerSglQ    = Protect-QaSecretText -Text '{"Authorization":"Bearer ''ab''"}'
-                    AuthDblEscInner  = Protect-QaSecretText -Text '{"err":"{\"Authorization\":\"Bearer \\\"ab\\\"\"}"}'
-                    LongJsonEsc      = Protect-QaSecretText -Text '{"password":"Qa\"Pass\\123"}'
-                    LongDblJsonEsc   = Protect-QaSecretText -Text '{"err":"{\"password\":\"Qa\\\"Pass\\\\123\"}"}'
-                    LongSlashEsc     = Protect-QaSecretText -Text '{"Espo-Authorization":"Qa\/Pass+123="}'
-                    LongDblSlashEsc  = Protect-QaSecretText -Text '{"err":"{\"Espo-Authorization\":\"Qa\\/Pass+123=\"}"}'
-                    LongPhpDblSlash  = Protect-QaSecretText -Text '{"err":"{\"Espo-Authorization\":\"Qa\\\/Pass+123=\"}"}'
-                    ShortSlashEsc    = Protect-QaSecretText -Text '{"password":"a\/b"}'
-                    ShortDblSlashEsc = Protect-QaSecretText -Text '{"err":"{\"password\":\"a\\/b\"}"}'
-                    ShortPhpDblSlash = Protect-QaSecretText -Text '{"err":"{\"password\":\"a\\\/b\"}"}'
-                    BenignNoLeak     = Protect-QaSecretText -Text '{"Authorization":"Bearer \"abcd\""} and {"password":"abcd\n"}'
+                    JsonEscNlPwd     = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"ab\n"}'
+                    JsonEscTabCrLf   = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"\tab\r\n"}'
+                    DblEscNlPwd      = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"password\":\"ab\\n\"}"}'
+                    AuthEscCrLf      = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"Authorization":"Bearer ab\r\n"}'
+                    AuthInnerDblQ    = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"Authorization":"Bearer \"ab\""}'
+                    AuthInnerSglQ    = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"Authorization":"Bearer ''ab''"}'
+                    AuthDblEscInner  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"Authorization\":\"Bearer \\\"ab\\\"\"}"}'
+                    LongJsonEsc      = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"Qa\"Pass\\123"}'
+                    LongDblJsonEsc   = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"password\":\"Qa\\\"Pass\\\\123\"}"}'
+                    LongSlashEsc     = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"Espo-Authorization":"Qa\/Pass+123="}'
+                    LongDblSlashEsc  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"Espo-Authorization\":\"Qa\\/Pass+123=\"}"}'
+                    LongPhpDblSlash  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"Espo-Authorization\":\"Qa\\\/Pass+123=\"}"}'
+                    ShortSlashEsc    = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"a\/b"}'
+                    ShortDblSlashEsc = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"password\":\"a\\/b\"}"}'
+                    ShortPhpDblSlash = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"password\":\"a\\\/b\"}"}'
+                    BenignNoLeak     = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"Authorization":"Bearer \"abcd\""} and {"password":"abcd\n"}'
                 }
             }
             $expect90Map = [ordered]@{
@@ -22332,7 +22332,7 @@ try {
         # Q52-02: http-smoke Get-QaSafeBodySnippet redacts BEFORE collapsing whitespace + Protect-QaSecretText redacts PHP \uXXXX non-ASCII secrets, unquoted Bearer\t / Bearer\u0020 / password = \t, and \f / \u000b
         $q5202Fail = [System.Collections.Generic.List[string]]::new()
         $hsRegFn91 = Get-AstFunctionDefinition -ScriptPath $hsPs91 -FunctionName 'Register-QaSecretValue'
-        $hsProFn91 = Get-AstFunctionDefinition -ScriptPath $hsPs91 -FunctionName 'Protect-QaSecretText'
+        $hsProFn91 = Get-AstFunctionDefinition -ScriptPath $hsPs91 -FunctionName 'Protect-QaSmokeSecretText'
         $hsSnipFn91 = Get-AstFunctionDefinition -ScriptPath $hsPs91 -FunctionName 'Get-QaSafeBodySnippet'
         if ($null -eq $hsRegFn91 -or $null -eq $hsProFn91 -or $null -eq $hsSnipFn91) {
             $q5202Fail.Add('hs:missing-helpers')
@@ -22351,20 +22351,20 @@ try {
                 $redosInput2 = '--admin-password ' + (' ' * 20000) + 'nomatch'
                 $redosInput3 = 'Authorization: Bearer ' + (' ' * 20000) + 'nomatch'
                 $swRedos = [System.Diagnostics.Stopwatch]::StartNew()
-                $null = Protect-QaSecretText -Text $redosInput1
-                $null = Protect-QaSecretText -Text $redosInput2
-                $null = Protect-QaSecretText -Text $redosInput3
+                $null = Protect-QaSmokeSecretText -RegisteredOnly -Text $redosInput1
+                $null = Protect-QaSmokeSecretText -RegisteredOnly -Text $redosInput2
+                $null = Protect-QaSmokeSecretText -RegisteredOnly -Text $redosInput3
                 $swRedos.Stop()
                 return [PSCustomObject]@{
                     SnipMultiWs    = Get-QaSafeBodySnippet -Body "Error: password=my  secret`tpass failed"
-                    PhpUniLong     = Protect-QaSecretText -Text '{"password":"p\u00e9ss123"}'
-                    PhpUniDblLong  = Protect-QaSecretText -Text '{"err":"{\"password\":\"p\\u00e9ss123\"}"}'
-                    AuthUnqTab     = Protect-QaSecretText -Text '{"err":"Authorization: Bearer\tab\n"}'
-                    AuthUnqU20     = Protect-QaSecretText -Text '{"err":"Authorization: Bearer\u0020ab\n"}'
-                    PwdUnqTab      = Protect-QaSecretText -Text '{"err":"password = \tab\n"}'
-                    PwdFormFeed    = Protect-QaSecretText -Text '{"password":"\fab"}'
-                    PwdVertTab     = Protect-QaSecretText -Text '{"password":"\u000bab"}'
-                    BenignProse91  = Protect-QaSecretText -Text 'password = \tabcd and Authorization: Bearer\tabcd'
+                    PhpUniLong     = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"p\u00e9ss123"}'
+                    PhpUniDblLong  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"password\":\"p\\u00e9ss123\"}"}'
+                    AuthUnqTab     = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"Authorization: Bearer\tab\n"}'
+                    AuthUnqU20     = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"Authorization: Bearer\u0020ab\n"}'
+                    PwdUnqTab      = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"password = \tab\n"}'
+                    PwdFormFeed    = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"\fab"}'
+                    PwdVertTab     = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"\u000bab"}'
+                    BenignProse91  = Protect-QaSmokeSecretText -RegisteredOnly -Text 'password = \tabcd and Authorization: Bearer\tabcd'
                     RedosMs        = [int64]$swRedos.ElapsedMilliseconds
                 }
             }
@@ -22648,7 +22648,7 @@ try {
         # Q53-02: http-smoke Protect-QaSecretText redacts escaped-JSON whitespace around :=, CLI flag \t, unquoted Authorization:\nBearer, PHP slash-escaped URL userinfo, uppercase/mixed \uXXXX long secrets, preserves benign prose, and stays O(N) (<1000ms)
         $q5302Fail = [System.Collections.Generic.List[string]]::new()
         $hsRegFn92 = Get-AstFunctionDefinition -ScriptPath $hsPs92 -FunctionName 'Register-QaSecretValue'
-        $hsProFn92 = Get-AstFunctionDefinition -ScriptPath $hsPs92 -FunctionName 'Protect-QaSecretText'
+        $hsProFn92 = Get-AstFunctionDefinition -ScriptPath $hsPs92 -FunctionName 'Protect-QaSmokeSecretText'
         if ($null -eq $hsRegFn92 -or $null -eq $hsProFn92) {
             $q5302Fail.Add('hs:missing-helpers')
         }
@@ -22664,27 +22664,27 @@ try {
                 $sp20k = ' ' * 20000
                 $tb5k = '\t' * 5000
                 $sw92 = [System.Diagnostics.Stopwatch]::StartNew()
-                $null = Protect-QaSecretText -Text ('password = ' + $sp20k + 'nomatch')
-                $null = Protect-QaSecretText -Text ('password' + $sp20k + 'nomatch')
-                $null = Protect-QaSecretText -Text ('password = ' + $tb5k + 'nomatch')
-                $null = Protect-QaSecretText -Text ('--admin-password ' + $sp20k + 'nomatch')
-                $null = Protect-QaSecretText -Text ('Authorization: ' + $sp20k + 'nomatch')
-                $null = Protect-QaSecretText -Text ('Authorization: Bearer ' + $sp20k + 'nomatch')
+                $null = Protect-QaSmokeSecretText -RegisteredOnly -Text ('password = ' + $sp20k + 'nomatch')
+                $null = Protect-QaSmokeSecretText -RegisteredOnly -Text ('password' + $sp20k + 'nomatch')
+                $null = Protect-QaSmokeSecretText -RegisteredOnly -Text ('password = ' + $tb5k + 'nomatch')
+                $null = Protect-QaSmokeSecretText -RegisteredOnly -Text ('--admin-password ' + $sp20k + 'nomatch')
+                $null = Protect-QaSmokeSecretText -RegisteredOnly -Text ('Authorization: ' + $sp20k + 'nomatch')
+                $null = Protect-QaSmokeSecretText -RegisteredOnly -Text ('Authorization: Bearer ' + $sp20k + 'nomatch')
                 $sw92.Stop()
                 return [PSCustomObject]@{
-                    SepNl       = Protect-QaSecretText -Text '{\"password\":\n  \"ab\"}'
-                    SepTabBoth  = Protect-QaSecretText -Text '{\"password\"\t:\t\"ab\"}'
-                    SepU20      = Protect-QaSecretText -Text '{\"password\":\u0020\"ab\"}'
-                    AuthSepNl   = Protect-QaSecretText -Text '{\"Authorization\":\n\"Bearer ab\"}'
-                    AuthUnqNl   = Protect-QaSecretText -Text 'Authorization:\nBearer ab'
-                    CliFlagTab  = Protect-QaSecretText -Text 'cmd: --admin-password\tab'
-                    PhpUrl1     = Protect-QaSecretText -Text '{"url":"http:\/\/admin:ab@127.0.0.1:8081"}'
-                    PhpUrl2     = Protect-QaSecretText -Text '{"err":"{\"url\":\"http:\\/\\/admin:ab@127.0.0.1:8081\"}"}'
-                    LongUpperU  = Protect-QaSecretText -Text '{"pw":"caf\u00E91234"}'
-                    LongMixedU  = Protect-QaSecretText -Text '{"pw":"caf\u00e9\u00C999"}'
-                    BenignCli   = Protect-QaSecretText -Text 'cmd: --admin-password\tabcd'
-                    BenignAuth  = Protect-QaSecretText -Text 'Authorization:\nBearer abcd'
-                    BenignCase  = Protect-QaSecretText -Text '{"pw":"CAF\u00E91234"}'
+                    SepNl       = Protect-QaSmokeSecretText -RegisteredOnly -Text '{\"password\":\n  \"ab\"}'
+                    SepTabBoth  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{\"password\"\t:\t\"ab\"}'
+                    SepU20      = Protect-QaSmokeSecretText -RegisteredOnly -Text '{\"password\":\u0020\"ab\"}'
+                    AuthSepNl   = Protect-QaSmokeSecretText -RegisteredOnly -Text '{\"Authorization\":\n\"Bearer ab\"}'
+                    AuthUnqNl   = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Authorization:\nBearer ab'
+                    CliFlagTab  = Protect-QaSmokeSecretText -RegisteredOnly -Text 'cmd: --admin-password\tab'
+                    PhpUrl1     = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"url":"http:\/\/admin:ab@127.0.0.1:8081"}'
+                    PhpUrl2     = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"url\":\"http:\\/\\/admin:ab@127.0.0.1:8081\"}"}'
+                    LongUpperU  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"pw":"caf\u00E91234"}'
+                    LongMixedU  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"pw":"caf\u00e9\u00C999"}'
+                    BenignCli   = Protect-QaSmokeSecretText -RegisteredOnly -Text 'cmd: --admin-password\tabcd'
+                    BenignAuth  = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Authorization:\nBearer abcd'
+                    BenignCase  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"pw":"CAF\u00E91234"}'
                     RedosMs     = [int64]$sw92.ElapsedMilliseconds
                 }
             }
@@ -22958,7 +22958,7 @@ try {
         # Q54-02: http-smoke Protect-QaSecretText redacts trailing <>|! boundaries, PHP JSON_HEX_* (\u003c/\u003e/\u0026/\u0027/\u0022), and percent-encoded URL userinfo while keeping O(N) & preserving benign prose
         $q5402Fail = [System.Collections.Generic.List[string]]::new()
         $hsRegFn93 = Get-AstFunctionDefinition -ScriptPath $hsPs93 -FunctionName 'Register-QaSecretValue'
-        $hsProFn93 = Get-AstFunctionDefinition -ScriptPath $hsPs93 -FunctionName 'Protect-QaSecretText'
+        $hsProFn93 = Get-AstFunctionDefinition -ScriptPath $hsPs93 -FunctionName 'Protect-QaSmokeSecretText'
         if ($null -eq $hsRegFn93 -or $null -eq $hsProFn93) {
             $q5402Fail.Add('hs:missing-helpers')
         }
@@ -22976,22 +22976,22 @@ try {
                 Register-QaSecretValue -Value 'p@ss/w:1' -MinLength 4
                 $sp20k = ' ' * 20000
                 $sw93 = [System.Diagnostics.Stopwatch]::StartNew()
-                $null = Protect-QaSecretText -Text ('password=' + $sp20k + 'nomatch<')
-                $null = Protect-QaSecretText -Text ('http://admin:' + $sp20k + '@127.0.0.1')
+                $null = Protect-QaSmokeSecretText -RegisteredOnly -Text ('password=' + $sp20k + 'nomatch<')
+                $null = Protect-QaSmokeSecretText -RegisteredOnly -Text ('http://admin:' + $sp20k + '@127.0.0.1')
                 $sw93.Stop()
                 return [PSCustomObject]@{
-                    XmlEnd      = Protect-QaSecretText -Text '<error>password=s3</error>'
-                    PipeEnd     = Protect-QaSecretText -Text 'dbPassword=s3|err'
-                    BangEnd     = Protect-QaSecretText -Text '--admin-password=s3!'
-                    HexLongLo   = Protect-QaSecretText -Text '{"password":"p\u003ca\u0027s\u0026\u003e"}'
-                    HexLongUp   = Protect-QaSecretText -Text '{"password":"p\u003Ca\u0027s\u0026\u003E"}'
-                    HexShortAp  = Protect-QaSecretText -Text '{"password":"a\u0027b"}'
-                    HexShortLt  = Protect-QaSecretText -Text '{"password":"a\u003cb"}'
-                    PctLongUrl  = Protect-QaSecretText -Text 'http://admin:p%40ss%2Fw%3A1@127.0.0.1:8081/api'
-                    PctLongMix  = Protect-QaSecretText -Text 'http://admin:p%40ss%2fw%3A1@127.0.0.1:8081/api'
-                    PctShortUrl = Protect-QaSecretText -Text 'http://admin:a%2Fb@127.0.0.1:8081/api'
-                    BenignWord  = Protect-QaSecretText -Text '<error>password=s3cd</error> dbPassword=s3x|err'
-                    BenignCase  = Protect-QaSecretText -Text '{"password":"P\u003ca\u0027s\u0026\u003e"}'
+                    XmlEnd      = Protect-QaSmokeSecretText -RegisteredOnly -Text '<error>password=s3</error>'
+                    PipeEnd     = Protect-QaSmokeSecretText -RegisteredOnly -Text 'dbPassword=s3|err'
+                    BangEnd     = Protect-QaSmokeSecretText -RegisteredOnly -Text '--admin-password=s3!'
+                    HexLongLo   = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"p\u003ca\u0027s\u0026\u003e"}'
+                    HexLongUp   = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"p\u003Ca\u0027s\u0026\u003E"}'
+                    HexShortAp  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"a\u0027b"}'
+                    HexShortLt  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"a\u003cb"}'
+                    PctLongUrl  = Protect-QaSmokeSecretText -RegisteredOnly -Text 'http://admin:p%40ss%2Fw%3A1@127.0.0.1:8081/api'
+                    PctLongMix  = Protect-QaSmokeSecretText -RegisteredOnly -Text 'http://admin:p%40ss%2fw%3A1@127.0.0.1:8081/api'
+                    PctShortUrl = Protect-QaSmokeSecretText -RegisteredOnly -Text 'http://admin:a%2Fb@127.0.0.1:8081/api'
+                    BenignWord  = Protect-QaSmokeSecretText -RegisteredOnly -Text '<error>password=s3cd</error> dbPassword=s3x|err'
+                    BenignCase  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"P\u003ca\u0027s\u0026\u003e"}'
                     RedosMs     = [int64]$sw93.ElapsedMilliseconds
                 }
             }
@@ -23245,9 +23245,9 @@ try {
         # Q55-03: Protect-QaSecretText partial JSON_HEX_* subsets, urlencode + spaces & backtick boundaries (O(N))
         $q5503Fail = [System.Collections.Generic.List[string]]::new()
         $hsRegFn94 = Get-AstFunctionDefinition -ScriptPath $hsPs94 -FunctionName 'Register-QaSecretValue'
-        $hsProFn94 = Get-AstFunctionDefinition -ScriptPath $hsPs94 -FunctionName 'Protect-QaSecretText'
+        $hsProFn94 = Get-AstFunctionDefinition -ScriptPath $hsPs94 -FunctionName 'Protect-QaSmokeSecretText'
         if ($null -eq $hsRegFn94 -or $null -eq $hsProFn94) {
-            $q5503Fail.Add('missing-Protect-QaSecretText')
+            $q5503Fail.Add('missing-Protect-QaSmokeSecretText')
         }
         else {
             $hsEval94 = & {
@@ -23265,22 +23265,22 @@ try {
                 Register-QaSecretValue -Value 's3' -MinLength 1
                 $sw94 = [System.Diagnostics.Stopwatch]::StartNew()
                 $stress94 = ('a' * 40000) + 'password=nope'
-                $null = Protect-QaSecretText -Text $stress94
+                $null = Protect-QaSmokeSecretText -RegisteredOnly -Text $stress94
                 $sw94.Stop()
                 return [PSCustomObject]@{
-                    HexTagAmp       = Protect-QaSecretText -Text '{"password":"p\u003ca''s\u0026\u003e\""}'
-                    HexTagOnly      = Protect-QaSecretText -Text '{"password":"p\u003ca''s&\u003e\""}'
-                    HexAposQuot     = Protect-QaSecretText -Text '{"password":"p<a\u0027s&>\u0022"}'
-                    HexDblEsc       = Protect-QaSecretText -Text '{"err":"{\"password\":\"p\\u003ca''s\\u0026\\u003e\\\"\"}"}'
-                    HexDblOuterQuot = Protect-QaSecretText -Text '{"err":"\u0022p\\u003ca''s&\u003e\\\u0022\u0022"}'
-                    HexPrefixOrder  = Protect-QaSecretText -Text '{"password":"zzzz\u003ca&b"}'
-                    HexShortPartial = Protect-QaSecretText -Text '{"password":"\u003c&\u003e"}'
-                    FormPlusLong    = Protect-QaSecretText -Text 'POST body: password=my+secret+pass&ok=1'
-                    FormPlusBang    = Protect-QaSecretText -Text 'POST body: password=my+secret+pass%21&ok=1'
-                    FormPlusShort   = Protect-QaSecretText -Text 'POST body: password=a+b&ok=1'
-                    BacktickShort   = Protect-QaSecretText -Text 'Hint: `password=s3` failed'
-                    BacktickDot     = Protect-QaSecretText -Text 'Hint: `password=s3.` failed'
-                    BenignOut       = Protect-QaSecretText -Text "safe <tag> & 'q' + world ``ok`` password=s3x"
+                    HexTagAmp       = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"p\u003ca''s\u0026\u003e\""}'
+                    HexTagOnly      = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"p\u003ca''s&\u003e\""}'
+                    HexAposQuot     = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"p<a\u0027s&>\u0022"}'
+                    HexDblEsc       = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"{\"password\":\"p\\u003ca''s\\u0026\\u003e\\\"\"}"}'
+                    HexDblOuterQuot = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"err":"\u0022p\\u003ca''s&\u003e\\\u0022\u0022"}'
+                    HexPrefixOrder  = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"zzzz\u003ca&b"}'
+                    HexShortPartial = Protect-QaSmokeSecretText -RegisteredOnly -Text '{"password":"\u003c&\u003e"}'
+                    FormPlusLong    = Protect-QaSmokeSecretText -RegisteredOnly -Text 'POST body: password=my+secret+pass&ok=1'
+                    FormPlusBang    = Protect-QaSmokeSecretText -RegisteredOnly -Text 'POST body: password=my+secret+pass%21&ok=1'
+                    FormPlusShort   = Protect-QaSmokeSecretText -RegisteredOnly -Text 'POST body: password=a+b&ok=1'
+                    BacktickShort   = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Hint: `password=s3` failed'
+                    BacktickDot     = Protect-QaSmokeSecretText -RegisteredOnly -Text 'Hint: `password=s3.` failed'
+                    BenignOut       = Protect-QaSmokeSecretText -RegisteredOnly -Text "safe <tag> & 'q' + world ``ok`` password=s3x"
                     Ms              = [int64]$sw94.ElapsedMilliseconds
                 }
             }
@@ -23530,7 +23530,7 @@ try {
         $q5602Fail = [System.Collections.Generic.List[string]]::new()
         $hsPath96 = Join-Path $PSScriptRoot 'http-smoke.ps1'
         $hsRegFn96 = Get-AstFunctionDefinition -ScriptPath $hsPath96 -FunctionName 'Register-QaSecretValue'
-        $hsProFn96 = Get-AstFunctionDefinition -ScriptPath $hsPath96 -FunctionName 'Protect-QaSecretText'
+        $hsProFn96 = Get-AstFunctionDefinition -ScriptPath $hsPath96 -FunctionName 'Protect-QaSmokeSecretText'
         if ($null -eq $hsRegFn96 -or $null -eq $hsProFn96) {
             $q5602Fail.Add('missing-http-smoke-redaction-fns')
         }
@@ -23575,20 +23575,20 @@ try {
                     @{ Tag = 'short-js-enc-lower'; Text = 'token=!%3ca&ok=1'; Leak = '!%3ca' }
                 )
                 foreach ($v96 in $vectors96) {
-                    $res96 = Protect-QaSecretText -Text $v96.Text
+                    $res96 = Protect-QaSmokeSecretText -RegisteredOnly -Text $v96.Text
                     if ($res96.Contains($v96.Leak) -or (-not $res96.Contains('[REDACTED]'))) {
                         $f96.Add("leak:$($v96.Tag):got=$res96")
                     }
                 }
                 # Positive control: unrelated benign HTML/URL text untouched
                 $benign96 = 'status=200&msg=hello%20world&tag=&lt;ok&gt;'
-                if ((Protect-QaSecretText -Text $benign96) -cne $benign96) {
+                if ((Protect-QaSmokeSecretText -RegisteredOnly -Text $benign96) -cne $benign96) {
                     $f96.Add('corrupted-benign-text')
                 }
                 # O(N) latency check on 80k adversarial input
                 $big96 = ('h&lt;a' * 13333) + 'tail'
                 $sw96 = [System.Diagnostics.Stopwatch]::StartNew()
-                $null = Protect-QaSecretText -Text $big96
+                $null = Protect-QaSmokeSecretText -RegisteredOnly -Text $big96
                 $sw96.Stop()
                 if ($sw96.ElapsedMilliseconds -gt 2000) {
                     $f96.Add("slow-perf:$($sw96.ElapsedMilliseconds)ms")
@@ -26793,7 +26793,7 @@ class Installer {
         if (-not $hsWsThrew106) { $q6904Fail.Add('http-smoke-did-not-reject-whitespace-AdminPassword-upfront') }
         $fnCleanItems106 = Get-AstFunctionDefinition -ScriptPath $hsPath106 -FunctionName 'Invoke-QaExternalCleanupItems'
         $fnSafeBody106   = Get-AstFunctionDefinition -ScriptPath $hsPath106 -FunctionName 'Get-QaSafeBodySnippet'
-        $fnProt106       = Get-AstFunctionDefinition -ScriptPath $hsPath106 -FunctionName 'Protect-QaSecretText'
+        $fnProt106       = Get-AstFunctionDefinition -ScriptPath $hsPath106 -FunctionName 'Protect-QaSmokeSecretText'
         if ($null -eq $fnCleanItems106 -or $null -eq $fnSafeBody106 -or $null -eq $fnProt106) {
             $q6904Fail.Add('http-smoke-missing-cleanup-or-redaction-fn')
         }
@@ -29166,9 +29166,9 @@ try {
 
         $hsPath114 = Join-Path $PSScriptRoot 'http-smoke.ps1'
         $hsAst114 = Parse-PowerShellAst -ScriptPath $hsPath114
-        $hsProt114 = Get-AstFunctionDefinition -ScriptPath $hsPath114 -FunctionName 'Protect-QaSecretText'
-        if ($null -eq $hsProt114 -or $hsProt114.Extent.Text -notmatch 'Invoke-QaSecretRedaction') {
-            $q7801Fail.Add('http-smoke-Protect-QaSecretText-not-delegating-to-Invoke-QaSecretRedaction')
+        $hsProt114 = Get-AstFunctionDefinition -ScriptPath $hsPath114 -FunctionName 'Protect-QaSmokeSecretText'
+        if ($null -eq $hsProt114 -or $hsProt114.Extent.Text -notmatch 'Invoke-QaSecretRedaction' -or $hsProt114.Extent.Text -notmatch '-RedactGenericPatterns') {
+            $q7801Fail.Add('http-smoke-Protect-QaSmokeSecretText-not-delegating-to-Invoke-QaSecretRedaction')
         }
         $hsHasComposerParam = @($hsAst114.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'ComposerBin' }).Count -gt 0
         $hsSrc114 = Get-Content -LiteralPath $hsPath114 -Raw -Encoding UTF8
@@ -29223,75 +29223,93 @@ try {
         [System.IO.File]::WriteAllText((Join-Path $rtrCli114 'ok.js'), $okJsBody114, [System.Text.UTF8Encoding]::new($false))
 
         $rtrPort114 = 0
-        $tcpProbe114 = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
-        try { $tcpProbe114.Start(); $rtrPort114 = $tcpProbe114.LocalEndpoint.Port } finally { $tcpProbe114.Stop() }
         $rtrProc114 = $null
+        $rtrOut114 = Join-Path $t114Dir 'rtr114.out.log'
+        $rtrErr114 = Join-Path $t114Dir 'rtr114.err.log'
+        $hcHandler114 = [System.Net.Http.HttpClientHandler]::new()
+        $hcHandler114.UseProxy = $false
+        $hcHandler114.AllowAutoRedirect = $false
+        $hc114 = [System.Net.Http.HttpClient]::new($hcHandler114)
+        $hc114.Timeout = [TimeSpan]::FromSeconds(5)
         try {
             $rtrScript114 = Join-Path $PSScriptRoot 'router.php'
-            $rtrArgs114 = Format-QaProcessArgumentList -Arguments @('-d', 'opcache.enable=0', '-d', 'opcache.restrict_api=', '-S', "127.0.0.1:$rtrPort114", '-t', $rtrPub114, $rtrScript114)
-            $rtrProc114 = Start-Process -FilePath $toolchain.PhpBin -ArgumentList $rtrArgs114 -WorkingDirectory $rtrApp114 -PassThru -WindowStyle Hidden
             $rtrReady114 = $false
-            for ($w = 0; $w -lt 40; $w++) {
-                if (Test-TcpPortOpen -HostName '127.0.0.1' -Port $rtrPort114 -TimeoutMs 150) { $rtrReady114 = $true; break }
-                Start-Sleep -Milliseconds 100
+            for ($att114 = 0; $att114 -lt 3 -and -not $rtrReady114; $att114++) {
+                $rtrOut114 = Join-Path $t114Dir "rtr114-a$att114.out.log"
+                $rtrErr114 = Join-Path $t114Dir "rtr114-a$att114.err.log"
+                $tcpProbe114 = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+                try { $tcpProbe114.Start(); $rtrPort114 = $tcpProbe114.LocalEndpoint.Port } finally { $tcpProbe114.Stop() }
+                $rtrArgs114 = Format-QaProcessArgumentList -Arguments (Get-QaPhpServerArgs -HttpPort $rtrPort114 -PublicDir $rtrPub114 -RouterPhp $rtrScript114 -TempDir $t114Dir)
+                $rtrProc114 = Start-Process -FilePath $toolchain.PhpBin -ArgumentList $rtrArgs114 -WorkingDirectory $rtrApp114 -RedirectStandardOutput $rtrOut114 -RedirectStandardError $rtrErr114 -PassThru -WindowStyle Hidden
+                for ($w = 0; $w -lt 40; $w++) {
+                    if ($rtrProc114.HasExited) { break }
+                    if (Test-TcpPortOpen -HostName '127.0.0.1' -Port $rtrPort114 -TimeoutMs 150) {
+                        try {
+                            $hResp114 = $hc114.GetAsync("http://127.0.0.1:$rtrPort114/").GetAwaiter().GetResult()
+                            $hBody114 = $hResp114.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                            $hCode114 = [int]$hResp114.StatusCode
+                            $hResp114.Dispose()
+                            if ($hCode114 -eq 200 -and $hBody114 -ceq 'ROOT_OK') { $rtrReady114 = $true; break }
+                        }
+                        catch {}
+                    }
+                    Start-Sleep -Milliseconds 100
+                }
+                if (-not $rtrReady114 -and $null -ne $rtrProc114) {
+                    try { if (-not $rtrProc114.HasExited) { Stop-Process -Id $rtrProc114.Id -Force -ErrorAction SilentlyContinue; $null = $rtrProc114.WaitForExit(1000) } } catch {}
+                    try { $rtrProc114.Dispose() } catch {}
+                    $rtrProc114 = $null
+                }
             }
             if (-not $rtrReady114) {
-                $q7802Fail.Add('router-server-did-not-start')
+                $rtrTail114 = Get-QaLogTailSafe -Path $rtrErr114 -TailLines 5
+                $q7802Fail.Add("router-server-did-not-start($rtrTail114)")
             }
             else {
-                $hcHandler114 = [System.Net.Http.HttpClientHandler]::new()
-                $hcHandler114.UseProxy = $false
-                $hcHandler114.AllowAutoRedirect = $false
-                $hc114 = [System.Net.Http.HttpClient]::new($hcHandler114)
-                $hc114.Timeout = [TimeSpan]::FromSeconds(5)
-                try {
-                    foreach ($rCase in @(
-                        @{ Method = 'GET';  Path = '/client/.env';             Want = 403; Tag = 'dot-env' },
-                        @{ Method = 'GET';  Path = '/client/.missing-dotfile'; Want = 403; Tag = 'dot-missing' },
-                        @{ Method = 'GET';  Path = '/client/.hidden/a.js';     Want = 403; Tag = 'dot-dir' },
-                        @{ Method = 'GET';  Path = '/client/evil.php';         Want = 403; Tag = 'client-php' },
-                        @{ Method = 'GET';  Path = '/client/evil.php.';        Want = 403; Tag = 'client-php-dot' },
-                        @{ Method = 'GET';  Path = '/client/evil.phtml';       Want = 403; Tag = 'client-phtml' },
-                        @{ Method = 'GET';  Path = '/client/does-not-exist.js'; Want = 404; Tag = 'client-404' }
-                    )) {
-                        $req114 = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::new($rCase.Method), "http://127.0.0.1:$rtrPort114$($rCase.Path)")
-                        $resp114 = $hc114.SendAsync($req114).GetAwaiter().GetResult()
-                        $code114 = [int]$resp114.StatusCode
-                        $resp114.Dispose()
-                        $req114.Dispose()
-                        if ($code114 -ne $rCase.Want) {
-                            $q7802Fail.Add("router-$($rCase.Tag)(got=$code114,want=$($rCase.Want))")
-                        }
+                foreach ($rCase in @(
+                    @{ Method = 'GET';  Path = '/client/.env';             Want = 403; Tag = 'dot-env' },
+                    @{ Method = 'GET';  Path = '/client/.missing-dotfile'; Want = 403; Tag = 'dot-missing' },
+                    @{ Method = 'GET';  Path = '/client/.hidden/a.js';     Want = 403; Tag = 'dot-dir' },
+                    @{ Method = 'GET';  Path = '/client/evil.php';         Want = 403; Tag = 'client-php' },
+                    @{ Method = 'GET';  Path = '/client/evil.php.';        Want = 403; Tag = 'client-php-dot' },
+                    @{ Method = 'GET';  Path = '/client/evil.phtml';       Want = 403; Tag = 'client-phtml' },
+                    @{ Method = 'GET';  Path = '/client/does-not-exist.js'; Want = 404; Tag = 'client-404' }
+                )) {
+                    $req114 = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::new($rCase.Method), "http://127.0.0.1:$rtrPort114$($rCase.Path)")
+                    $resp114 = $hc114.SendAsync($req114).GetAwaiter().GetResult()
+                    $code114 = [int]$resp114.StatusCode
+                    $resp114.Dispose()
+                    $req114.Dispose()
+                    if ($code114 -ne $rCase.Want) {
+                        $q7802Fail.Add("router-$($rCase.Tag)(got=$code114,want=$($rCase.Want))")
                     }
-                    # GET /client/ok.js -> 200 + Content-Length + exact body
-                    $reqGet = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, "http://127.0.0.1:$rtrPort114/client/ok.js")
-                    $respGet = $hc114.SendAsync($reqGet).GetAwaiter().GetResult()
-                    $getBody = $respGet.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-                    $getCL = $respGet.Content.Headers.ContentLength
-                    if ([int]$respGet.StatusCode -ne 200 -or $getBody -cne $okJsBody114 -or $getCL -ne $okJsBody114.Length) {
-                        $q7802Fail.Add("router-get-okjs(code=$([int]$respGet.StatusCode),cl=$getCL,len=$($getBody.Length))")
-                    }
-                    $respGet.Dispose(); $reqGet.Dispose()
+                }
+                # GET /client/ok.js -> 200 + Content-Length + exact body
+                $reqGet = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, "http://127.0.0.1:$rtrPort114/client/ok.js")
+                $respGet = $hc114.SendAsync($reqGet).GetAwaiter().GetResult()
+                $getBody = $respGet.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                $getCL = $respGet.Content.Headers.ContentLength
+                if ([int]$respGet.StatusCode -ne 200 -or $getBody -cne $okJsBody114 -or $getCL -ne $okJsBody114.Length) {
+                    $q7802Fail.Add("router-get-okjs(code=$([int]$respGet.StatusCode),cl=$getCL,len=$($getBody.Length))")
+                }
+                $respGet.Dispose(); $reqGet.Dispose()
 
-                    # HEAD /client/ok.js -> 200 + Content-Length == file length + 0-byte body
-                    $reqHead = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Head, "http://127.0.0.1:$rtrPort114/client/ok.js")
-                    $respHead = $hc114.SendAsync($reqHead).GetAwaiter().GetResult()
-                    $headBytes = $respHead.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
-                    $headCL = $respHead.Content.Headers.ContentLength
-                    if ([int]$respHead.StatusCode -ne 200 -or $headBytes.Length -ne 0 -or $headCL -ne $okJsBody114.Length) {
-                        $q7802Fail.Add("router-head-okjs(code=$([int]$respHead.StatusCode),cl=$headCL,bodyBytes=$($headBytes.Length))")
-                    }
-                    $respHead.Dispose(); $reqHead.Dispose()
+                # HEAD /client/ok.js -> 200 + Content-Length == file length + 0-byte body
+                $reqHead = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Head, "http://127.0.0.1:$rtrPort114/client/ok.js")
+                $respHead = $hc114.SendAsync($reqHead).GetAwaiter().GetResult()
+                $headBytes = $respHead.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+                $headCL = $respHead.Content.Headers.ContentLength
+                if ([int]$respHead.StatusCode -ne 200 -or $headBytes.Length -ne 0 -or $headCL -ne $okJsBody114.Length) {
+                    $q7802Fail.Add("router-head-okjs(code=$([int]$respHead.StatusCode),cl=$headCL,bodyBytes=$($headBytes.Length))")
                 }
-                finally {
-                    $hc114.Dispose()
-                    $hcHandler114.Dispose()
-                }
+                $respHead.Dispose(); $reqHead.Dispose()
             }
         }
         finally {
+            try { $hc114.Dispose() } catch {}
+            try { $hcHandler114.Dispose() } catch {}
             if ($null -ne $rtrProc114) {
-                try { if (-not $rtrProc114.HasExited) { Stop-Process -Id $rtrProc114.Id -Force -ErrorAction SilentlyContinue } } catch {}
+                try { if (-not $rtrProc114.HasExited) { Stop-Process -Id $rtrProc114.Id -Force -ErrorAction SilentlyContinue; $null = $rtrProc114.WaitForExit(2000) } } catch {}
                 try { $rtrProc114.Dispose() } catch {}
             }
         }
@@ -29331,7 +29349,7 @@ try {
         $prevNf114 = $PSNativeCommandUseErrorActionPreference
         try {
             $PSNativeCommandUseErrorActionPreference = $false
-            $rawFatI = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 $instPath114 "--target-dir=$fatalApp114" 2>&1)
+            $rawFatI = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $instPath114 "--target-dir=$fatalApp114" 2>&1)
             $ecFatI = $LASTEXITCODE
             $outFatI = (@($rawFatI | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
         }
@@ -30542,6 +30560,7 @@ exit(1);
         $rPub117 = Join-Path $rApp117 'public'
         $rCli117 = Join-Path $rApp117 'client'
         New-Item -ItemType Directory -Path $rPub117, $rCli117 -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $rPub117 'index.php'), '<?php echo "ROOT_OK_117";', [System.Text.UTF8Encoding]::new($false))
         [System.IO.File]::WriteAllText((Join-Path $rPub117 '.env'), "SECRET=1`n", [System.Text.UTF8Encoding]::new($false))
         [System.IO.File]::WriteAllText((Join-Path $rPub117 'shell.phtml'), "<?php echo 1;`n", [System.Text.UTF8Encoding]::new($false))
         [System.IO.File]::WriteAllText((Join-Path $rPub117 'payload.phar'), "phar`n", [System.Text.UTF8Encoding]::new($false))
@@ -30550,57 +30569,85 @@ exit(1);
         [System.IO.File]::WriteAllText((Join-Path $rCli117 'test.php'), "<?php echo 2;`n", [System.Text.UTF8Encoding]::new($false))
         [System.IO.File]::WriteAllText((Join-Path $rCli117 'ok.txt'), "ok-client`n", [System.Text.UTF8Encoding]::new($false))
 
-        $probeRouter117 = Join-Path $t117Dir 'probe-router-117.php'
-        [System.IO.File]::WriteAllText($probeRouter117, @'
-<?php
-declare(strict_types=1);
-$router = $argv[1];
-$docRoot = $argv[2];
-$cases = [
-    ['tag' => 'pub-dotenv',       'method' => 'GET',  'uri' => '/.env',              'wantRet' => true,  'wantCode' => 403, 'wantEmpty' => false],
-    ['tag' => 'pub-phtml',        'method' => 'GET',  'uri' => '/shell.phtml',       'wantRet' => true,  'wantCode' => 403, 'wantEmpty' => false],
-    ['tag' => 'pub-phar',         'method' => 'GET',  'uri' => '/payload.phar',      'wantRet' => true,  'wantCode' => 403, 'wantEmpty' => false],
-    ['tag' => 'pub-inc',          'method' => 'GET',  'uri' => '/config.inc',        'wantRet' => true,  'wantCode' => 403, 'wantEmpty' => false],
-    ['tag' => 'client-php-slash', 'method' => 'GET',  'uri' => '/client/test.php/',  'wantRet' => true,  'wantCode' => 403, 'wantEmpty' => false],
-    ['tag' => 'head-dotenv',      'method' => 'HEAD', 'uri' => '/.env',              'wantRet' => true,  'wantCode' => 403, 'wantEmpty' => true],
-    ['tag' => 'head-client-php',  'method' => 'HEAD', 'uri' => '/client/test.php/',  'wantRet' => true,  'wantCode' => 403, 'wantEmpty' => true],
-    ['tag' => 'head-client-404',  'method' => 'HEAD', 'uri' => '/client/missing.js', 'wantRet' => true,  'wantCode' => 404, 'wantEmpty' => true],
-    ['tag' => 'pos-client-txt',   'method' => 'GET',  'uri' => '/client/ok.txt',     'wantRet' => true,  'wantCode' => 200, 'wantEmpty' => false],
-    ['tag' => 'pos-pub-txt',      'method' => 'GET',  'uri' => '/plain.txt',         'wantRet' => false, 'wantCode' => 200, 'wantEmpty' => true],
-];
-$fails = [];
-foreach ($cases as $c) {
-    $_SERVER['DOCUMENT_ROOT'] = $docRoot;
-    $_SERVER['REQUEST_URI'] = $c['uri'];
-    $_SERVER['REQUEST_METHOD'] = $c['method'];
-    chdir($docRoot);
-    http_response_code(200);
-    ob_start();
-    $ret = require $router;
-    $body = (string) ob_get_clean();
-    $code = http_response_code();
-    $isEmpty = ($body === '');
-    if ($ret !== $c['wantRet'] || $code !== $c['wantCode'] || $isEmpty !== $c['wantEmpty']) {
-        $fails[] = sprintf('%s(ret=%s,code=%d,len=%d)', $c['tag'], var_export($ret, true), (int) $code, strlen($body));
-    }
-}
-echo json_encode(['fails' => $fails]);
-'@, [System.Text.UTF8Encoding]::new($false))
-
-        $prevN117 = $PSNativeCommandUseErrorActionPreference
+        $rtrPort117 = 0
+        $rtrProc117 = $null
+        $rtrOut117 = Join-Path $t117Dir 'rtr117.out.log'
+        $rtrErr117 = Join-Path $t117Dir 'rtr117.err.log'
+        $hcHandler117 = [System.Net.Http.HttpClientHandler]::new()
+        $hcHandler117.UseProxy = $false
+        $hcHandler117.AllowAutoRedirect = $false
+        $hc117 = [System.Net.Http.HttpClient]::new($hcHandler117)
+        $hc117.Timeout = [TimeSpan]::FromSeconds(5)
         try {
-            $PSNativeCommandUseErrorActionPreference = $false
-            $rawR117 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probeRouter117 $routerPath117 $rPub117 2>&1)
-            $ecR117 = $LASTEXITCODE
-            $outR117 = (@($rawR117 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $rtrReady117 = $false
+            for ($att117 = 0; $att117 -lt 3 -and -not $rtrReady117; $att117++) {
+                $rtrOut117 = Join-Path $t117Dir "rtr117-a$att117.out.log"
+                $rtrErr117 = Join-Path $t117Dir "rtr117-a$att117.err.log"
+                $tp117 = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+                try { $tp117.Start(); $rtrPort117 = $tp117.LocalEndpoint.Port } finally { $tp117.Stop() }
+                $rtrArgs117 = Format-QaProcessArgumentList -Arguments (Get-QaPhpServerArgs -HttpPort $rtrPort117 -PublicDir $rPub117 -RouterPhp $routerPath117 -TempDir $t117Dir)
+                $rtrProc117 = Start-Process -FilePath $toolchain.PhpBin -ArgumentList $rtrArgs117 -WorkingDirectory $rApp117 -RedirectStandardOutput $rtrOut117 -RedirectStandardError $rtrErr117 -PassThru -WindowStyle Hidden
+                for ($w117 = 0; $w117 -lt 40; $w117++) {
+                    if ($rtrProc117.HasExited) { break }
+                    if (Test-TcpPortOpen -HostName '127.0.0.1' -Port $rtrPort117 -TimeoutMs 150) {
+                        try {
+                            $hResp117 = $hc117.GetAsync("http://127.0.0.1:$rtrPort117/").GetAwaiter().GetResult()
+                            $hBody117 = $hResp117.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                            $hCode117 = [int]$hResp117.StatusCode
+                            $hResp117.Dispose()
+                            if ($hCode117 -eq 200 -and $hBody117 -ceq 'ROOT_OK_117') { $rtrReady117 = $true; break }
+                        }
+                        catch {}
+                    }
+                    Start-Sleep -Milliseconds 100
+                }
+                if (-not $rtrReady117 -and $null -ne $rtrProc117) {
+                    try { if (-not $rtrProc117.HasExited) { Stop-Process -Id $rtrProc117.Id -Force -ErrorAction SilentlyContinue; $null = $rtrProc117.WaitForExit(1000) } } catch {}
+                    try { $rtrProc117.Dispose() } catch {}
+                    $rtrProc117 = $null
+                }
+            }
+            if (-not $rtrReady117) {
+                $rtrTail117 = Get-QaLogTailSafe -Path $rtrErr117 -TailLines 5
+                $q84t04Fail.Add("router-117-server-failed-to-start($rtrTail117)")
+            }
+            else {
+                foreach ($c117 in @(
+                    @{ Tag = 'pub-dotenv';       Method = 'GET';  Uri = '/.env';              WantCode = 403; WantBody = $null; WantNonEmpty = $true },
+                    @{ Tag = 'pub-phtml';        Method = 'GET';  Uri = '/shell.phtml';       WantCode = 403; WantBody = $null; WantNonEmpty = $true },
+                    @{ Tag = 'pub-phar';         Method = 'GET';  Uri = '/payload.phar';      WantCode = 403; WantBody = $null; WantNonEmpty = $true },
+                    @{ Tag = 'pub-inc';          Method = 'GET';  Uri = '/config.inc';        WantCode = 403; WantBody = $null; WantNonEmpty = $true },
+                    @{ Tag = 'client-php-slash'; Method = 'GET';  Uri = '/client/test.php/';  WantCode = 403; WantBody = $null; WantNonEmpty = $true },
+                    @{ Tag = 'head-dotenv';      Method = 'HEAD'; Uri = '/.env';              WantCode = 403; WantBody = '';    WantNonEmpty = $false },
+                    @{ Tag = 'head-client-php';  Method = 'HEAD'; Uri = '/client/test.php/';  WantCode = 403; WantBody = '';    WantNonEmpty = $false },
+                    @{ Tag = 'head-client-404';  Method = 'HEAD'; Uri = '/client/missing.js'; WantCode = 404; WantBody = '';    WantNonEmpty = $false },
+                    @{ Tag = 'pos-client-txt';   Method = 'GET';  Uri = '/client/ok.txt';     WantCode = 200; WantBody = "ok-client`n"; WantNonEmpty = $true },
+                    @{ Tag = 'pos-pub-txt';      Method = 'GET';  Uri = '/plain.txt';         WantCode = 200; WantBody = "ok-public`n"; WantNonEmpty = $true }
+                )) {
+                    $req117 = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::new($c117.Method), "http://127.0.0.1:$rtrPort117$($c117.Uri)")
+                    $resp117 = $hc117.SendAsync($req117).GetAwaiter().GetResult()
+                    $code117 = [int]$resp117.StatusCode
+                    $body117 = $resp117.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                    $resp117.Dispose(); $req117.Dispose()
+                    if ($code117 -ne $c117.WantCode) {
+                        $q84t04Fail.Add("router-$($c117.Tag)(code=$code117,want=$($c117.WantCode))")
+                    }
+                    elseif ($null -ne $c117.WantBody -and $body117 -cne $c117.WantBody) {
+                        $q84t04Fail.Add("router-$($c117.Tag)-body(len=$($body117.Length),wantLen=$($c117.WantBody.Length))")
+                    }
+                    elseif ($c117.WantNonEmpty -and $body117.Length -eq 0) {
+                        $q84t04Fail.Add("router-$($c117.Tag)-empty-body")
+                    }
+                }
+            }
         }
-        finally { $PSNativeCommandUseErrorActionPreference = $prevN117 }
-        $objR117 = try { if ($ecR117 -eq 0 -and $outR117.IndexOf('{') -ge 0) { $outR117.Substring($outR117.IndexOf('{')) | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
-        if ($null -eq $objR117) {
-            $q84t04Fail.Add("router-probe-failed(ec=$ecR117,out=$outR117)")
-        }
-        else {
-            foreach ($rf in @($objR117.fails)) { $q84t04Fail.Add("router-$rf") }
+        finally {
+            try { $hc117.Dispose() } catch {}
+            try { $hcHandler117.Dispose() } catch {}
+            if ($null -ne $rtrProc117) {
+                try { if (-not $rtrProc117.HasExited) { Stop-Process -Id $rtrProc117.Id -Force -ErrorAction SilentlyContinue; $null = $rtrProc117.WaitForExit(2000) } } catch {}
+                try { $rtrProc117.Dispose() } catch {}
+            }
         }
         $q84t04Ok = ($q84t04Fail.Count -eq 0)
 
@@ -31106,6 +31153,370 @@ trigger_error('synthetic fatal boom 118', E_USER_ERROR);
 }
 catch {
     Add-HarnessTestResult -Id 'T118-AUDIT-8501-8601' -Name 'AUDIT-8501/8601/8701 Bootstrap Case-Deny, Cross-Script Live-Build Lock, Overlay Collision, Redaction, verify-live-bugs & DEV_ENV Sync' -Passed $false -Detail $_.Exception.Message
+}
+
+# T119-AUDIT-8801:
+#   Q88T-01 (Q88-02): check-env.php reports display_errors/display_startup_errors (PASS when both Off, WARN when enabled, self-suppresses display_errors without crashing when ini_set disabled);
+#                     QA runners (Get-QaPhpServerArgs, Invoke-QaInstallerWithEnvCleanup, verify-change.ps1, run-live-repros.ps1) enforce -d display_errors=0 -d display_startup_errors=0;
+#                     install-app.php & verify-live-bugs.php enforce ini_set('display_errors','0') so fatal shutdown emits clean JSON even under -d display_errors=1; T114 no longer masks -d display_errors=0.
+#   Q88T-02 (Q88-03/05): router.php explicitly dispatches /index.php and denies non-allowlisted public/*.php (incl. trailing dot/slash/ADS) with 403;
+#                        real ephemeral php -S HTTP probe (3-attempt port retry, isolated Get-QaPhpServerArgs, stdout/stderr capture, HasExited + health body check) proves real wire bodies & HEAD 0-byte bodies.
+#   Q88T-03 (Q88-04): Invoke-QaSecretRedaction generic patterns redact escaped JSON \"password\", PHP array 'password' => '...', --password=, escaped quotes \" inside CLI secrets, and URI passwords containing '/' without corrupting http://host:port/path?email=a@b;
+#                     http-smoke.ps1 renames local helper to Protect-QaSmokeSecretText (zero shadowing of common.ps1:Protect-QaSecretText) with -RedactGenericPatterns enabled by default and no empty-list short-circuit.
+#   Q88T-04 (Q88-06): common.ps1 Resolve-QaOutputFilePath rejects provider-qualified root/drive-relative paths (FileSystem::\out.md, FileSystem::C:out.md);
+#                     Get-QaLogTailSafe strips multiple trailing blank lines (TailLines=1 on "ERROR\n\n"), rejects negative TailLines, returns '' on 0, and bounds large-file tail reads;
+#                     Assert-QaEnvironmentPreflight fails closed on leading/trailing non-JSON noise and requires checks to be a strict JSON array.
+#   Q88T-05: docs/QA.md & docs/WINDOWS.md document display_errors/display_startup_errors & 119 T1..T119.
+try {
+    $t119Dir = Join-Path $env:TEMP "espocrm-qa-t119-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+    New-Item -ItemType Directory -Path $t119Dir -Force | Out-Null
+    try {
+        # Q88T-01: display_errors / display_startup_errors check & isolation
+        $q88t01Fail = [System.Collections.Generic.List[string]]::new()
+        $cePhp119 = Join-Path $PSScriptRoot 'check-env.php'
+        $runPhpJson119 = {
+            param([string[]]$PhpFlags, [string]$ScriptFile, [string[]]$ScriptArgs)
+            $prevN = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $raw = @(& $toolchain.PhpBin @PhpFlags $ScriptFile @ScriptArgs 2>&1)
+                $ec = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN }
+            $stdout = (@($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $stderr = (@($raw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $parsed = $null
+            if ($stdout.StartsWith('{') -and $stdout.EndsWith('}')) {
+                try { $parsed = $stdout | ConvertFrom-Json -ErrorAction Stop } catch { $parsed = $null }
+            }
+            return [PSCustomObject]@{ ExitCode = $ec; Stdout = $stdout; Stderr = $stderr; Json = $parsed }
+        }
+        $ceOff119 = & $runPhpJson119 @('-d', 'opcache.enable_cli=0', '-d', 'opcache.restrict_api=', '-d', 'display_errors=0', '-d', 'display_startup_errors=0') $cePhp119 @('--json')
+        $deChkOff = @(if ($null -ne $ceOff119.Json) { $ceOff119.Json.checks | Where-Object { $_.name -eq 'PHP display_errors / display_startup_errors' } })
+        if ($ceOff119.ExitCode -ne 0 -or $null -eq $ceOff119.Json -or $ceOff119.Json.ok -ne $true -or $deChkOff.Count -ne 1 -or $deChkOff[0].status -ne 'PASS') {
+            $q88t01Fail.Add("check-env-display-errors-off-not-pass(ec=$($ceOff119.ExitCode),cnt=$($deChkOff.Count))")
+        }
+        foreach ($deCase in @(
+            @{ Tag = 'disp-on';      Flags = @('-d', 'display_errors=1', '-d', 'display_startup_errors=0');      Pat = 'display_errors=' },
+            @{ Tag = 'startup-on';   Flags = @('-d', 'display_errors=0', '-d', 'display_startup_errors=1');      Pat = 'display_startup_errors=' },
+            @{ Tag = 'disp-stderr';  Flags = @('-d', 'display_errors=stderr', '-d', 'display_startup_errors=0'); Pat = 'display_errors=stderr' }
+        )) {
+            $fl119 = @('-d', 'opcache.enable_cli=0', '-d', 'opcache.restrict_api=') + $deCase.Flags
+            $rDe = & $runPhpJson119 $fl119 $cePhp119 @('--json')
+            $cDe = @(if ($null -ne $rDe.Json) { $rDe.Json.checks | Where-Object { $_.name -eq 'PHP display_errors / display_startup_errors' } })
+            if ($rDe.ExitCode -ne 0 -or $null -eq $rDe.Json -or $rDe.Json.ok -ne $true -or $cDe.Count -ne 1 -or $cDe[0].status -ne 'WARN' -or ([string]$cDe[0].value -notmatch $deCase.Pat)) {
+                $q88t01Fail.Add("check-env-$($deCase.Tag)-not-warn(ec=$($rDe.ExitCode),st=$(if($cDe.Count -gt 0){$cDe[0].status}else{'NONE'}),val=$(if($cDe.Count -gt 0){$cDe[0].value}else{''}))")
+            }
+        }
+        $ceDisIniSet = & $runPhpJson119 @('-d', 'opcache.enable_cli=0', '-d', 'opcache.restrict_api=', '-d', 'display_errors=0', '-d', 'display_startup_errors=0', '-d', 'disable_functions=ini_set') $cePhp119 @('--json')
+        if ($ceDisIniSet.ExitCode -ne 1 -or $null -eq $ceDisIniSet.Json -or $ceDisIniSet.Json.ok -ne $false) {
+            $q88t01Fail.Add("check-env-disable-ini_set-crashed(ec=$($ceDisIniSet.ExitCode))")
+        }
+        # Runner INI flags: Get-QaPhpServerArgs, Invoke-QaInstallerWithEnvCleanup, verify-change.ps1, run-live-repros.ps1
+        $srvArgs119 = @(Get-QaPhpServerArgs -HttpPort 18081 -PublicDir $t119Dir -RouterPhp (Join-Path $PSScriptRoot 'router.php')) -join ' '
+        if ($srvArgs119 -notmatch '-d\s+display_errors=0' -or $srvArgs119 -notmatch '-d\s+display_startup_errors=0') {
+            $q88t01Fail.Add('Get-QaPhpServerArgs-missing-display_errors-0')
+        }
+        $instFn119 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'common.ps1') -FunctionName 'Invoke-QaInstallerWithEnvCleanup'
+        if ($null -eq $instFn119 -or $instFn119.Extent.Text -notmatch 'display_errors=0' -or $instFn119.Extent.Text -notmatch 'display_startup_errors=0') {
+            $q88t01Fail.Add('Invoke-QaInstallerWithEnvCleanup-missing-display_errors-0')
+        }
+        $vcLiveFn119 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Invoke-VcLiveBugReproOnPackage'
+        if ($null -eq $vcLiveFn119 -or $vcLiveFn119.Extent.Text -notmatch 'display_errors=0' -or $vcLiveFn119.Extent.Text -notmatch 'display_startup_errors=0') {
+            $q88t01Fail.Add('verify-change-live-repro-missing-display_errors-0')
+        }
+        $rlrSrc119 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-live-repros.ps1') -Raw -Encoding UTF8
+        if ($rlrSrc119 -notmatch 'display_errors=0' -or $rlrSrc119 -notmatch 'display_startup_errors=0') {
+            $q88t01Fail.Add('run-live-repros-missing-display_errors-0')
+        }
+        # Behavioral fatal probes under -d display_errors=1 (simulating php.ini-development) on BOTH install-app.php & verify-live-bugs.php
+        $fatalApp119 = Join-Path $t119Dir 'fatal-disp-app'
+        New-Item -ItemType Directory -Path (Join-Path $fatalApp119 'install\core') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $fatalApp119 'bootstrap.php'), "<?php`nwhile (ob_get_level() > 0) { ob_end_flush(); }`ntrigger_error('qa119 display_errors warning noise', E_USER_WARNING);`ntrigger_error('qa119 display_errors fatal', E_USER_ERROR);`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fatalApp119 'install\core\Installer.php'), "<?php`n", [System.Text.UTF8Encoding]::new($false))
+        $rFatInst119 = & $runPhpJson119 @('-d', 'opcache.enable_cli=0', '-d', 'opcache.restrict_api=', '-d', 'display_errors=1') (Join-Path $PSScriptRoot 'install-app.php') @("--target-dir=$fatalApp119")
+        if ($rFatInst119.ExitCode -eq 0 -or $null -eq $rFatInst119.Json -or $rFatInst119.Json.installed -ne $false -or ([string]$rFatInst119.Json.error -notmatch 'Fatal shutdown error')) {
+            $q88t01Fail.Add("install-app-corrupted-under-display_errors=1(ec=$($rFatInst119.ExitCode),out=$($rFatInst119.Stdout))")
+        }
+        $rFatVlb119 = & $runPhpJson119 @('-d', 'opcache.enable_cli=0', '-d', 'opcache.restrict_api=', '-d', 'display_errors=1') (Join-Path $PSScriptRoot 'repros\verify-live-bugs.php') @("--target-dir=$fatalApp119")
+        if ($rFatVlb119.ExitCode -eq 0 -or $null -eq $rFatVlb119.Json -or $rFatVlb119.Json.ok -ne $false -or ([string]$rFatVlb119.Json.error -notmatch 'Fatal shutdown error')) {
+            $q88t01Fail.Add("verify-live-bugs-corrupted-under-display_errors=1(ec=$($rFatVlb119.ExitCode),out=$($rFatVlb119.Stdout))")
+        }
+        $q88t01Ok = ($q88t01Fail.Count -eq 0)
+
+        # Q88T-02: router.php denies arbitrary public/*.php (403) while dispatching / and /index.php, proven via real php -S with retry/health/stderr capture
+        $q88t02Fail = [System.Collections.Generic.List[string]]::new()
+        $rtrApp119 = Join-Path $t119Dir 'router-app-119'
+        $rtrPub119 = Join-Path $rtrApp119 'public'
+        $rtrPubSub119 = Join-Path $rtrPub119 'sub'
+        $rtrCli119 = Join-Path $rtrApp119 'client'
+        New-Item -ItemType Directory -Path $rtrPubSub119, $rtrCli119 -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $rtrPub119 'index.php'), '<?php echo "ROOT_OK_119";', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rtrPub119 'evil.php'), '<?php echo "EVIL_PHP_LEAK";', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rtrPubSub119 'evil.php'), '<?php echo "SUB_EVIL_LEAK";', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rtrPub119 'shell.phtml'), '<?php echo "PHTML_LEAK";', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rtrPub119 'config.inc'), '<?php echo "INC_LEAK";', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rtrPub119 '.env'), "SECRET=1`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rtrPub119 'plain.txt'), "ok-public-119`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rtrCli119 'ok.txt'), "ok-client-119`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $rtrCli119 'test.php'), '<?php echo "CLI_PHP_LEAK";', [System.Text.UTF8Encoding]::new($false))
+
+        $rtrScript119 = Join-Path $PSScriptRoot 'router.php'
+        $rtrProc119 = $null
+        $rtrPort119 = 0
+        $rtrStdout119 = Join-Path $t119Dir 'rtr119.out.log'
+        $rtrStderr119 = Join-Path $t119Dir 'rtr119.err.log'
+        $hcHandler119 = [System.Net.Http.HttpClientHandler]::new()
+        $hcHandler119.UseProxy = $false
+        $hcHandler119.AllowAutoRedirect = $false
+        $hc119 = [System.Net.Http.HttpClient]::new($hcHandler119)
+        $hc119.Timeout = [TimeSpan]::FromSeconds(5)
+        try {
+            $rtrStarted119 = $false
+            for ($att119 = 0; $att119 -lt 3 -and -not $rtrStarted119; $att119++) {
+                $rtrStdout119 = Join-Path $t119Dir "rtr119-a$att119.out.log"
+                $rtrStderr119 = Join-Path $t119Dir "rtr119-a$att119.err.log"
+                $tp119 = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+                try { $tp119.Start(); $rtrPort119 = $tp119.LocalEndpoint.Port } finally { $tp119.Stop() }
+                $rtrArgs119 = Format-QaProcessArgumentList -Arguments (Get-QaPhpServerArgs -HttpPort $rtrPort119 -PublicDir $rtrPub119 -RouterPhp $rtrScript119 -TempDir $t119Dir)
+                $rtrProc119 = Start-Process -FilePath $toolchain.PhpBin -ArgumentList $rtrArgs119 -WorkingDirectory $rtrApp119 -RedirectStandardOutput $rtrStdout119 -RedirectStandardError $rtrStderr119 -PassThru -WindowStyle Hidden
+                for ($w119 = 0; $w119 -lt 40; $w119++) {
+                    if ($rtrProc119.HasExited) { break }
+                    if (Test-TcpPortOpen -HostName '127.0.0.1' -Port $rtrPort119 -TimeoutMs 150) {
+                        try {
+                            $hResp119 = $hc119.GetAsync("http://127.0.0.1:$rtrPort119/").GetAwaiter().GetResult()
+                            $hBody119 = $hResp119.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                            $hCode119 = [int]$hResp119.StatusCode
+                            $hResp119.Dispose()
+                            if ($hCode119 -eq 200 -and $hBody119 -ceq 'ROOT_OK_119') {
+                                $rtrStarted119 = $true
+                                break
+                            }
+                        }
+                        catch {}
+                    }
+                    Start-Sleep -Milliseconds 100
+                }
+                if (-not $rtrStarted119 -and $null -ne $rtrProc119) {
+                    try { if (-not $rtrProc119.HasExited) { Stop-Process -Id $rtrProc119.Id -Force -ErrorAction SilentlyContinue; $null = $rtrProc119.WaitForExit(1000) } } catch {}
+                    try { $rtrProc119.Dispose() } catch {}
+                    $rtrProc119 = $null
+                }
+            }
+            if (-not $rtrStarted119) {
+                $errTail119 = Get-QaLogTailSafe -Path $rtrStderr119 -TailLines 5
+                $q88t02Fail.Add("router-119-failed-to-start($errTail119)")
+            }
+            else {
+                foreach ($rc119 in @(
+                    @{ Tag = 'root';            Method = 'GET';  Path = '/';                 WantCode = 200; WantBody = 'ROOT_OK_119' },
+                    @{ Tag = 'index-php';       Method = 'GET';  Path = '/index.php';        WantCode = 200; WantBody = 'ROOT_OK_119' },
+                    @{ Tag = 'pub-plain';       Method = 'GET';  Path = '/plain.txt';        WantCode = 200; WantBody = "ok-public-119`n" },
+                    @{ Tag = 'head-pub-plain';  Method = 'HEAD'; Path = '/plain.txt';        WantCode = 200; WantBody = '' },
+                    @{ Tag = 'cli-ok';          Method = 'GET';  Path = '/client/ok.txt';    WantCode = 200; WantBody = "ok-client-119`n" },
+                    @{ Tag = 'pub-evil-php';    Method = 'GET';  Path = '/evil.php';         WantCode = 403; WantBody = $null },
+                    @{ Tag = 'pub-evil-dot';    Method = 'GET';  Path = '/evil.php.';        WantCode = 403; WantBody = $null },
+                    @{ Tag = 'pub-evil-slash';  Method = 'GET';  Path = '/evil.php/';        WantCode = 403; WantBody = $null },
+                    @{ Tag = 'pub-evil-ads';    Method = 'GET';  Path = '/evil.php::$DATA';  WantCode = 403; WantBody = $null },
+                    @{ Tag = 'pub-sub-evil';    Method = 'GET';  Path = '/sub/evil.php';     WantCode = 403; WantBody = $null },
+                    @{ Tag = 'index-php-dot';   Method = 'GET';  Path = '/index.php.';       WantCode = 403; WantBody = $null },
+                    @{ Tag = 'pub-phtml-dot';   Method = 'GET';  Path = '/shell.phtml.';     WantCode = 403; WantBody = $null },
+                    @{ Tag = 'pub-inc-ads';     Method = 'GET';  Path = '/config.inc::$DATA'; WantCode = 403; WantBody = $null },
+                    @{ Tag = 'head-evil-php';   Method = 'HEAD'; Path = '/evil.php';         WantCode = 403; WantBody = '' },
+                    @{ Tag = 'head-dotenv';     Method = 'HEAD'; Path = '/.env';             WantCode = 403; WantBody = '' },
+                    @{ Tag = 'head-cli-php';    Method = 'HEAD'; Path = '/client/test.php/'; WantCode = 403; WantBody = '' }
+                )) {
+                    $req119 = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::new($rc119.Method), "http://127.0.0.1:$rtrPort119$($rc119.Path)")
+                    $resp119 = $hc119.SendAsync($req119).GetAwaiter().GetResult()
+                    $code119 = [int]$resp119.StatusCode
+                    $body119 = $resp119.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                    $resp119.Dispose(); $req119.Dispose()
+                    if ($code119 -ne $rc119.WantCode) {
+                        $q88t02Fail.Add("rtr-$($rc119.Tag)-code(got=$code119,want=$($rc119.WantCode))")
+                    }
+                    elseif ($null -ne $rc119.WantBody -and $body119 -cne $rc119.WantBody) {
+                        $q88t02Fail.Add("rtr-$($rc119.Tag)-body(gotLen=$($body119.Length),wantLen=$($rc119.WantBody.Length))")
+                    }
+                }
+            }
+        }
+        finally {
+            try { $hc119.Dispose() } catch {}
+            try { $hcHandler119.Dispose() } catch {}
+            if ($null -ne $rtrProc119) {
+                try { if (-not $rtrProc119.HasExited) { Stop-Process -Id $rtrProc119.Id -Force -ErrorAction SilentlyContinue; $null = $rtrProc119.WaitForExit(2000) } } catch {}
+                try { $rtrProc119.Dispose() } catch {}
+            }
+        }
+        $q88t02Ok = ($q88t02Fail.Count -eq 0)
+
+        # Q88T-03: Invoke-QaSecretRedaction generic pattern hardening + zero shadowing in http-smoke.ps1
+        $q88t03Fail = [System.Collections.Generic.List[string]]::new()
+        $secCases119 = @(
+            @{ Tag = 'esc-json';      In = '{"err":"{\"password\":\"EscSec123\",\"token\":\"Tok\\n99\"}"}'; MustNot = @('EscSec123', 'Tok\n99') },
+            @{ Tag = 'esc-json-quot'; In = '{"err":"{\"password\":\"a\\\"bSec\"}"}'; MustNot = @('a\"bSec', 'bSec') },
+            @{ Tag = 'php-arr-sq';    In = "array('password' => 'PhpSec\'99', 'token' => 'PhpTok88')"; MustNot = @("PhpSec\'99", 'PhpSec', 'PhpTok88') },
+            @{ Tag = 'php-arr-dq';    In = '["dbPassword" => "PhpDq\"77"]'; MustNot = @('PhpDq', '77') },
+            @{ Tag = 'cli-pwd-flag';  In = 'mysql --user=root --password=RawCliPass99 --host=127.0.0.1'; MustNot = @('RawCliPass99') },
+            @{ Tag = 'cli-esc-quot';  In = '--db-password="a\"bTailSecret" --host=127.0.0.1'; MustNot = @('bTailSecret') },
+            @{ Tag = 'uri-slash-db';  In = 'mysql://root:a/bSecret99@127.0.0.1:3307/db'; MustNot = @('a/bSecret99', 'bSecret99') },
+            @{ Tag = 'uri-slash-num'; In = 'mysql://root:123/abcSec@127.0.0.1:3307/db'; MustNot = @('123/abcSec', 'abcSec') },
+            @{ Tag = 'uri-slash-http'; In = 'http://admin:p/wSec99@127.0.0.1:8081/api'; MustNot = @('p/wSec99', 'wSec99') }
+        )
+        foreach ($sc119 in $secCases119) {
+            $outSec119 = Protect-QaSecretText -Text $sc119.In
+            foreach ($leak119 in $sc119.MustNot) {
+                if ($outSec119.Contains($leak119)) {
+                    $q88t03Fail.Add("generic-leak-$($sc119.Tag)($outSec119)")
+                    break
+                }
+            }
+            if ($outSec119 -notmatch '<REDACTED>') {
+                $q88t03Fail.Add("generic-no-marker-$($sc119.Tag)")
+            }
+        }
+        # Benign positive controls: HTTP/IPv6 URLs with port + email query/path MUST NOT be corrupted by URI password regex
+        foreach ($benUri119 in @(
+            'http://127.0.0.1:8081/api/v1/User?email=alice@example.com',
+            'http://127.0.0.1:8081/api/v1/Email/alice@example.com',
+            'http://[::1]:8081/api/v1/Email/alice@example.com'
+        )) {
+            $outBen119 = Protect-QaSecretText -Text $benUri119
+            if ($outBen119 -cne $benUri119) {
+                $q88t03Fail.Add("benign-uri-corrupted($outBen119)")
+            }
+        }
+        # ReDoS / O(N) latency guard on default -RedactGenericPatterns path
+        $swRedos119 = [System.Diagnostics.Stopwatch]::StartNew()
+        $null = Protect-QaSecretText -Text ('a' * 40000)
+        $null = Protect-QaSecretText -Text ('http://admin:' + ('a' * 40000) + 'X')
+        $swRedos119.Stop()
+        if ($swRedos119.ElapsedMilliseconds -gt 500) {
+            $q88t03Fail.Add("generic-redos-slow($($swRedos119.ElapsedMilliseconds)ms)")
+        }
+        # http-smoke.ps1 must NOT shadow common.ps1 Protect-QaSecretText and MUST expose Protect-QaSmokeSecretText with -RedactGenericPatterns & no empty-list short-circuit
+        $hsPath119 = Join-Path $PSScriptRoot 'http-smoke.ps1'
+        $hsShadow119 = Get-AstFunctionDefinition -ScriptPath $hsPath119 -FunctionName 'Protect-QaSecretText'
+        if ($null -ne $hsShadow119) {
+            $q88t03Fail.Add('http-smoke-still-shadows-Protect-QaSecretText')
+        }
+        $hsSmokeProt119 = Get-AstFunctionDefinition -ScriptPath $hsPath119 -FunctionName 'Protect-QaSmokeSecretText'
+        if ($null -eq $hsSmokeProt119) {
+            $q88t03Fail.Add('http-smoke-missing-Protect-QaSmokeSecretText')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                $secretValues = [System.Collections.Generic.List[string]]::new()
+                $shortSecretValues = [System.Collections.Generic.List[string]]::new()
+                . ([scriptblock]::Create($hsSmokeProt119.Extent.Text))
+                $unregIn119 = 'Authorization: Bearer UnregTok99 mysql://root:UnregDb/Pw@127.0.0.1:3307/db {"password":"UnregJsonPw"}'
+                $unregOut119 = Protect-QaSmokeSecretText -Text $unregIn119
+                if ($unregOut119 -match 'UnregTok99|UnregDb|UnregJsonPw' -or $unregOut119 -notmatch '\[REDACTED\]') {
+                    $q88t03Fail.Add("http-smoke-unregistered-secret-leaked($unregOut119)")
+                }
+            }
+        }
+        $q88t03Ok = ($q88t03Fail.Count -eq 0)
+
+        # Q88T-04: common.ps1 Resolve-QaOutputFilePath provider-qualified rejection, Get-QaLogTailSafe multi-blank/bounds/large-file, Assert-QaEnvironmentPreflight strict JSON & array checks
+        $q88t04Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($badOut119 in @(
+            'FileSystem::\out119.md',
+            'Microsoft.PowerShell.Core\FileSystem::\out119.md',
+            'FileSystem::C:out119.md',
+            'FileSystem::',
+            ("FileSystem::" + (Join-Path $t119Dir 'nonexistent-sub\..'))
+        )) {
+            $threw119 = $false
+            try { $null = Resolve-QaOutputFilePath -Path $badOut119 -ParameterName 'ReportPath' } catch { $threw119 = $true }
+            if (-not $threw119) { $q88t04Fail.Add("resolve-output-accepted:$badOut119") }
+        }
+        $goodFsOut119 = Resolve-QaOutputFilePath -Path ("FileSystem::" + (Join-Path $t119Dir 'ok119.md')) -ParameterName 'ReportPath'
+        if ($goodFsOut119 -ne (Join-Path $t119Dir 'ok119.md')) {
+            $q88t04Fail.Add("resolve-output-rejected-valid-fs($goodFsOut119)")
+        }
+        $tailFile119 = Join-Path $t119Dir 'tail-blanks.log'
+        [System.IO.File]::WriteAllText($tailFile119, "line1`nERROR boom119`n`n   `n", [System.Text.UTF8Encoding]::new($false))
+        $t1Out119 = Get-QaLogTailSafe -Path $tailFile119 -TailLines 1
+        if ($t1Out119 -cne 'ERROR boom119') {
+            $q88t04Fail.Add("tail-1-multi-blank-failed($t1Out119)")
+        }
+        $tailNoNl119 = Join-Path $t119Dir 'tail-blank-nonl.log'
+        [System.IO.File]::WriteAllText($tailNoNl119, "line1`nERROR boom119b`n   ", [System.Text.UTF8Encoding]::new($false))
+        $t1NoNl119 = Get-QaLogTailSafe -Path $tailNoNl119 -TailLines 1
+        if ($t1NoNl119 -cne 'ERROR boom119b') {
+            $q88t04Fail.Add("tail-1-blank-nonl-failed($t1NoNl119)")
+        }
+        $t0Out119 = Get-QaLogTailSafe -Path $tailFile119 -TailLines 0
+        if ($t0Out119 -cne '') {
+            $q88t04Fail.Add("tail-0-not-empty($t0Out119)")
+        }
+        $negTailThrew119 = $false
+        try { $null = Get-QaLogTailSafe -Path $tailFile119 -TailLines -3 } catch { $negTailThrew119 = $true }
+        if (-not $negTailThrew119) {
+            $q88t04Fail.Add('tail-negative-not-rejected')
+        }
+        # Large file (>2MB) tail bound probe
+        $bigTail119 = Join-Path $t119Dir 'big-tail.log'
+        $fsBig119 = [System.IO.File]::Create($bigTail119)
+        try {
+            $padBytes119 = [System.Text.Encoding]::ASCII.GetBytes(("X" * 1023) + "`n")
+            for ($bi119 = 0; $bi119 -lt 2200; $bi119++) { $fsBig119.Write($padBytes119, 0, $padBytes119.Length) }
+            $endBytes119 = [System.Text.Encoding]::UTF8.GetBytes("TAIL_LINE_A`nTAIL_LINE_B`n`n")
+            $fsBig119.Write($endBytes119, 0, $endBytes119.Length)
+        }
+        finally { $fsBig119.Dispose() }
+        $bigOut119 = Get-QaLogTailSafe -Path $bigTail119 -TailLines 2
+        if ($bigOut119 -cne "TAIL_LINE_A`nTAIL_LINE_B") {
+            $q88t04Fail.Add("big-tail-mismatch($bigOut119)")
+        }
+        # Assert-QaEnvironmentPreflight rejects leading/trailing non-JSON noise and non-array checks
+        $pfStub119 = Join-Path $t119Dir 'pf-stub-119'
+        New-Item -ItemType Directory -Path $pfStub119 -Force | Out-Null
+        $pfStubScript119 = Join-Path $pfStub119 'check-env.ps1'
+        foreach ($pfCase119 in @(
+            @{ Tag = 'lead-noise';  Body = "Write-Output 'NOISE_PREFIX'; Write-Output '{""ok"":true,""checks"":[{""name"":""a"",""status"":""PASS""}]}'; exit 0" },
+            @{ Tag = 'trail-noise'; Body = "Write-Output '{""ok"":true,""checks"":[{""name"":""a"",""status"":""PASS""}]}'; Write-Output 'NOISE_SUFFIX'; exit 0" },
+            @{ Tag = 'scalar-chk';  Body = "Write-Output '{""ok"":true,""checks"":{""name"":""a"",""status"":""PASS""}}'; exit 0" }
+        )) {
+            [System.IO.File]::WriteAllText($pfStubScript119, $pfCase119.Body, [System.Text.UTF8Encoding]::new($false))
+            $pfThrew119 = $false
+            try { $null = Assert-QaEnvironmentPreflight -ScriptDir $pfStub119 -NeedsDb $false -RequireComposer $false } catch { $pfThrew119 = $true }
+            if (-not $pfThrew119) {
+                $q88t04Fail.Add("preflight-accepted-$($pfCase119.Tag)")
+            }
+        }
+        $q88t04Ok = ($q88t04Fail.Count -eq 0)
+
+        # Q88T-05: docs/QA.md & docs/WINDOWS.md updated with display_errors/display_startup_errors & 119 T1..T119
+        $q88t05Fail = [System.Collections.Generic.List[string]]::new()
+        $qaDoc119 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc119 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        if ($qaDoc119 -notmatch '(?:119|1[2-9][0-9])\s*项\s*`?T1\.\.T(?:119|1[2-9][0-9])`?') {
+            $q88t05Fail.Add('qa-doc-missing-119-count')
+        }
+        if ($qaDoc119 -notmatch 'display_errors' -or $qaDoc119 -notmatch 'display_startup_errors') {
+            $q88t05Fail.Add('qa-doc-missing-display_errors')
+        }
+        if ($winDoc119 -notmatch 'display_errors' -or $winDoc119 -notmatch 'display_startup_errors') {
+            $q88t05Fail.Add('windows-doc-missing-display_errors')
+        }
+        $q88t05Ok = ($q88t05Fail.Count -eq 0)
+
+        $ok119 = $q88t01Ok -and $q88t02Ok -and $q88t03Ok -and $q88t04Ok -and $q88t05Ok
+        Add-HarnessTestResult `
+            -Id 'T119-AUDIT-8801' `
+            -Name 'AUDIT-8801 Q88-02..06 display_errors Isolation, router.php public/*.php 403 + Real php -S, Secret Redaction & http-smoke No-Shadow, common.ps1 Path/Tail/Preflight Hardening' `
+            -Passed $ok119 `
+            -Detail "q88t01=$q88t01Ok([$($q88t01Fail -join ';')]), q88t02=$q88t02Ok([$($q88t02Fail -join ';')]), q88t03=$q88t03Ok([$($q88t03Fail -join ';')]), q88t04=$q88t04Ok([$($q88t04Fail -join ';')]), q88t05=$q88t05Ok([$($q88t05Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t119Dir) { Remove-QaDirectorySafe -Path $t119Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T119-AUDIT-8801' -Name 'AUDIT-8801 Q88-02..06 display_errors Isolation, router.php public/*.php 403 + Real php -S, Secret Redaction & http-smoke No-Shadow, common.ps1 Path/Tail/Preflight Hardening' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

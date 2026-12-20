@@ -151,10 +151,17 @@ function Resolve-QaOutputFilePath {
         return ''
     }
     $trimmed = $Path.Trim()
-    if ($trimmed.EndsWith('\') -or $trimmed.EndsWith('/') -or ($trimmed -match '(?:^|[\\/])\.\.?$')) {
+    $pathToValidate = $trimmed
+    if ($trimmed -match '^(?<prov>[A-Za-z0-9_.\\]+)::(?<inner>.*)$') {
+        $pathToValidate = $Matches['inner']
+        if ([string]::IsNullOrWhiteSpace($pathToValidate)) {
+            throw "Parameter -$ParameterName '$Path' must specify a file path, not an empty provider path."
+        }
+    }
+    if ($pathToValidate.EndsWith('\') -or $pathToValidate.EndsWith('/') -or ($pathToValidate -match '(?:^|[\\/])\.\.?$')) {
         throw "Parameter -$ParameterName '$Path' must specify a file path, not a directory path or trailing separator."
     }
-    if ([System.IO.Path]::IsPathRooted($trimmed) -and (-not [System.IO.Path]::IsPathFullyQualified($trimmed))) {
+    if ([System.IO.Path]::IsPathRooted($pathToValidate) -and (-not [System.IO.Path]::IsPathFullyQualified($pathToValidate))) {
         throw "Parameter -$ParameterName '$Path' must be a relative or fully qualified filesystem path (drive-relative paths are not allowed)."
     }
     $provider = $null
@@ -562,7 +569,7 @@ function Invoke-QaInstallerWithEnvCleanup {
         $env:ESPO_QA_DB_PASSWORD = $DbPassword
         $env:ESPO_QA_ADMIN_PASSWORD = $AdminPassword
         $phpFlags = [System.Collections.Generic.List[string]]::new()
-        foreach ($fl in @('-d', 'memory_limit=1024M', '-d', 'opcache.enable_cli=0', '-d', 'opcache.restrict_api=', '-d', 'date.timezone=UTC', '-d', 'session.auto_start=0')) {
+        foreach ($fl in @('-d', 'memory_limit=1024M', '-d', 'opcache.enable_cli=0', '-d', 'opcache.restrict_api=', '-d', 'date.timezone=UTC', '-d', 'session.auto_start=0', '-d', 'display_errors=0', '-d', 'display_startup_errors=0')) {
             $phpFlags.Add($fl)
         }
         if (-not [string]::IsNullOrWhiteSpace($TempDir)) {
@@ -2288,13 +2295,18 @@ function Invoke-QaSecretRedaction {
     $regexRepl = $Replacement.Replace('$', '$$')
 
     if ($RedactGenericPatterns) {
-        # Generic structured secret patterns (headers, CLI flags, env vars, JSON fields, URI credentials)
+        # Generic structured secret patterns (headers, CLI flags, env vars, JSON/escaped-JSON/PHP-array fields, URI credentials)
         $sanitized = [regex]::Replace($sanitized, '(?i)(\b(?:Authorization\s*:\s*(?:Basic|Bearer)|Espo-Authorization(?:-By-Token)?\s*:|X-Api-Key\s*:)\s*)([^\s"''`,;\r\n]+)', "`$1$regexRepl")
-        $sanitized = [regex]::Replace($sanitized, '(?i)(--(?:db|admin)-password(?:\s*=|\s+))(?:"[^"\r\n]*"|''[^''\r\n]*''|[^\s"''`,;\r\n]+)', "`$1$regexRepl")
-        $sanitized = [regex]::Replace($sanitized, '(?i)(-(?:DbPassword|AdminPassword)(?::|\s+))(?:"[^"\r\n]*"|''[^''\r\n]*''|[^\s"''`,;\r\n]+)', "`$1$regexRepl")
-        $sanitized = [regex]::Replace($sanitized, '(?i)(\b(?:ESPO_QA_DB_PASSWORD|ESPO_QA_ADMIN_PASSWORD|MYSQL_PWD|TEST_DATABASE_PASSWORD)=)(?:"[^"\r\n]*"|''[^''\r\n]*''|[^\s"''`,;\r\n]+)', "`$1$regexRepl")
+        $sanitized = [regex]::Replace($sanitized, '(?i)(--(?:(?:db|admin)-)?password(?:\s*=|\s+))(?:"[^"\\\r\n]*(?:\\.[^"\\\r\n]*)*"|''[^''\r\n]*''|[^\s"''`,;\r\n]+)', "`$1$regexRepl")
+        $sanitized = [regex]::Replace($sanitized, '(?i)(-(?:DbPassword|AdminPassword)(?::|\s+))(?:"[^"\\\r\n]*(?:\\.[^"\\\r\n]*)*"|''[^''\r\n]*''|[^\s"''`,;\r\n]+)', "`$1$regexRepl")
+        $sanitized = [regex]::Replace($sanitized, '(?i)(\b(?:ESPO_QA_DB_PASSWORD|ESPO_QA_ADMIN_PASSWORD|MYSQL_PWD|TEST_DATABASE_PASSWORD)=)(?:"[^"\\\r\n]*(?:\\.[^"\\\r\n]*)*"|''[^''\r\n]*''|[^\s"''`,;\r\n]+)', "`$1$regexRepl")
         $sanitized = [regex]::Replace($sanitized, '(?i)("(?:password|dbPassword|adminPassword|token|accessToken|refreshToken|apiKey|secretKey|secret|clientSecret)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")', "`$1$regexRepl`$3")
-        $sanitized = [regex]::Replace($sanitized, '(?i)([a-z][a-z0-9+.\-]*://[^/\s:@]+:)([^/\s@]+)(@)', "`$1$regexRepl`$3")
+        $sanitized = [regex]::Replace($sanitized, '(?i)(\\"(?:password|dbPassword|adminPassword|token|accessToken|refreshToken|apiKey|secretKey|secret|clientSecret)\\"\s*:\s*\\")([^\\"\r\n]*(?:\\\\(?:\\\\|\\"|[^\\"\r\n])[^\\"\r\n]*)*)(\\")', "`$1$regexRepl`$3")
+        $sanitized = [regex]::Replace($sanitized, '(?i)([''"](?:password|dbPassword|adminPassword|token|accessToken|refreshToken|apiKey|secretKey|secret|clientSecret)[''"]\s*=>\s*'')([^''\\\r\n]*(?:\\.[^''\\\r\n]*)*)('')', "`$1$regexRepl`$3")
+        $sanitized = [regex]::Replace($sanitized, '(?i)([''"](?:password|dbPassword|adminPassword|token|accessToken|refreshToken|apiKey|secretKey|secret|clientSecret)[''"]\s*=>\s*")([^"\\\r\n]*(?:\\.[^"\\\r\n]*)*)(")', "`$1$regexRepl`$3")
+        $sanitized = [regex]::Replace($sanitized, '(?i)(\b[a-z][a-z0-9+.\-]{0,31}://[^/\s:@\[\]]+:)([^/\s@]+)(@)', "`$1$regexRepl`$3")
+        $sanitized = [regex]::Replace($sanitized, '(?i)(\b(?:mysql|mariadb|postgres|postgresql|redis|amqps?|mongodb(?:\+srv)?|smtps?|imaps?)://[^/\s:@\[\]]+:)([^\s@?#]+)(@)', "`$1$regexRepl`$3")
+        $sanitized = [regex]::Replace($sanitized, '(?i)(\b[a-z][a-z0-9+.\-]{0,31}://[^/\s:@\[\]]+:)((?!(?:[0-9]{1,5}/))[^\s@?#=]+)(@[A-Za-z0-9.\-\[\]]+(?::[0-9]{1,5})?(?=[/\s"''`,;?#)\]}]|$))', "`$1$regexRepl`$3")
     }
 
     $longList = @($Secrets | Where-Object { -not [string]::IsNullOrEmpty($_) } | Select-Object -Unique)
@@ -2590,15 +2602,23 @@ function Get-QaLogTailSafe {
         [int]$TailLines = 30
     )
 
-    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+    if ($TailLines -lt 0) {
+        throw "Parameter -TailLines must be >= 0 (got $TailLines)."
+    }
+    if ($TailLines -eq 0 -or [string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         return ''
     }
 
     try {
+        $maxTailBytes = [int64]2097152
         $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
         $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
         try {
-            $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $true)
+            $wasTruncated = ($fs.Length -gt $maxTailBytes)
+            if ($wasTruncated) {
+                $null = $fs.Seek(-$maxTailBytes, [System.IO.SeekOrigin]::End)
+            }
+            $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, (-not $wasTruncated))
             try {
                 $content = $sr.ReadToEnd()
             }
@@ -2614,7 +2634,18 @@ function Get-QaLogTailSafe {
             return ''
         }
 
-        $lines = @(($content -replace "(?:`r?`n)\z", '') -split "`r?`n")
+        if ($wasTruncated) {
+            $firstNl = $content.IndexOf("`n")
+            if ($firstNl -ge 0 -and $firstNl -lt ($content.Length - 1)) {
+                $content = $content.Substring($firstNl + 1)
+            }
+        }
+
+        $trimmedTail = $content -replace "(?:`r?`n[ \t]*)+\z", ''
+        if ([string]::IsNullOrWhiteSpace($trimmedTail)) {
+            return ''
+        }
+        $lines = @($trimmedTail -split "`r?`n")
         if ($lines.Count -gt $TailLines) {
             $lines = @($lines | Select-Object -Last $TailLines)
         }
@@ -4461,6 +4492,8 @@ function Get-QaPhpServerArgs {
         '-d', 'opcache.restrict_api=',
         '-d', 'date.timezone=UTC',
         '-d', 'session.auto_start=0',
+        '-d', 'display_errors=0',
+        '-d', 'display_startup_errors=0',
         '-d', 'file_uploads=1',
         '-d', 'max_file_uploads=20',
         '-d', 'enable_post_data_reading=1',
@@ -4541,15 +4574,18 @@ function Assert-QaEnvironmentPreflight {
     }
 
     $rawText = (@($envJsonRaw) | Out-String).Trim()
-    $startIdx = $rawText.IndexOf('{')
-    $endIdx = $rawText.LastIndexOf('}')
-    if ($startIdx -lt 0 -or $endIdx -le $startIdx) {
-        throw "QA environment preflight (check-env.ps1) produced no parseable JSON output (exit=$envExit)."
+    if ([string]::IsNullOrEmpty($rawText) -or (-not $rawText.StartsWith('{')) -or (-not $rawText.EndsWith('}'))) {
+        throw "QA environment preflight (check-env.ps1) produced non-JSON output or stray prefix/suffix noise (exit=$envExit)."
     }
 
-    $envReport = $rawText.Substring($startIdx, $endIdx - $startIdx + 1) | ConvertFrom-Json
-    if ($null -eq $envReport -or -not $envReport.PSObject.Properties['checks'] -or $null -eq $envReport.checks) {
-        throw "QA environment preflight (check-env.ps1) returned malformed JSON without 'checks' (exit=$envExit)."
+    try {
+        $envReport = $rawText | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        throw "QA environment preflight (check-env.ps1) emitted invalid JSON output (exit=$envExit): $($_.Exception.Message)"
+    }
+    if ($null -eq $envReport -or ($envReport -isnot [PSCustomObject]) -or -not $envReport.PSObject.Properties['checks'] -or $null -eq $envReport.checks -or ($envReport.checks -isnot [System.Array])) {
+        throw "QA environment preflight (check-env.ps1) returned malformed JSON without an array 'checks' property (exit=$envExit)."
     }
     if (-not $envReport.PSObject.Properties['ok'] -or ($envReport.ok -isnot [bool])) {
         throw "QA environment preflight (check-env.ps1) returned malformed JSON without a strict boolean 'ok' property (exit=$envExit)."

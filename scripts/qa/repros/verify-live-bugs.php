@@ -28811,6 +28811,9 @@ function runBug64TargetListUnlinkAllForeignScopeAndRecordAclBypass(
 }
 
 $startedAt = hrtime(true);
+if (function_exists('ini_set')) {
+    @ini_set('display_errors', '0');
+}
 ob_start();
 
 register_shutdown_function(static function () use ($startedAt): void {

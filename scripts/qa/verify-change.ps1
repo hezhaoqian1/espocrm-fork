@@ -3484,6 +3484,8 @@ function Invoke-VcLiveBugReproOnPackage {
             '-d', 'opcache.restrict_api=',
             '-d', 'date.timezone=UTC',
             '-d', 'session.auto_start=0',
+            '-d', 'display_errors=0',
+            '-d', 'display_startup_errors=0',
             '-d', "sys_temp_dir=$liveTmpDir",
             '-d', 'session.save_handler=files',
             '-d', "session.save_path=$liveTmpDir",

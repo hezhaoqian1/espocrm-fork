@@ -29,6 +29,12 @@
 
 declare(strict_types=1);
 
+$rawDisplayErrorsAtStart = function_exists('ini_get') ? ini_get('display_errors') : false;
+$rawDisplayStartupErrorsAtStart = function_exists('ini_get') ? ini_get('display_startup_errors') : false;
+if (function_exists('ini_set')) {
+    @ini_set('display_errors', '0');
+}
+
 /**
  * Standalone EspoCRM QA PHP runtime & optional live DB environment self-check.
  * Zero dependency on vendor/autoload.php so it runs cleanly before `composer install`.
@@ -3737,6 +3743,33 @@ $checks[] = [
     'remediation' => $safetyIniOk
         ? ''
         : "Set zlib.output_compression = Off, short_open_tag = Off, unserialize_max_depth = 4096 (or 0), max_input_vars = 1000+, max_input_nesting_level = 64, pcre.recursion_limit = 100000, and pcre.backtrack_limit = 1000000 in {$iniLabel}.",
+];
+
+// 7k. php.ini: display_errors & display_startup_errors (WARN if enabled so php.ini-development noise is surfaced while QA runners also pass -d display_errors=0 -d display_startup_errors=0)
+$dispErrTrim = is_string($rawDisplayErrorsAtStart) ? trim($rawDisplayErrorsAtStart) : '';
+$dispErrLow = strtolower($dispErrTrim);
+$dispErrOff = $dispErrTrim === '' || in_array($dispErrLow, ['0', 'off', 'false', 'no'], true);
+$dispStartupOn = qaParseBoolIni($rawDisplayStartupErrorsAtStart);
+$dispStartupTrim = is_string($rawDisplayStartupErrorsAtStart) ? trim($rawDisplayStartupErrorsAtStart) : '';
+$dispErrIssues = [];
+if (!$dispErrOff) {
+    $dispErrIssues[] = 'display_errors=' . $dispErrTrim;
+}
+if ($dispStartupOn) {
+    $dispErrIssues[] = 'display_startup_errors=' . ($dispStartupTrim !== '' ? $dispStartupTrim : 'On');
+}
+$dispErrOk = count($dispErrIssues) === 0;
+$checks[] = [
+    'name' => 'PHP display_errors / display_startup_errors',
+    'category' => 'php-ini',
+    'status' => $dispErrOk ? 'PASS' : 'WARN',
+    'value' => $dispErrOk
+        ? 'display_errors=Off; display_startup_errors=Off'
+        : implode('; ', $dispErrIssues),
+    'required' => 'display_errors=Off and display_startup_errors=Off (prevents PHP warnings/notices from corrupting CLI JSON and HTTP API responses)',
+    'remediation' => $dispErrOk
+        ? ''
+        : "Set display_errors = Off and display_startup_errors = Off in {$iniLabel} (QA runners also enforce -d display_errors=0 -d display_startup_errors=0).",
 ];
 
 // 8. Optional Live DB connectivity, version, charset, timezone, max_allowed_packet, and InnoDB check

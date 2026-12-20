@@ -143,7 +143,7 @@ function Write-QaSmokeLog {
         [string]$Color = 'White'
     )
 
-    $safeMessage = Protect-QaSecretText -Text $Message
+    $safeMessage = Protect-QaSmokeSecretText -Text $Message
     $line = "[$(Get-Date -Format 'HH:mm:ss')] $safeMessage"
     Write-Host $line -ForegroundColor $Color
     if (-not [string]::IsNullOrWhiteSpace($consoleLogPath)) {
@@ -238,20 +238,33 @@ function Register-QaSecretValue {
     }
 }
 
-function Protect-QaSecretText {
+function Protect-QaSmokeSecretText {
     param(
-        [AllowEmptyString()][string]$Text = ''
+        [AllowEmptyString()][string]$Text = '',
+        [switch]$RegisteredOnly
     )
 
-    if ([string]::IsNullOrEmpty($Text) -or ($secretValues.Count -eq 0 -and $shortSecretValues.Count -eq 0)) {
+    if ([string]::IsNullOrEmpty($Text)) {
         return $Text
+    }
+
+    if ($RegisteredOnly) {
+        if ($secretValues.Count -eq 0 -and $shortSecretValues.Count -eq 0) {
+            return $Text
+        }
+        return Invoke-QaSecretRedaction `
+            -Text $Text `
+            -Secrets @($secretValues) `
+            -ShortSecrets @($shortSecretValues) `
+            -Replacement '[REDACTED]'
     }
 
     return Invoke-QaSecretRedaction `
         -Text $Text `
         -Secrets @($secretValues) `
         -ShortSecrets @($shortSecretValues) `
-        -Replacement '[REDACTED]'
+        -Replacement '[REDACTED]' `
+        -RedactGenericPatterns
 }
 
 
@@ -265,8 +278,8 @@ function Get-QaSafeBodySnippet {
         return '(empty)'
     }
 
-    $redactedBody = Protect-QaSecretText -Text $Body
-    $singleLine = Protect-QaSecretText -Text (([regex]::Replace($redactedBody, '\s+', ' ')).Trim())
+    $redactedBody = Protect-QaSmokeSecretText -Text $Body
+    $singleLine = Protect-QaSmokeSecretText -Text (([regex]::Replace($redactedBody, '\s+', ' ')).Trim())
     if ($singleLine.Length -gt $MaxLength) {
         return $singleLine.Substring(0, $MaxLength) + '...'
     }
@@ -409,7 +422,7 @@ function Add-QaCheckRecord {
         [string]$Detail = ''
     )
 
-    $safeDetail = Protect-QaSecretText -Text $Detail
+    $safeDetail = Protect-QaSmokeSecretText -Text $Detail
     $record = [PSCustomObject]@{
         id             = $Id
         scenario       = $Scenario
@@ -489,7 +502,7 @@ function Invoke-QaSmokeCheck {
         while ($null -ne $errEx.InnerException -and $errEx -is [System.Management.Automation.MethodInvocationException]) {
             $errEx = $errEx.InnerException
         }
-        $errMsg = Protect-QaSecretText -Text $errEx.Message
+        $errMsg = Protect-QaSmokeSecretText -Text $errEx.Message
         $statusCode = if ($null -ne $resp) { $resp.StatusCode } else { 0 }
         $elapsed = if ($null -ne $resp) { $resp.ElapsedMs } else { [int][Math]::Round($callSw.Elapsed.TotalMilliseconds) }
 
@@ -632,8 +645,8 @@ function Invoke-QaExternalCleanupItems {
         }
         catch {
             $rawErrMsg = $_.Exception.Message
-            $errMsg = if ($null -ne (Get-Command -Name 'Protect-QaSecretText' -ErrorAction SilentlyContinue)) {
-                Protect-QaSecretText -Text $rawErrMsg
+            $errMsg = if ($null -ne (Get-Command -Name 'Protect-QaSmokeSecretText' -ErrorAction SilentlyContinue)) {
+                Protect-QaSmokeSecretText -Text $rawErrMsg
             }
             else {
                 $rawErrMsg
@@ -721,7 +734,7 @@ function Invoke-QaExternalCleanup {
 
     if (-not $cleanupRes.Ok) {
         foreach ($cf in @($cleanupRes.Failures)) {
-            $safeCf = Protect-QaSecretText -Text ([string]$cf)
+            $safeCf = Protect-QaSmokeSecretText -Text ([string]$cf)
             $script:externalCleanupFailures.Add($safeCf)
         }
         Write-QaSmokeLog ("[FAIL] External smoke fixture cleanup failed ({0}/{1}): {2}" -f $script:externalCleanupFailures.Count, $cleanupRes.Attempted, ($script:externalCleanupFailures -join '; ')) 'Red'
@@ -880,7 +893,7 @@ try {
 
         $installStdout = (@($installRaw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
         $installStderr = (@($installRaw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
-        $installCombined = Protect-QaSecretText -Text ((@($installStdout, $installStderr) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n")
+        $installCombined = Protect-QaSmokeSecretText -Text ((@($installStdout, $installStderr) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n")
         if (-not [string]::IsNullOrWhiteSpace($consoleLogPath) -and -not [string]::IsNullOrWhiteSpace($installCombined)) {
             Add-Content -LiteralPath $consoleLogPath -Value $installCombined -Encoding UTF8
         }
@@ -1520,7 +1533,7 @@ try {
             }
         }
         catch {
-            $lowOwnedSetupErr = Protect-QaSecretText -Text $_.Exception.Message
+            $lowOwnedSetupErr = Protect-QaSmokeSecretText -Text $_.Exception.Message
         }
 
         $lowDisposableAcctId = ''
@@ -1544,7 +1557,7 @@ try {
             }
         }
         catch {
-            $lowDisposableSetupErr = Protect-QaSecretText -Text $_.Exception.Message
+            $lowDisposableSetupErr = Protect-QaSmokeSecretText -Text $_.Exception.Message
         }
 
         $null = Invoke-QaSmokeCheck `
@@ -2108,7 +2121,7 @@ try {
 catch {
     $overallFailed = $true
     if ([string]::IsNullOrWhiteSpace($failureReason)) {
-        $failureReason = Protect-QaSecretText -Text $_.Exception.Message
+        $failureReason = Protect-QaSmokeSecretText -Text $_.Exception.Message
     }
     Write-QaSmokeLog "HTTP smoke suite error: $failureReason" 'Red'
 }
@@ -2194,7 +2207,7 @@ finally {
             Write-QaSmokeLog "Failure artifacts preserved at: $artifactDir" 'Yellow'
         }
         catch {
-            Write-Host "[WARN] Could not save all failure artifacts: $(Protect-QaSecretText -Text $_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "[WARN] Could not save all failure artifacts: $(Protect-QaSmokeSecretText -Text $_.Exception.Message)" -ForegroundColor Yellow
         }
     }
 
@@ -2209,7 +2222,7 @@ finally {
             Write-QaSmokeLog "Stopped isolated QA MariaDB (PID=$stoppedDbPid)." 'DarkGray'
         }
         catch {
-            Write-Host "[WARN] Error stopping isolated QA MariaDB (PID=$stoppedDbPid): $(Protect-QaSecretText -Text $_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "[WARN] Error stopping isolated QA MariaDB (PID=$stoppedDbPid): $(Protect-QaSmokeSecretText -Text $_.Exception.Message)" -ForegroundColor Yellow
         }
         finally {
             try {
@@ -2231,7 +2244,7 @@ finally {
                     Write-QaSmokeLog "Removed temporary smoke directory: $smokeDir" 'DarkGray'
                 }
                 catch {
-                    Write-Host "[WARN] Could not remove smoke directory '$smokeDir': $(Protect-QaSecretText -Text $_.Exception.Message)" -ForegroundColor Yellow
+                    Write-Host "[WARN] Could not remove smoke directory '$smokeDir': $(Protect-QaSmokeSecretText -Text $_.Exception.Message)" -ForegroundColor Yellow
                 }
             }
         }

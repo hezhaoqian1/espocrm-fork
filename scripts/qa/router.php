@@ -192,6 +192,10 @@ if (preg_match('#^/\.well-known(?:/|\z)#' . $routeFlags, $decodedNormPath) === 1
     );
 }
 
+if (preg_match('#^/index\.php\z#' . $routeFlags, $decodedNormPath) === 1) {
+    return $dispatch('/index.php', $docRoot . DIRECTORY_SEPARATOR . 'index.php');
+}
+
 $isClientRoute = $isWindowsFs
     ? (stripos($decodedNormPath, '/client/') === 0)
     : str_starts_with($decodedNormPath, '/client/');
@@ -279,7 +283,7 @@ foreach ($publicSegments as $pubSeg) {
 $publicLeafRaw = $publicSegments !== [] ? $publicSegments[count($publicSegments) - 1] : '';
 $publicLeafSanitized = rtrim(explode(':', strtolower($publicLeafRaw), 2)[0], ". \t\r\n");
 $publicLeafExt = strtolower((string) pathinfo($publicLeafSanitized, PATHINFO_EXTENSION));
-if (in_array($publicLeafExt, ['phtml', 'phar', 'inc'], true)) {
+if (in_array($publicLeafExt, ['php', 'phtml', 'phar', 'inc'], true)) {
     return $sendError(403, 'Forbidden');
 }
 
@@ -297,7 +301,7 @@ if (
         $staticBase === 'web.config'
         || $staticBase === '.htaccess'
         || str_starts_with($staticBase, '.')
-        || in_array($staticExt, ['phtml', 'phar', 'inc'], true)
+        || in_array($staticExt, ['php', 'phtml', 'phar', 'inc'], true)
     ) {
         return $sendError(403, 'Forbidden');
     }
