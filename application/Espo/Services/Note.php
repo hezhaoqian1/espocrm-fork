@@ -622,6 +622,16 @@ class Note extends Record
         $provider = $this->createOptionalService(UserAclManagerProvider::class);
 
         if (!$provider instanceof UserAclManagerProvider) {
+            $isCrossUser = $user !== $this->user && (
+                !$this->user->hasId() ||
+                !$user->hasId() ||
+                $user->getId() !== $this->user->getId()
+            );
+
+            if ($user->isPortal() || $isCrossUser) {
+                throw new ForbiddenSilent("Cannot resolve user ACL manager.");
+            }
+
             return null;
         }
 

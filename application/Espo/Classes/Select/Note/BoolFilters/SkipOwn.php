@@ -33,6 +33,7 @@ use Espo\Core\Select\Bool\Filter;
 use Espo\Entities\User;
 use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
+use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\Part\Where\OrGroupBuilder;
 use Espo\ORM\Query\SelectBuilder as QueryBuilder;
 
@@ -48,9 +49,12 @@ class SkipOwn implements Filter
     public function apply(QueryBuilder $queryBuilder, OrGroupBuilder $orGroupBuilder): void
     {
         $orGroupBuilder->add(
-            Condition::notEqual(
-                Expression::column('createdById'),
-                $this->user->getId()
+            OrGroup::create(
+                Expression::isNull(Expression::column('createdById')),
+                Condition::notEqual(
+                    Expression::column('createdById'),
+                    $this->user->getId()
+                )
             )
         );
     }

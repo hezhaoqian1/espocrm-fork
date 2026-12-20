@@ -53,6 +53,7 @@ use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
 use Espo\ORM\Collection;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Type\RelationType;
 
 use PDO;
 use RuntimeException;
@@ -368,6 +369,27 @@ class Export
         /** @var string[] $mandatoryAttributeList */
         $mandatoryAttributeList = $this->metadata->get(['recordDefs', $entityType, 'mandatoryAttributeList']) ?? [];
 
+        if ($params->applyAccessControl()) {
+            $aclAttrKey = $this->user->isPortal() ? 'aclPortalAttributeList' : 'aclAttributeList';
+            $rawAclAttributeList = $this->metadata->get(['selectDefs', $entityType, $aclAttrKey]);
+            /** @var string[] $aclAttributeList */
+            $aclAttributeList = is_array($rawAclAttributeList) ? $rawAclAttributeList : [];
+
+            if (
+                $mandatoryAttributeList === [] &&
+                $aclAttributeList === [] &&
+                $this->hasCustomAclChecker($entityType)
+            ) {
+                return $searchParams->withSelect(['*']);
+            }
+
+            $mandatoryAttributeList = array_merge(
+                $mandatoryAttributeList,
+                $aclAttributeList,
+                $this->getAclOwnershipSelectAttributes($entityType)
+            );
+        }
+
         if ($mandatoryAttributeList === []) {
             return $searchParams;
         }
@@ -379,6 +401,78 @@ class Export
         );
 
         return $searchParams->withSelect($select);
+    }
+
+    private function hasCustomAclChecker(string $entityType): bool
+    {
+        $keys = $this->user->isPortal()
+            ? ['portalAccessCheckerClassName', 'portalOwnershipCheckerClassName']
+            : ['accessCheckerClassName', 'ownershipCheckerClassName'];
+
+        foreach ($keys as $key) {
+            $className = $this->metadata->get(['aclDefs', $entityType, $key]);
+
+            if (is_string($className) && $className !== '') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function getAclOwnershipSelectAttributes(string $entityType): array
+    {
+        $defs = $this->entityManager->getDefs();
+
+        if (!$defs->hasEntity($entityType)) {
+            return [];
+        }
+
+        $entityDefs = $defs->getEntity($entityType);
+        $candidates = ['assignedUserId', 'createdById', 'accountId', 'contactId'];
+
+        $readOwnerUserField = $this->metadata->get(['aclDefs', $entityType, 'readOwnerUserField']);
+
+        if (is_string($readOwnerUserField) && $readOwnerUserField !== '') {
+            $candidates[] = $readOwnerUserField . 'Id';
+        }
+
+        foreach (['accountLink', 'contactLink'] as $linkKey) {
+            $link = $this->metadata->get(['aclDefs', $entityType, $linkKey]);
+
+            if (!is_string($link) || $link === '') {
+                continue;
+            }
+
+            $relationDefs = $entityDefs->tryGetRelation($link);
+            $relationType = $relationDefs?->getType();
+
+            if ($relationType === RelationType::BELONGS_TO) {
+                $candidates[] = $link . 'Id';
+            } elseif ($relationType === RelationType::BELONGS_TO_PARENT) {
+                $candidates[] = $link . 'Id';
+                $candidates[] = $link . 'Type';
+            }
+        }
+
+        $result = [];
+
+        foreach (array_unique($candidates) as $attr) {
+            if (!$entityDefs->hasAttribute($attr)) {
+                continue;
+            }
+
+            if ($entityDefs->getAttribute($attr)->isNotStorable()) {
+                continue;
+            }
+
+            $result[] = $attr;
+        }
+
+        return $result;
     }
 
     /**

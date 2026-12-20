@@ -219,7 +219,7 @@ class PostgresqlQueryComposer extends BaseQueryComposer
 
         if ($function === 'POSITION_IN_LIST') {
             if (count($argumentPartList) <= 1) {
-                return $this->quote(1);
+                return 'CASE WHEN 1 = 0 THEN 1 ELSE 0 END';
             }
 
             $field = $argumentPartList[0];

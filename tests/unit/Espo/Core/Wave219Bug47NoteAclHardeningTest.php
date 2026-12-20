@@ -55,6 +55,7 @@ use Espo\Core\Record\ServiceFactory as RecordServiceFactory;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilder as CoreSelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
@@ -208,9 +209,13 @@ class Wave219Bug47NoteAclHardeningTest extends TestCase
                 default => throw new \LogicException("Unexpected class: $class"),
             }
         );
+        $aclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+        $aclManagerProvider->method('get')->willReturn($this->createMock(PortalAclManager::class));
+
         $injectableFactory->method('create')->willReturnCallback(
             static fn (string $class): object => match ($class) {
                 ApplierClassNameListProvider::class => $applierProvider,
+                UserAclManagerProvider::class => $aclManagerProvider,
                 default => throw new \LogicException("Unexpected class: $class"),
             }
         );

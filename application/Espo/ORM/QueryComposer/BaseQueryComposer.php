@@ -1103,6 +1103,10 @@ abstract class BaseQueryComposer implements QueryComposer
                 return 'TIMESTAMPDIFF(SECOND, ' . implode(', ', $argumentPartList) . ')';
 
             case 'POSITION_IN_LIST':
+                if (count($argumentPartList) <= 1) {
+                    return 'CASE WHEN 1 = 0 THEN 1 ELSE 0 END';
+                }
+
                 return 'FIELD(' . implode(', ', $argumentPartList) . ')';
         }
 

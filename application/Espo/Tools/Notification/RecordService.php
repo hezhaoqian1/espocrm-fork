@@ -1629,8 +1629,14 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             return $builder->build();
         }
 
+        $emptyQuery = static fn (): Select => SelectBuilder::create()
+            ->from($entityType)
+            ->select([Attribute::ID])
+            ->where([Attribute::ID => null])
+            ->build();
+
         if ($this->injectableFactory === null) {
-            return $builder->where([Attribute::ID => null])->build();
+            return $emptyQuery();
         }
 
         $activeAcl = $this->getAcl();
@@ -1646,7 +1652,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 !$activeAcl instanceof PortalAcl ||
                 !$this->aclManager instanceof PortalAclManager
             ) {
-                return $builder->where([Attribute::ID => null])->build();
+                return $emptyQuery();
             }
 
             $bindingsBuilder->bindInstance(PortalAcl::class, $activeAcl);
@@ -1661,7 +1667,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
             if ($hasCustomMandatory) {
                 if (!$filterFactory->has($entityType, 'mandatory')) {
-                    return $builder->where([Attribute::ID => null])->build();
+                    return $emptyQuery();
                 }
 
                 $filterFactory->create($entityType, $user, 'mandatory')->apply($builder);
@@ -1669,13 +1675,13 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
             if ($hasCustomAll) {
                 if (!$filterFactory->has($entityType, $allFilterName)) {
-                    return $builder->where([Attribute::ID => null])->build();
+                    return $emptyQuery();
                 }
 
                 $filterFactory->create($entityType, $user, $allFilterName)->apply($builder);
             }
         } catch (Throwable) {
-            return $builder->where([Attribute::ID => null])->build();
+            return $emptyQuery();
         }
 
         return $builder

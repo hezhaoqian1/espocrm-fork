@@ -30,6 +30,7 @@
 namespace Espo\Modules\Crm\Tools\Opportunity\Report;
 
 use DateTime;
+use DateTimeZone;
 use Espo\Core\Acl;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
@@ -127,7 +128,7 @@ class SalesByMonth
             $result[$month] = floatval($row['amount']);
         }
 
-        $dt = $from;
+        $dt = $from->addDays(1 - $from->getDay()); // First day of start month (prevents day 29-31 month skip).
         $dtTo = $to;
 
         if ($dtTo->getDay() > 1) {
@@ -152,14 +153,25 @@ class SalesByMonth
 
         sort($keyList);
 
-        $today = new DateTime();
+        $rawTz = $this->config->get('timeZone');
+        $tz = new DateTimeZone('UTC');
+
+        if (is_string($rawTz) && $rawTz !== '') {
+            try {
+                $tz = new DateTimeZone($rawTz);
+            } catch (Exception) {
+                $tz = new DateTimeZone('UTC');
+            }
+        }
+
+        $today = new DateTime('now', $tz);
         $endPosition = count($keyList);
 
         for ($i = count($keyList) - 1; $i >= 0; $i--) {
             $key = $keyList[$i];
 
             try {
-                $dt = new DateTime($key . '-01');
+                $dt = new DateTime($key . '-01', $tz);
             } catch (Exception $e) {
                 throw new LogicException();
             }

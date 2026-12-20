@@ -133,14 +133,17 @@ class ByLeadSource
                 'leadSource',
                 ['SUM:amountWeightedConverted', 'amount'],
             ])
-            ->order(
+            ->group('leadSource')
+            ->where($whereClause);
+
+        if ($options !== []) {
+            $queryBuilder->order(
                 Order::createByPositionInList(
                     Expression::column('leadSource'),
                     $options
                 )
-            )
-            ->group('leadSource')
-            ->where($whereClause);
+            );
+        }
 
         $this->util->handleDistinctReportQueryBuilder($queryBuilder, $whereClause);
 

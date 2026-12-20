@@ -153,14 +153,17 @@ class SalesPipeline
                 $stageField,
                 ['SUM:amountConverted', 'amount'],
             ])
-            ->order(
+            ->group($stageField)
+            ->where($whereClause);
+
+        if ($options !== []) {
+            $queryBuilder->order(
                 Order::createByPositionInList(
                     Expression::column($stageField),
                     $options
                 )
-            )
-            ->group($stageField)
-            ->where($whereClause);
+            );
+        }
 
         if ($hasTeamFilter) {
             $queryBuilder

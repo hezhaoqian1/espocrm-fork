@@ -860,21 +860,35 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return $entity;
         }
 
-        $needsReload = !$entity->has('parentId') ||
-            !$entity->has('parentType') ||
-            !$entity->has('relatedId') ||
-            !$entity->has('relatedType') ||
-            !$entity->has('field') ||
-            !$entity->has('role') ||
-            !$entity->has('createdById');
+        $isPartial = $entity->isPartiallyLoaded();
 
-        if (!$needsReload) {
+        if (!$isPartial && $entity->isNew()) {
             return $entity;
         }
 
-        $loaded = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $entity->getId());
+        $requiredAttrs = [
+            'parentId',
+            'parentType',
+            'relatedId',
+            'relatedType',
+            'field',
+            'role',
+            'createdById',
+        ];
 
-        return $loaded instanceof Attachment ? $loaded : null;
+        foreach ($requiredAttrs as $attr) {
+            $isMissing = $isPartial
+                ? (!$entity->hasLoadedAttribute($attr) || !$entity->hasLoadedFetchedAttribute($attr))
+                : !$entity->has($attr);
+
+            if ($isMissing) {
+                $loaded = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $entity->getId());
+
+                return $loaded instanceof Attachment ? $loaded : null;
+            }
+        }
+
+        return $entity;
     }
 
     private function resolveAttachmentCreatorId(Attachment $entity): ?string

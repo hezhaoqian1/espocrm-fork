@@ -133,14 +133,17 @@ class ByStage
                 'stage',
                 ['SUM:amountConverted', 'amount'],
             ])
-            ->order(
+            ->group('stage')
+            ->where($whereClause);
+
+        if ($options !== []) {
+            $queryBuilder->order(
                 Order::createByPositionInList(
                     Expression::column('stage'),
                     $options
                 )
-            )
-            ->group('stage')
-            ->where($whereClause);
+            );
+        }
 
         $stageIgnoreList = array_merge(
             $this->util->getLostStageList(),

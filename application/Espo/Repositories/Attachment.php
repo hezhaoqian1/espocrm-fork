@@ -30,8 +30,11 @@
 namespace Espo\Repositories;
 
 use Closure;
+use Espo\Core\Exceptions\Conflict;
 use Espo\ORM\Entity;
 use Espo\ORM\Exceptions\DeadlockException;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
 use Espo\Entities\Attachment as AttachmentEntity;
 use Espo\Core\Repositories\Database;
 use Espo\Core\FileStorage\Storages\EspoUploadDir;
@@ -54,29 +57,45 @@ class Attachment extends Database implements
     /** @var array<int, ?Closure(): void> */
     private array $pendingStoredCleanupStack = [];
 
+    /** @var array<int, bool> */
+    private array $explicitNewIdStack = [];
+
     /**
      * @param AttachmentEntity $entity
      * @param array<string, mixed> $options
      */
     public function save(Entity $entity, array $options = []): void
     {
+        $rawSourceId = $entity->get('sourceId');
+        $hasExplicitStorageTarget = $entity->isNew() && (
+            ($entity->hasId() && $entity->getId() !== '') ||
+            (is_string($rawSourceId) && $rawSourceId !== '')
+        );
+        $this->explicitNewIdStack[] = $hasExplicitStorageTarget;
         $this->pendingStoredCleanupStack[] = null;
 
         try {
             parent::save($entity, $options);
         } catch (Throwable $e) {
+            array_pop($this->explicitNewIdStack);
             $cleanup = array_pop($this->pendingStoredCleanupStack);
 
-            if (
-                $cleanup !== null &&
-                !($e instanceof DeadlockException && $this->entityManager->getTransactionManager()->isStarted())
-            ) {
-                $cleanup();
+            if ($cleanup !== null) {
+                $txManager = $this->entityManager->getTransactionManager();
+
+                if ($txManager->isStarted()) {
+                    if (!$e instanceof DeadlockException) {
+                        $txManager->addAfterCommitCallback($cleanup);
+                    }
+                } else {
+                    $cleanup();
+                }
             }
 
             throw $e;
         }
 
+        array_pop($this->explicitNewIdStack);
         array_pop($this->pendingStoredCleanupStack);
     }
 
@@ -114,6 +133,13 @@ class Attachment extends Database implements
             $entity->setSize(strlen($contents));
         }
 
+        $hasExplicitStorageTarget = $this->explicitNewIdStack !== [] &&
+            (bool) $this->explicitNewIdStack[count($this->explicitNewIdStack) - 1];
+
+        if ($hasExplicitStorageTarget) {
+            $this->assertNoExistingStoredFileConflict($entity);
+        }
+
         $this->fileStorageManager->putContents($entity, $contents);
 
         $snapshot = $this->createStoredFileSnapshot($entity);
@@ -138,7 +164,7 @@ class Attachment extends Database implements
 
         if ($txManager->isStarted()) {
             $rollbackCleanup = null;
-            $rollbackCleanup = function () use ($snapshot, $txManager, &$cleaned, &$rollbackCleanup): void {
+            $rollbackCleanup = function () use ($snapshot, $txManager, $cleanup, &$cleaned, &$rollbackCleanup): void {
                 if ($cleaned) {
                     return;
                 }
@@ -151,6 +177,7 @@ class Attachment extends Database implements
 
                 if ($txManager->isStarted()) {
                     $txManager->addAfterRollbackCallback($rollbackCleanup);
+                    $txManager->addAfterCommitCallback($cleanup);
                 }
             };
 
@@ -159,6 +186,45 @@ class Attachment extends Database implements
 
         if ($this->pendingStoredCleanupStack !== []) {
             $this->pendingStoredCleanupStack[count($this->pendingStoredCleanupStack) - 1] = $cleanup;
+        }
+    }
+
+    /**
+     * Prevent a caller-supplied explicit Attachment ID from overwriting a live file on storage
+     * before the database primary-key uniqueness check executes.
+     *
+     * @throws Conflict
+     */
+    private function assertNoExistingStoredFileConflict(AttachmentEntity $entity): void
+    {
+        $sourceId = $entity->getSourceId();
+
+        if (!is_string($sourceId) || $sourceId === '') {
+            return;
+        }
+
+        if ($this->fileStorageManager->exists($entity)) {
+            throw new Conflict("Attachment with this ID already exists.");
+        }
+
+        $existingCount = $this->entityManager
+            ->getRDBRepositoryByClass(AttachmentEntity::class)
+            ->clone(
+                SelectBuilder::create()
+                    ->from(AttachmentEntity::ENTITY_TYPE)
+                    ->where([
+                        'OR' => [
+                            Attribute::ID => $sourceId,
+                            'sourceId' => $sourceId,
+                        ],
+                    ])
+                    ->withDeleted()
+                    ->build()
+            )
+            ->count();
+
+        if ($existingCount > 0) {
+            throw new Conflict("Attachment with this ID already exists.");
         }
     }
 
@@ -198,6 +264,12 @@ class Attachment extends Database implements
             return true;
         }
 
+        // Never unlink while inside an active transaction: under REPEATABLE READ, a plain
+        // snapshot read can miss a concurrently committed row (T1 > T0) and delete a live file.
+        if ($this->entityManager->getTransactionManager()->isStarted()) {
+            return false;
+        }
+
         try {
             $refCount = $this->entityManager
                 ->getRDBRepositoryByClass(AttachmentEntity::class)
@@ -210,7 +282,7 @@ class Attachment extends Database implements
                 ->count();
 
             if ($refCount > 0) {
-                return !$this->entityManager->getTransactionManager()->isStarted();
+                return true;
             }
 
             if ($this->fileStorageManager->exists($snapshot)) {
