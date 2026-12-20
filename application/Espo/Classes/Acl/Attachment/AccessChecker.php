@@ -595,7 +595,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                     }
                 }
 
-                if (!$hasTargetField) {
+                if (!$hasTargetField || $allMatchedFields !== [$targetField]) {
                     foreach (array_merge($roleFieldDefs, $oppositeRoleFieldDefs) as $fieldName => $fieldType) {
                         if (
                             $fieldType === 'attachmentMultiple' &&

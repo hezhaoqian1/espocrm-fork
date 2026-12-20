@@ -584,7 +584,9 @@ class NoteListAccessTest extends BaseTestCase
 
     /**
      * Wave #224 end-to-end real-DB regression covering QA [16:10] Wave #221 red-team (2H/3M/1L)
-     * and NULL-safe multi-batch (>200) keyset pagination.
+     * and multi-batch (>200) (number, id) keyset pagination on MariaDB (note.number is
+     * AUTO_INCREMENT NOT NULL on default schema; NULL-number SQL semantics for MariaDB & PostgreSQL
+     * are verified in unit test Wave224Qa221AndNoteExportClosureTest).
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -632,8 +634,8 @@ class NoteListAccessTest extends BaseTestCase
             'accountId' => $secretAccount->getId(),
         ], [SaveOption::SILENT => true]);
 
-        // Create 205 readable notes (spanning ACL_FIND_BATCH_SIZE=200), including 1 with number=NULL
-        // and 1 old note with createdAt in 2020 to test non-partial cleared-createdAt threshold enforcement.
+        // Create 205 readable notes (spanning ACL_FIND_BATCH_SIZE=200), including 1 old note with
+        // createdAt in 2020 to test non-partial cleared-createdAt threshold enforcement.
         $oldNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
         $oldNote->setParent($ownCase);
         $oldNote->set('superParentType', Account::ENTITY_TYPE);

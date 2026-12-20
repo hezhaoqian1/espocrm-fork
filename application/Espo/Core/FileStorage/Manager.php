@@ -29,6 +29,8 @@
 
 namespace Espo\Core\FileStorage;
 
+use Espo\Core\Exceptions\Conflict;
+use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Entities\Attachment as AttachmentEntity;
 use Psr\Http\Message\StreamInterface;
 
@@ -117,6 +119,30 @@ class Manager
         $stream = Utils::streamFor($contents);
 
         $implementation->putStream(self::wrapAttachmentEntity($attachment), $stream);
+    }
+
+    /**
+     * Store file contents atomically without overwriting an existing destination file.
+     *
+     * @throws Conflict
+     */
+    public function putContentsExclusive(AttachmentEntity $attachment, string $contents): void
+    {
+        $implementation = $this->getImplementation($attachment);
+        $wrapped = self::wrapAttachmentEntity($attachment);
+        $stream = Utils::streamFor($contents);
+
+        if ($implementation instanceof EspoUploadDir) {
+            $implementation->putStreamExclusive($wrapped, $stream);
+
+            return;
+        }
+
+        if ($implementation->exists($wrapped)) {
+            throw new Conflict("Attachment with this ID already exists.");
+        }
+
+        $implementation->putStream($wrapped, $stream);
     }
 
     /**

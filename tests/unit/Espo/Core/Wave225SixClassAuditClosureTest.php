@@ -29,6 +29,8 @@
 
 namespace tests\unit\Espo\Core;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use Espo\Classes\Acl\Attachment\AccessChecker as InternalAttachmentAccessChecker;
 use Espo\Classes\AclPortal\Attachment\AccessChecker as PortalAttachmentAccessChecker;
 use Espo\Classes\Select\Note\BoolFilters\SkipOwn;
@@ -168,11 +170,22 @@ class Wave225SixClassAuditClosureTest extends TestCase
 
         // Simulate MariaDB REPEATABLE READ:
         // While Tx A is open ($txManager->isStarted() === true), stale T0 snapshot reports refCount = 0;
-        // Once Tx A ends (level 0), fresh read sees Tx B's committed live row (refCount = 1)!
+        // Once Tx A ends (level 0), fresh read sees $levelZeroRefCount (1 for live row, 0 for orphan)!
+        $levelZeroRefCount = 1;
+        $dbExistingRow = null;
         $selectBuilder = $this->createMock(RDBSelectBuilder::class);
         $selectBuilder->method('where')->willReturnSelf();
+        $selectBuilder->method('limit')->willReturnSelf();
+        $selectBuilder->method('forShare')->willReturnSelf();
         $selectBuilder->method('count')->willReturnCallback(
-            static fn (): int => $txManager->isStarted() ? 0 : 1
+            static function () use ($txManager, &$levelZeroRefCount): int {
+                return $txManager->isStarted() ? 0 : $levelZeroRefCount;
+            }
+        );
+        $selectBuilder->method('findOne')->willReturnCallback(
+            static function () use (&$dbExistingRow): ?Entity {
+                return $dbExistingRow;
+            }
         );
 
         $countRepo = $this->createMock(RDBRepository::class);
@@ -245,6 +258,12 @@ class Wave225SixClassAuditClosureTest extends TestCase
                 $storedExists = true;
             }
         );
+        $fs->method('putContentsExclusive')->willReturnCallback(
+            static function (Attachment $a) use (&$putCalls, &$storedExists): void {
+                $putCalls[] = $a->getId();
+                $storedExists = true;
+            }
+        );
         $fs->method('exists')->willReturnCallback(static function () use (&$storedExists): bool {
             return $storedExists;
         });
@@ -305,6 +324,43 @@ class Wave225SixClassAuditClosureTest extends TestCase
             $putCalls,
             'Finding #2b: Must NOT call putContents() to overwrite an existing live file before INSERT.'
         );
+
+        // 2c. QA [22:51] LOW-2: DB-only conflict (exists()===false && findOne()!==null) must throw Conflict before storage write!
+        $storedExists = false;
+        $dbExistingRow = new Attachment(Attachment::ENTITY_TYPE, $attDefs);
+        $putCalls = [];
+        $attDbConflict = new Attachment(Attachment::ENTITY_TYPE, $attDefs);
+        $attDbConflict->set('id', 'att-db-only-row');
+        $attDbConflict->setContents('db-conflict-attempt');
+
+        $caughtDbConflict = false;
+        try {
+            $repo->save($attDbConflict);
+        } catch (Conflict) {
+            $caughtDbConflict = true;
+        }
+        $this->assertTrue($caughtDbConflict, 'Finding #2c: DB-only existing row must throw Conflict even when storage exists() is false.');
+        $this->assertSame([], $putCalls);
+
+        // 2d. QA [22:51] LOW-2: Nested savepoint rollback re-registers cleanup to outer tx and unlinks at level 0 when refCount=0!
+        $dbExistingRow = null;
+        $storedExists = false;
+        $levelZeroRefCount = 0;
+        $unlinked = [];
+        $attSavepoint = new Attachment(Attachment::ENTITY_TYPE, $attDefs);
+        $attSavepoint->setContents('savepoint-orphan');
+
+        $txManager->start();
+        $txManager->start(); // nested savepoint (level 2)
+        try {
+            $repo->save($attSavepoint);
+        } catch (RuntimeException) {
+            // expected INSERT failure
+        }
+        $txManager->rollback(); // level 2 -> level 1 (must NOT unlink yet!)
+        $this->assertSame([], $unlinked, 'Finding #2d: Nested savepoint rollback must defer unlink until outer tx ends.');
+        $txManager->rollback(); // level 1 -> level 0 (refCount=0 -> MUST unlink orphan!)
+        $this->assertSame(['att-mvcc-1'], $unlinked, 'Finding #2d: Outer rollback at level 0 must unlink orphan file.');
     }
 
     public function testFinding3ExportPrepareSearchParamsMergesAclOwnershipAttributesAndHandlesCustomCheckers(): void
@@ -497,6 +553,21 @@ class Wave225SixClassAuditClosureTest extends TestCase
         );
         $this->assertArrayHasKey('2026-02', $res->dataMap);
         $this->assertArrayHasKey('2026-04', $res->dataMap);
+
+        // QA [22:51] LOW-2: Verify trailing empty-month cutoff honors configured timezone
+        // (at 2026-06-01 02:00 UTC = 2026-05-31 22:00 America/New_York, empty 2026-06 is in the future in NY and trimmed!).
+        $rangeWithEmptyTail = (new DateRange(
+            DateRange::TYPE_BETWEEN,
+            Date::fromString('2026-01-31'),
+            Date::fromString('2026-07-01')
+        ))->withReferenceNow(new DateTimeImmutable('2026-06-01 02:00:00', new DateTimeZone('UTC')));
+
+        $resTail = $report->run($rangeWithEmptyTail);
+        $this->assertSame(
+            ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05'],
+            $resTail->keyList,
+            'Finding #4b: Trailing empty 2026-06 must be trimmed in America/New_York when local date is still 2026-05-31.'
+        );
     }
 
     public function testFinding5BaseQueryComposerPositionInListHandlesEmptyListForMariaDbParity(): void

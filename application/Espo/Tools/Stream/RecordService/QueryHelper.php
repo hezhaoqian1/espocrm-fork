@@ -267,14 +267,21 @@ class QueryHelper implements
             : $this->canReadEmailFrom();
 
         $boolFilters = $searchParams->getBoolFilterList();
-        $hasCreatedByBoolFilter = in_array('skipOwn', $boolFilters, true) || in_array('onlyMy', $boolFilters, true);
+        $hasCreatedByBoolFilter = $this->hasCreatedByBoolFilter($boolFilters);
 
         if ($hasCreatedByBoolFilter) {
             if (!$this->canReadNoteCreatedBy()) {
                 throw new Forbidden("Forbidden bool filter on 'createdBy'.");
             }
 
-            if (count(array_unique($boolFilters)) > 1 && !$this->isCurrentUserSuperAdmin()) {
+            $normalizedBoolFilters = array_unique(
+                array_map(
+                    static fn (string $f): string => strtolower(trim($f)),
+                    $boolFilters
+                )
+            );
+
+            if (count($normalizedBoolFilters) > 1 && !$this->isCurrentUserSuperAdmin()) {
                 throw new Forbidden("Combining bool filters with 'createdBy' is forbidden.");
             }
 
@@ -927,6 +934,38 @@ class QueryHelper implements
                 )
             )
         );
+    }
+
+    /**
+     * @param string[] $boolFilters
+     */
+    private function hasCreatedByBoolFilter(array $boolFilters): bool
+    {
+        $guardedClasses = [
+            strtolower(\Espo\Classes\Select\Note\BoolFilters\SkipOwn::class),
+            strtolower(\Espo\Core\Select\Bool\Filters\OnlyMy::class),
+        ];
+
+        foreach ($boolFilters as $filterName) {
+            $normalized = strtolower(trim($filterName));
+
+            if ($normalized === 'skipown' || $normalized === 'onlymy') {
+                return true;
+            }
+
+            $mappedClass =
+                ($this->metadata?->get(['selectDefs', Note::ENTITY_TYPE, 'boolFilterClassNameMap', $filterName]) ?: null) ??
+                ($this->metadata?->get(['app', 'select', 'boolFilterClassNameMap', $filterName]) ?: null);
+
+            if (
+                is_string($mappedClass) &&
+                in_array(strtolower(ltrim($mappedClass, '\\')), $guardedClasses, true)
+            ) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function canReadNoteCreatedBy(): bool

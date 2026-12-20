@@ -424,7 +424,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
 
         foreach ($requiredAttrs as $attr) {
             $isMissing = $isPartial
-                ? !$entity->hasLoadedAttribute($attr)
+                ? (!$entity->hasLoadedAttribute($attr) || !$entity->hasLoadedFetchedAttribute($attr))
                 : ($entity->hasAttribute($attr) && !$entity->has($attr));
 
             if ($isMissing) {

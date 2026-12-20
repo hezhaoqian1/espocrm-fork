@@ -29,6 +29,7 @@
 
 namespace Espo\Core\FileStorage\Storages;
 
+use Espo\Core\Exceptions\Conflict;
 use Espo\Core\FileStorage\Attachment;
 use Espo\Core\FileStorage\Local;
 use Espo\Core\FileStorage\Storage;
@@ -91,6 +92,26 @@ class EspoUploadDir implements Storage, Local
 
     public function putStream(Attachment $attachment, StreamInterface $stream): void
     {
+        $this->putStreamInternal($attachment, $stream, false);
+    }
+
+    /**
+     * Atomically store stream contents without overwriting an existing destination file.
+     *
+     * @throws Conflict
+     * @throws FileError
+     */
+    public function putStreamExclusive(Attachment $attachment, StreamInterface $stream): void
+    {
+        $this->putStreamInternal($attachment, $stream, true);
+    }
+
+    /**
+     * @throws Conflict
+     * @throws FileError
+     */
+    private function putStreamInternal(Attachment $attachment, StreamInterface $stream, bool $exclusive): void
+    {
         $filePath = $this->getFilePath($attachment);
 
         if ($stream->isSeekable()) {
@@ -142,7 +163,9 @@ class EspoUploadDir implements Storage, Local
 
             $this->fileManager->getPermissionUtils()->setDefaultPermissions($tmpPath);
 
-            if (!@rename($tmpPath, $filePath)) {
+            if ($exclusive) {
+                $this->publishExclusive($tmpPath, $filePath);
+            } elseif (!@rename($tmpPath, $filePath)) {
                 throw new FileError("Could not store a file '$filePath'.");
             }
         } catch (Throwable $e) {
@@ -152,12 +175,76 @@ class EspoUploadDir implements Storage, Local
 
             @unlink($tmpPath);
 
-            if ($e instanceof FileError) {
+            if ($e instanceof Conflict || $e instanceof FileError) {
                 throw $e;
             }
 
             throw new FileError("Could not store a file '$filePath': " . $e->getMessage(), 0, $e);
         }
+    }
+
+    /**
+     * @throws Conflict
+     * @throws FileError
+     */
+    private function publishExclusive(string $tmpPath, string $filePath): void
+    {
+        if (@link($tmpPath, $filePath)) {
+            @unlink($tmpPath);
+
+            return;
+        }
+
+        clearstatcache(true, $filePath);
+
+        if (file_exists($filePath)) {
+            throw new Conflict("Attachment with this ID already exists.");
+        }
+
+        // Fallback for filesystems that do not support hard links: atomic O_CREAT|O_EXCL open.
+        $destFp = @fopen($filePath, 'xb');
+
+        if ($destFp === false) {
+            clearstatcache(true, $filePath);
+
+            if (file_exists($filePath)) {
+                throw new Conflict("Attachment with this ID already exists.");
+            }
+
+            throw new FileError("Could not store a file '$filePath'.");
+        }
+
+        $srcFp = @fopen($tmpPath, 'rb');
+
+        if ($srcFp === false) {
+            @fclose($destFp);
+            @unlink($filePath);
+
+            throw new FileError("Could not read temp upload file '$tmpPath'.");
+        }
+
+        try {
+            if (stream_copy_to_stream($srcFp, $destFp) === false) {
+                throw new FileError("Could not copy upload file to '$filePath'.");
+            }
+        } catch (Throwable $e) {
+            @fclose($srcFp);
+            @fclose($destFp);
+            @unlink($filePath);
+
+            throw $e;
+        }
+
+        @fclose($srcFp);
+
+        if (!fclose($destFp)) {
+            @unlink($filePath);
+
+            throw new FileError("Could not close stored file '$filePath'.");
+        }
+
+        $this->fileManager->getPermissionUtils()->setDefaultPermissions($filePath);
+        @unlink($tmpPath);
     }
 
     public function getLocalFilePath(Attachment $attachment): string

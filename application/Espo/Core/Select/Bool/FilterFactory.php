@@ -36,7 +36,7 @@ use Espo\Core\Binding\BindingContainer;
 use Espo\Core\Binding\Binder;
 use Espo\Core\Binding\BindingData;
 use Espo\Entities\User;
-
+use ReflectionClass;
 use RuntimeException;
 
 class FilterFactory
@@ -115,9 +115,17 @@ class FilterFactory
             return $className1;
         }
 
+        if ($name !== lcfirst($name)) {
+            return null;
+        }
+
         $className = 'Espo\\Core\\Select\\Bool\\Filters\\' . ucfirst($name);
 
         if (!class_exists($className)) {
+            return null;
+        }
+
+        if ((new ReflectionClass($className))->getName() !== $className) {
             return null;
         }
 

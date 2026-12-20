@@ -376,7 +376,6 @@ class Export
             $aclAttributeList = is_array($rawAclAttributeList) ? $rawAclAttributeList : [];
 
             if (
-                $mandatoryAttributeList === [] &&
                 $aclAttributeList === [] &&
                 $this->hasCustomAclChecker($entityType)
             ) {

@@ -30,7 +30,10 @@
 namespace Espo\Modules\Crm\Tools\Opportunity\Report;
 
 use DateInterval;
+use DateTimeImmutable;
+use DateTimeZone;
 use Espo\Core\Field\Date;
+use Exception;
 use InvalidArgumentException;
 use UnexpectedValueException;
 
@@ -51,6 +54,8 @@ class DateRange
     private ?Date $from;
     private ?Date $to;
     private int $fiscalYearShift;
+    private ?DateTimeZone $timeZone = null;
+    private ?DateTimeImmutable $referenceNow = null;
 
     public function __construct(
         string $type,
@@ -83,6 +88,11 @@ class DateRange
         return $this->to;
     }
 
+    public function getTimeZone(): ?DateTimeZone
+    {
+        return $this->timeZone;
+    }
+
     public function withFiscalYearShift(int $fiscalYearShift): self
     {
         $obj = clone $this;
@@ -91,10 +101,54 @@ class DateRange
         return $obj;
     }
 
+    public function withTimeZone(?DateTimeZone $timeZone): self
+    {
+        $obj = clone $this;
+        $obj->timeZone = $timeZone;
+
+        return $obj;
+    }
+
+    /**
+     * @internal
+     */
+    public function withReferenceNow(?DateTimeImmutable $referenceNow): self
+    {
+        $obj = clone $this;
+        $obj->referenceNow = $referenceNow;
+
+        return $obj;
+    }
+
+    /**
+     * @internal
+     */
+    public function getReferenceNow(?DateTimeZone $timeZone = null): DateTimeImmutable
+    {
+        $effectiveTz = $timeZone ?? $this->timeZone ?? new DateTimeZone('UTC');
+
+        return $this->referenceNow !== null
+            ? $this->referenceNow->setTimezone($effectiveTz)
+            : new DateTimeImmutable('now', $effectiveTz);
+    }
+
+    public static function resolveTimeZone(mixed $rawTimeZone): DateTimeZone
+    {
+        if (is_string($rawTimeZone) && $rawTimeZone !== '') {
+            try {
+                return new DateTimeZone($rawTimeZone);
+            } catch (Exception) {
+                return new DateTimeZone('UTC');
+            }
+        }
+
+        return new DateTimeZone('UTC');
+    }
+
     /**
      * @return array{?Date, ?Date}
      */
-    public function getRange(): array
+    public function getRange(?DateTimeZone $timeZone = null): array
     {
         if ($this->type === self::TYPE_EVER) {
             return [null, null];
@@ -104,12 +158,13 @@ class DateRange
             return [$this->from, $this->to];
         }
 
+        $effectiveTz = $timeZone ?? $this->timeZone;
+        $today = $this->resolveToday($effectiveTz);
         $fiscalYearShift = $this->fiscalYearShift;
 
         switch ($this->type) {
             case self::TYPE_CURRENT_YEAR:
-                $dt = Date::createToday()
-                    ->modify('first day of January this year');
+                $dt = Date::fromString(sprintf('%04d-01-01', $today->getYear()));
 
                 return [
                     $dt,
@@ -117,12 +172,9 @@ class DateRange
                 ];
 
             case self::TYPE_CURRENT_QUARTER:
-                $dt = Date::createToday();
+                $quarter = (int) ceil($today->getMonth() / 3);
 
-                $quarter = (int) ceil($dt->getMonth() / 3);
-
-                $dt = $dt
-                    ->modify('first day of January this year')
+                $dt = Date::fromString(sprintf('%04d-01-01', $today->getYear()))
                     ->addMonths(($quarter - 1) * 3);
 
                 return [
@@ -131,8 +183,7 @@ class DateRange
                 ];
 
             case self::TYPE_CURRENT_MONTH:
-                $dt = Date::createToday()
-                    ->modify('first day of this month');
+                $dt = Date::fromString(sprintf('%04d-%02d-01', $today->getYear(), $today->getMonth()));
 
                 return [
                     $dt,
@@ -140,11 +191,10 @@ class DateRange
                 ];
 
             case self::TYPE_CURRENT_FISCAL_YEAR:
-                $dt = Date::createToday()
-                    ->modify('first day of January this year')
-                    ->modify('+' . $fiscalYearShift . ' months');
+                $dt = Date::fromString(sprintf('%04d-01-01', $today->getYear()))
+                    ->addMonths($fiscalYearShift);
 
-                if (Date::createToday()->getMonth() < $fiscalYearShift + 1) {
+                if ($today->getMonth() < $fiscalYearShift + 1) {
                     $dt = $dt->addYears(-1);
                 }
 
@@ -154,11 +204,10 @@ class DateRange
                 ];
 
             case self::TYPE_CURRENT_FISCAL_QUARTER:
-                $dt = Date::createToday()
-                    ->modify('first day of January this year')
+                $dt = Date::fromString(sprintf('%04d-01-01', $today->getYear()))
                     ->addMonths($fiscalYearShift);
 
-                $month = Date::createToday()->getMonth();
+                $month = $today->getMonth();
 
                 $quarterShift = (int) floor(($month - $fiscalYearShift - 1) / 3);
 
@@ -173,5 +222,18 @@ class DateRange
         }
 
         throw new UnexpectedValueException("Not supported range type");
+    }
+
+    private function resolveToday(?DateTimeZone $timeZone): Date
+    {
+        if ($this->referenceNow !== null) {
+            $now = $timeZone !== null
+                ? $this->referenceNow->setTimezone($timeZone)
+                : $this->referenceNow;
+
+            return Date::fromDateTime($now);
+        }
+
+        return Date::createToday($timeZone);
     }
 }

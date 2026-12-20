@@ -60,9 +60,11 @@ class SalesPipeline
      */
     public function run(DateRange $range, bool $useLastStage = false, ?string $teamId = null): stdClass
     {
-        $range = $range->withFiscalYearShift(
-            $this->config->get('fiscalYearShift') ?? 0
-        );
+        $tz = $range->getTimeZone() ?? DateRange::resolveTimeZone($this->config->get('timeZone'));
+
+        $range = $range
+            ->withFiscalYearShift($this->config->get('fiscalYearShift') ?? 0)
+            ->withTimeZone($tz);
 
         if (!$this->acl->checkScope(Opportunity::ENTITY_TYPE, Acl\Table::ACTION_READ)) {
             throw new Forbidden();

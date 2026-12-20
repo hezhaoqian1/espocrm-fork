@@ -36,7 +36,7 @@ use Espo\Core\InjectableFactory;
 use Espo\Core\Select\Helpers\FieldHelper;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
-
+use ReflectionClass;
 use RuntimeException;
 
 class FilterFactory
@@ -106,9 +106,17 @@ class FilterFactory
      */
     protected function getDefaultClassName(string $name): ?string
     {
+        if ($name !== lcfirst($name)) {
+            return null;
+        }
+
         $className = 'Espo\\Core\\Select\\Primary\\Filters\\' . ucfirst($name);
 
         if (!class_exists($className)) {
+            return null;
+        }
+
+        if ((new ReflectionClass($className))->getName() !== $className) {
             return null;
         }
 

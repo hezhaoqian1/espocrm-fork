@@ -30,7 +30,6 @@
 namespace Espo\Modules\Crm\Tools\Opportunity\Report;
 
 use DateTime;
-use DateTimeZone;
 use Espo\Core\Acl;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
@@ -59,9 +58,11 @@ class SalesByMonth
      */
     public function run(DateRange $range): stdClass
     {
-        $range = $range->withFiscalYearShift(
-            $this->config->get('fiscalYearShift') ?? 0
-        );
+        $tz = $range->getTimeZone() ?? DateRange::resolveTimeZone($this->config->get('timeZone'));
+
+        $range = $range
+            ->withFiscalYearShift($this->config->get('fiscalYearShift') ?? 0)
+            ->withTimeZone($tz);
 
         if (!$this->acl->checkScope(Opportunity::ENTITY_TYPE, Acl\Table::ACTION_READ)) {
             throw new Forbidden();
@@ -153,18 +154,7 @@ class SalesByMonth
 
         sort($keyList);
 
-        $rawTz = $this->config->get('timeZone');
-        $tz = new DateTimeZone('UTC');
-
-        if (is_string($rawTz) && $rawTz !== '') {
-            try {
-                $tz = new DateTimeZone($rawTz);
-            } catch (Exception) {
-                $tz = new DateTimeZone('UTC');
-            }
-        }
-
-        $today = new DateTime('now', $tz);
+        $today = $range->getReferenceNow($tz);
         $endPosition = count($keyList);
 
         for ($i = count($keyList) - 1; $i >= 0; $i--) {
@@ -176,7 +166,7 @@ class SalesByMonth
                 throw new LogicException();
             }
 
-            if ($dt->getTimestamp() < $today->getTimestamp()) {
+            if ($dt->getTimestamp() <= $today->getTimestamp()) {
                 break;
             }
 
