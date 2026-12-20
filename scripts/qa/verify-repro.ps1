@@ -1598,6 +1598,7 @@ try {
                 -DbPort $DbPort `
                 -DbUser $DbUser `
                 -DbPassword $DbPassword `
+                -RedactSecrets @($DbPassword) `
                 -DumpDatabases $dumpList `
                 -Metadata @{ fixCommit = $fullSha; testPath = $TestPath; filter = $Filter }
             $artifactsSaved = $true
@@ -1652,6 +1653,7 @@ finally {
                 -DbPort $DbPort `
                 -DbUser $DbUser `
                 -DbPassword $DbPassword `
+                -RedactSecrets @($DbPassword) `
                 -DumpDatabases $dumpList `
                 -Metadata @{ fixCommit = $fullSha; testPath = $TestPath; filter = $Filter }
             Write-Host "Failure artifacts saved: $art" -ForegroundColor Yellow

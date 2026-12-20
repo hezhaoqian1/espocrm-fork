@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '122\s*项\s*`?T1\.\.T122`?') -and ($qaDoc36 -notmatch '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '123\s*项\s*`?T1\.\.T123`?') -and ($qaDoc36 -notmatch '122\s*项\s*`?T1\.\.T122`?') -and ($qaDoc36 -notmatch '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -32247,16 +32247,21 @@ try {
                 $q91t01Fail.Add('caller-input-mutated')
             }
         }
-        foreach ($callerFile122 in @('http-smoke.ps1', 'run-regression.ps1', 'run-live-repros.ps1', 'verify-change.ps1')) {
+        foreach ($callerFile122 in @('http-smoke.ps1', 'run-regression.ps1', 'run-live-repros.ps1', 'verify-change.ps1', 'verify-repro.ps1')) {
             $cAst122 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot $callerFile122)
-            $cSaveCalls122 = @($cAst122.FindAll({
+            $cAllCalls122 = @($cAst122.FindAll({
                 param($n)
                 $n -is [System.Management.Automation.Language.CommandAst] -and
-                $n.GetCommandName() -eq 'Save-QaFailureArtifacts' -and
-                $n.Extent.Text -match '-RedactSecrets\b'
+                $n.GetCommandName() -eq 'Save-QaFailureArtifacts'
             }, $true))
-            if ($cSaveCalls122.Count -lt 1) {
-                $q91t01Fail.Add("$callerFile122-Save-QaFailureArtifacts-missing-RedactSecrets")
+            $cSaveCalls122 = @($cAllCalls122 | Where-Object {
+                @($_.CommandElements | Where-Object {
+                    $_ -is [System.Management.Automation.Language.CommandParameterAst] -and
+                    $_.ParameterName -ieq 'RedactSecrets'
+                }).Count -gt 0
+            })
+            if ($cAllCalls122.Count -lt 1 -or $cSaveCalls122.Count -ne $cAllCalls122.Count) {
+                $q91t01Fail.Add("$callerFile122-Save-QaFailureArtifacts-missing-RedactSecrets(total=$($cAllCalls122.Count),with=$($cSaveCalls122.Count))")
             }
         }
         $q91t01Ok = ($q91t01Fail.Count -eq 0)
@@ -32415,7 +32420,7 @@ exit 0
         $q91t05Fail = [System.Collections.Generic.List[string]]::new()
         $winDoc122 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $qaDoc122 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
-        foreach ($tok122 in @('160\s*项', '10\s*项核心接口', '\bclass_exists\b', '\bextension_loaded\b', '\bBackedEnum\b', '\bUnitEnum\b', '\bStringable\b', '\bSessionHandlerInterface\b')) {
+        foreach ($tok122 in @('(?:16[0-9]|1[7-9][0-9])\s*项', '10\s*项核心接口', '\bclass_exists\b', '\bextension_loaded\b', '\bBackedEnum\b', '\bUnitEnum\b', '\bStringable\b', '\bSessionHandlerInterface\b')) {
             if ($winDoc122 -notmatch $tok122) { $q91t05Fail.Add("win-doc-missing-$tok122") }
             if ($qaDoc122 -notmatch $tok122) { $q91t05Fail.Add("qa-doc-missing-$tok122") }
         }
@@ -32441,6 +32446,261 @@ exit 0
 }
 catch {
     Add-HarnessTestResult -Id 'T122-AUDIT-9101' -Name 'AUDIT-9101 Q91-01..04 Key-Aware Object Secret Redaction & verify-change -RedactSecrets, Safe Empty-Stderr Tail, Sub-Resource & Underscore-Host URI Redaction, class_exists/extension_loaded & 10 Core Interface Prechecks' -Passed $false -Detail $_.Exception.Message
+}
+
+# T123-AUDIT-9201: Close AUDIT-9201 Q92-01..04 + DEV_ENV 1ac2082186 sync:
+#   Q92T-01: Protect-QaObjectSecrets propagates sensitive context into nested containers (preserving non-string metadata) + snake_case/tokenSecret/Cookie/Set-Cookie/Token|ApiKey|Digest Authorization in both object & text redaction
+#   Q92T-02: Invoke-QaSecretRedaction handles '@' inside URI passwords (mysql/postgres/https) without leaking tail after '@' while preserving benign email URLs & O(N) perf
+#   Q92T-03: ALL Save-QaFailureArtifacts call sites across all 5 QA entrypoints (incl. verify-repro.ps1 x2) pass -RedactSecrets (strict AST parameter check)
+#   Q92T-04: check-env.php survives disable_functions=array_merge on --db-host=::1 & blocks all 14 Composer/PHPUnit fatal array/string/type funcs (174 runtime funcs) cleanly with FAIL JSON
+#   Q92T-05: docs/WINDOWS.md synced with DEV_ENV 1ac2082186 (#222 rebuild 452.39s + #222-#223 pitfalls) & docs aligned on 174 runtime funcs + 123 T1..T123
+try {
+    $t123Dir = Join-Path $env:TEMP ("qa-harness-t123-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t123Dir -Force | Out-Null
+    try {
+        # Q92T-01: Nested sensitive-context propagation + OAuth2 snake_case / Cookie / Set-Cookie / Token|ApiKey|Digest Authorization
+        $q92t01Fail = [System.Collections.Generic.List[string]]::new()
+        $obj123 = [ordered]@{
+            access_token    = 'OAuthAcc92Val'
+            refresh_token   = 'OAuthRef92Val'
+            client_secret   = 'OAuthCli92Val'
+            api_key         = 'SnakeApiKey92'
+            secret_key      = 'SnakeSecKey92'
+            db_password     = 'SnakeDbPwd92'
+            admin_password  = 'SnakeAdmPwd92'
+            token_secret    = 'SnakeTokSec92'
+            auth_token      = 'SnakeAuthTok92'
+            tokenSecret     = 'EspoTokSec92'
+            authToken       = 'EspoAuthTok92'
+            Cookie          = 'auth-token-secret=CookieSec92; sid=Sess92'
+            'Set-Cookie'    = 'auth-token-secret=SetCookieSec92; HttpOnly'
+            'Espo-Authorization-Token-Secret' = 'HdrTokSec92'
+            token           = [ordered]@{
+                value  = 'UnlistedTokenValue92'
+                nested = [PSCustomObject]@{ raw = 'DeepRawTok92'; bytes = [byte[]]@(70, 71); active = $true }
+                ttl    = 60
+                empty  = ''
+                absent = $null
+            }
+            headers         = [ordered]@{
+                Authorization = @('Token RawTokenSec92', 'ApiKey RawApiKeySec92', 'Digest username="admin", response="DigestSec92"')
+            }
+            safeMeta        = [ordered]@{ value = 'keep-safe-meta'; count = 7 }
+        }
+        $redObj123 = Protect-QaObjectSecrets -InputObject $obj123
+        $redJson123 = $redObj123 | ConvertTo-Json -Depth 10
+        $parsed123 = try { $redJson123 | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+        if ($null -eq $parsed123) {
+            $q92t01Fail.Add('obj123-invalid-json')
+        }
+        else {
+            foreach ($leak123 in @(
+                'OAuthAcc92Val', 'OAuthRef92Val', 'OAuthCli92Val', 'SnakeApiKey92', 'SnakeSecKey92',
+                'SnakeDbPwd92', 'SnakeAdmPwd92', 'SnakeTokSec92', 'SnakeAuthTok92', 'EspoTokSec92', 'EspoAuthTok92',
+                'CookieSec92', 'SetCookieSec92', 'HdrTokSec92', 'UnlistedTokenValue92', 'DeepRawTok92',
+                'RawTokenSec92', 'RawApiKeySec92', 'DigestSec92'
+            )) {
+                if ($redJson123.Contains($leak123)) {
+                    $q92t01Fail.Add("obj123-leaked-$leak123")
+                }
+            }
+            if ($parsed123.token.ttl -ne 60 -or $parsed123.token.nested.active -ne $true -or [string]$parsed123.token.empty -ne '' -or $null -ne $parsed123.token.absent) {
+                $q92t01Fail.Add('obj123-nested-metadata-corrupted')
+            }
+            if ([string]$parsed123.token.nested.bytes -cne '<REDACTED>') {
+                $q92t01Fail.Add("obj123-nested-bytes-not-redacted($($parsed123.token.nested.bytes))")
+            }
+            if ([string]$parsed123.safeMeta.value -cne 'keep-safe-meta' -or $parsed123.safeMeta.count -ne 7) {
+                $q92t01Fail.Add('obj123-safeMeta-corrupted')
+            }
+            if ([string]$parsed123.headers.Authorization[0] -cne 'Token <REDACTED>' -or [string]$parsed123.headers.Authorization[1] -cne 'ApiKey <REDACTED>' -or [string]$parsed123.headers.Authorization[2] -cne 'Digest <REDACTED>') {
+                $q92t01Fail.Add("obj123-auth-schemes-mismatch($($parsed123.headers.Authorization -join '|'))")
+            }
+        }
+        foreach ($txtCase123 in @(
+            @{ Tag = 'snake-json';  In = '{"access_token":"OAuthAcc92","refresh_token":"OAuthRef92","client_secret":"OAuthCli92","api_key":"Key92","db_password":"Db92","tokenSecret":"TokSec92","authToken":"AuthTok92"}'; Leaks = @('OAuthAcc92','OAuthRef92','OAuthCli92','Key92','Db92','TokSec92','AuthTok92') },
+            @{ Tag = 'cookie-hdr';  In = "Cookie: auth-token-secret=CookSec92; session=Sess92`nSet-Cookie: auth-token-secret=SetCookSec92; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT; HttpOnly"; Leaks = @('CookSec92','Sess92','SetCookSec92') },
+            @{ Tag = 'auth-token';  In = "Authorization: Token RawTokenSec92`nAuthorization: ApiKey RawApiKeySec92`nAuthorization: Digest username=""admin"", response=""DigestSec92"""; Leaks = @('RawTokenSec92','RawApiKeySec92','DigestSec92') }
+        )) {
+            $tOut123 = Protect-QaSecretText -Text $txtCase123.In
+            foreach ($tl123 in $txtCase123.Leaks) {
+                if ($tOut123.Contains($tl123)) {
+                    $q92t01Fail.Add("txt-$($txtCase123.Tag)-leaked-$tl123")
+                }
+            }
+        }
+        # Delimiter-safe JSON / 2-pass / quoted CLI / Markdown preservation for Cookie / Set-Cookie / Authorization: Digest
+        foreach ($jsonHdrCase123 in @(
+            @{ Tag = 'compact-cookie'; In = '{"raw":"Cookie: auth-token-secret=CookJson92; sid=SidJson92","status":200}'; Leaks = @('CookJson92','SidJson92'); CheckStatus = 200 },
+            @{ Tag = 'compact-setck';  In = '{"raw":"Set-Cookie: sid=SetCkJson92; HttpOnly","status":200}'; Leaks = @('SetCkJson92'); CheckStatus = 200 },
+            @{ Tag = 'compact-digest'; In = '{"raw":"Authorization: Digest username=\"admin\", response=\"DigJson92\"","status":200}'; Leaks = @('DigJson92'); CheckStatus = 200 },
+            @{ Tag = 'escaped-digest'; In = '{"raw":"Authorization: Digest username=\"a\\\"b\", response=\"DigEsc92\"","status":200}'; Leaks = @('DigEsc92'); CheckStatus = 200 }
+        )) {
+            $jhOut123 = Protect-QaSecretText -Text $jsonHdrCase123.In
+            $jhObj123 = try { $jhOut123 | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+            if ($null -eq $jhObj123 -or $jhObj123.status -ne $jsonHdrCase123.CheckStatus) {
+                $q92t01Fail.Add("json-hdr-$($jsonHdrCase123.Tag)-corrupted($jhOut123)")
+            }
+            foreach ($jhl123 in $jsonHdrCase123.Leaks) {
+                if ($jhOut123.Contains($jhl123)) { $q92t01Fail.Add("json-hdr-$($jsonHdrCase123.Tag)-leaked-$jhl123") }
+            }
+        }
+        $quotedCkOut123 = Protect-QaSecretText -Text 'Cookie: sid="QuotedCkSec92"; other=QuotedOther92'
+        if ($quotedCkOut123.Contains('QuotedCkSec92') -or $quotedCkOut123.Contains('QuotedOther92')) {
+            $q92t01Fail.Add("raw-quoted-cookie-leaked($quotedCkOut123)")
+        }
+        $pass1Body123 = Protect-QaSecretText -Text "HTTP/1.1 401`nSet-Cookie: sid=TwoPassSec92; HttpOnly`nContent-Type: application/json`n`n{`"error`":`"real failure detail`"}"
+        $pass2Body123 = Protect-QaSecretText -Text (($pass1Body123 -replace '\s+', ' ').Trim())
+        if ($pass2Body123.Contains('TwoPassSec92') -or -not $pass2Body123.Contains('real failure detail')) {
+            $q92t01Fail.Add("two-pass-setcookie-corrupted($pass2Body123)")
+        }
+        $cliCookieOut123 = Protect-QaSecretText -Text 'curl -H "Cookie: sid=CliCkSec92" http://127.0.0.1:8081/api/v1/App/user'
+        if ($cliCookieOut123.Contains('CliCkSec92') -or -not $cliCookieOut123.Contains('http://127.0.0.1:8081/api/v1/App/user')) {
+            $q92t01Fail.Add("cli-cookie-truncated($cliCookieOut123)")
+        }
+        $mdCookieOut123 = Protect-QaSecretText -Text 'Failed header `Cookie: sid=MdCkSec92` on /api/v1/App/user'
+        if ($mdCookieOut123.Contains('MdCkSec92') -or -not $mdCookieOut123.Contains('on /api/v1/App/user')) {
+            $q92t01Fail.Add("md-cookie-truncated($mdCookieOut123)")
+        }
+        $q92t01Ok = ($q92t01Fail.Count -eq 0)
+
+        # Q92T-02: '@' inside URI passwords + IPv6 '[::1]' & punctuation passwords redacted cleanly; benign email URLs & O(N) perf preserved
+        $q92t02Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($atUri123 in @(
+            @{ Tag = 'mysql-at';        In = 'mysql://root:myP@ss123@127.0.0.1:3307/espocrm_qa_test';         Want = 'mysql://root:<REDACTED>@127.0.0.1:3307/espocrm_qa_test';         Leaks = @('myP', 'ss123') },
+            @{ Tag = 'https-at-bang';   In = 'https://admin:Qa@123!@127.0.0.1:8081/api/v1/App/user';          Want = 'https://admin:<REDACTED>@127.0.0.1:8081/api/v1/App/user';          Leaks = @('Qa@', '123!') },
+            @{ Tag = 'pg-at-slash';     In = 'postgres://svc:p@ss/word@db.internal:5432/app';                 Want = 'postgres://svc:<REDACTED>@db.internal:5432/app';                 Leaks = @('p@ss', 'word') },
+            @{ Tag = 'mysql-at-colon';  In = 'mysql://root:p@ss:word/1@127.0.0.1:3307/db';                    Want = 'mysql://root:<REDACTED>@127.0.0.1:3307/db';                    Leaks = @('p@ss', 'word/1') },
+            @{ Tag = 'https-multi-at';  In = 'https://user:a@b@c@host.example.com:8443/path';                 Want = 'https://user:<REDACTED>@host.example.com:8443/path';                 Leaks = @('a@b', '@c@') },
+            @{ Tag = 'cred-plus-email'; In = 'https://admin:ab/cd@127.0.0.1:8081/api/v1/Email/alice@example.com'; Want = 'https://admin:<REDACTED>@127.0.0.1:8081/api/v1/Email/alice@example.com'; Leaks = @('ab/cd') },
+            @{ Tag = 'mysql-ipv6';      In = 'mysql://root:secret123@[::1]:3307/db';                          Want = 'mysql://root:<REDACTED>@[::1]:3307/db';                          Leaks = @('secret123') },
+            @{ Tag = 'https-ipv6-at';   In = 'https://admin:p@ss123@[::1]:8081/api';                          Want = 'https://admin:<REDACTED>@[::1]:8081/api';                          Leaks = @('p@ss123', 'ss123') },
+            @{ Tag = 'punct-comma';     In = 'https://admin:pw,123@127.0.0.1:8081/api';                       Want = 'https://admin:<REDACTED>@127.0.0.1:8081/api';                       Leaks = @('pw,123') },
+            @{ Tag = 'punct-semi';      In = 'https://admin:pw;123@127.0.0.1:8081/api';                       Want = 'https://admin:<REDACTED>@127.0.0.1:8081/api';                       Leaks = @('pw;123') },
+            @{ Tag = 'punct-rparen';    In = 'https://admin:pw)123@127.0.0.1:8081/api';                       Want = 'https://admin:<REDACTED>@127.0.0.1:8081/api';                       Leaks = @('pw)123') },
+            @{ Tag = 'punct-rbrack';    In = 'https://admin:pw]123@127.0.0.1:8081/api';                       Want = 'https://admin:<REDACTED>@127.0.0.1:8081/api';                       Leaks = @('pw]123') },
+            @{ Tag = 'punct-rbrace';    In = 'https://admin:pw}123@127.0.0.1:8081/api';                       Want = 'https://admin:<REDACTED>@127.0.0.1:8081/api';                       Leaks = @('pw}123') },
+            @{ Tag = 'wrapped-parens';  In = '(https://admin:wrapPw92@127.0.0.1:8081/api)';                   Want = '(https://admin:<REDACTED>@127.0.0.1:8081/api)';                   Leaks = @('wrapPw92') },
+            @{ Tag = 'comma-two-urls';  In = 'https://a:p1@127.0.0.1:8081,https://b:p2@127.0.0.1:8082';       Want = 'https://a:<REDACTED>@127.0.0.1:8081,https://b:<REDACTED>@127.0.0.1:8082'; Leaks = @('p1', 'p2') },
+            @{ Tag = 'escaped-json-ip'; In = '{"msg":"{\"url\":\"https://admin:secret92@127.0.0.1:8081\"}"}'; Want = '{"msg":"{\"url\":\"https://admin:<REDACTED>@127.0.0.1:8081\"}"}'; Leaks = @('secret92') },
+            @{ Tag = 'escaped-json-h';  In = '{"msg":"{\"url\":\"https://admin:secret92@db.internal\"}"}';    Want = '{"msg":"{\"url\":\"https://admin:<REDACTED>@db.internal\"}"}';    Leaks = @('secret92') },
+            @{ Tag = 'log-colon-port';  In = 'Error connecting to https://admin:secret92@127.0.0.1:8081: connection refused'; Want = 'Error connecting to https://admin:<REDACTED>@127.0.0.1:8081: connection refused'; Leaks = @('secret92') },
+            @{ Tag = 'log-colon-host';  In = 'Error connecting to mysql://root:secret92@db.local: connection refused';        Want = 'Error connecting to mysql://root:<REDACTED>@db.local: connection refused';        Leaks = @('secret92') },
+            @{ Tag = 'log-colon-ipv6';  In = 'Error connecting to https://admin:secret92@[::1]:8081: refused';                Want = 'Error connecting to https://admin:<REDACTED>@[::1]:8081: refused';                Leaks = @('secret92') },
+            @{ Tag = 'trailing-dot';    In = 'Failed connecting to mysql://root:secret92@127.0.0.1:3307.';    Want = 'Failed connecting to mysql://root:<REDACTED>@127.0.0.1:3307.';    Leaks = @('secret92') },
+            @{ Tag = 'trailing-bang';   In = 'Failed connecting to https://admin:secret92@127.0.0.1:8081!';   Want = 'Failed connecting to https://admin:<REDACTED>@127.0.0.1:8081!';   Leaks = @('secret92') }
+        )) {
+            $aOut123 = Protect-QaSecretText -Text $atUri123.In
+            foreach ($al123 in $atUri123.Leaks) {
+                if ($aOut123.Contains($al123)) { $q92t02Fail.Add("$($atUri123.Tag)-leaked-$al123($aOut123)") }
+            }
+            if ($aOut123 -cne $atUri123.Want) {
+                $q92t02Fail.Add("$($atUri123.Tag)-mismatch(got=$aOut123,want=$($atUri123.Want))")
+            }
+        }
+        $twoUrlLine123 = 'ok http://127.0.0.1:8081/api/v1/Email/alice@example.com/attachments and secret mysql://root:p@ss92@127.0.0.1:3307/db done'
+        $twoUrlOut123 = Protect-QaSecretText -Text $twoUrlLine123
+        if (-not $twoUrlOut123.Contains('http://127.0.0.1:8081/api/v1/Email/alice@example.com/attachments') -or -not $twoUrlOut123.Contains('mysql://root:<REDACTED>@127.0.0.1:3307/db') -or $twoUrlOut123.Contains('ss92')) {
+            $q92t02Fail.Add("two-url-line-failed($twoUrlOut123)")
+        }
+        $swAt123 = [System.Diagnostics.Stopwatch]::StartNew()
+        $null = Protect-QaSecretText -Text (('mysql://u:' + ('a@' * 20000) + 'host/db '))
+        $swAt123.Stop()
+        if ($swAt123.ElapsedMilliseconds -gt 250) {
+            $q92t02Fail.Add("at-uri-regex-slow($($swAt123.ElapsedMilliseconds)ms)")
+        }
+        $q92t02Ok = ($q92t02Fail.Count -eq 0)
+
+        # Q92T-03: ALL Save-QaFailureArtifacts calls across ALL 5 QA entrypoints pass -RedactSecrets (strict AST parameter check)
+        $q92t03Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($ep123 in @('http-smoke.ps1', 'run-regression.ps1', 'run-live-repros.ps1', 'verify-change.ps1', 'verify-repro.ps1')) {
+            $epAst123 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot $ep123)
+            $allSaveCalls123 = @($epAst123.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and
+                $n.GetCommandName() -eq 'Save-QaFailureArtifacts'
+            }, $true))
+            $withRedactCalls123 = @($allSaveCalls123 | Where-Object {
+                @($_.CommandElements | Where-Object {
+                    $_ -is [System.Management.Automation.Language.CommandParameterAst] -and
+                    $_.ParameterName -ieq 'RedactSecrets'
+                }).Count -gt 0
+            })
+            if ($allSaveCalls123.Count -lt 1 -or $withRedactCalls123.Count -ne $allSaveCalls123.Count) {
+                $q92t03Fail.Add("$ep123(total=$($allSaveCalls123.Count),withRedact=$($withRedactCalls123.Count))")
+            }
+        }
+        $q92t03Ok = ($q92t03Fail.Count -eq 0)
+
+        # Q92T-04: check-env.php survives disable_functions=array_merge on --db-host=::1 & blocks 14 Composer/PHPUnit fatal funcs cleanly
+        $q92t04Fail = [System.Collections.Generic.List[string]]::new()
+        $cePhp123 = Join-Path $PSScriptRoot 'check-env.php'
+        $newFuncs123 = @('array_map', 'array_merge', 'array_filter', 'array_keys', 'array_values', 'array_slice', 'array_unique', 'array_diff', 'array_reverse', 'array_shift', 'array_pop', 'is_subclass_of', 'str_repeat', 'sort')
+        $prevN123 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            foreach ($probeCase123 in @(
+                @{ Fn = 'array_merge';    Extra = @('--db-host=::1') },
+                @{ Fn = 'array_map';      Extra = @() },
+                @{ Fn = 'is_subclass_of'; Extra = @() },
+                @{ Fn = 'array_slice';    Extra = @() }
+            )) {
+                $rawDis123 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 -d display_startup_errors=0 -d "disable_functions=$($probeCase123.Fn)" $cePhp123 --json @($probeCase123.Extra) 2>&1)
+                $ecDis123 = $LASTEXITCODE
+                $outDis123 = (@($rawDis123 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+                $objDis123 = try { if ($outDis123.StartsWith('{') -and $outDis123.EndsWith('}')) { $outDis123 | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+                $capDis123 = @(if ($null -ne $objDis123) { $objDis123.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' } })
+                if ($ecDis123 -ne 1 -or $null -eq $objDis123 -or $objDis123.ok -ne $false -or $capDis123.Count -ne 1 -or $capDis123[0].status -ne 'FAIL' -or ([string]$capDis123[0].value -notmatch ("\b" + [regex]::Escape($probeCase123.Fn) + "\b"))) {
+                    $q92t04Fail.Add("disable-$($probeCase123.Fn)-failed(ec=$ecDis123,json=$($null -ne $objDis123))")
+                }
+            }
+            $rawPos123 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 -d display_startup_errors=0 $cePhp123 --json 2>&1)
+            $ecPos123 = $LASTEXITCODE
+            $outPos123 = (@($rawPos123 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN123 }
+        $objPos123 = try { if ($outPos123.StartsWith('{') -and $outPos123.EndsWith('}')) { $outPos123 | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+        $capPos123 = @(if ($null -ne $objPos123) { $objPos123.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' } })
+        if ($ecPos123 -ne 0 -or $capPos123.Count -ne 1) {
+            $q92t04Fail.Add("pos-check-env-failed(ec=$ecPos123)")
+        }
+        else {
+            foreach ($nf123 in $newFuncs123) {
+                if (([string]$capPos123[0].value -notmatch ("\b" + [regex]::Escape($nf123) + "\b")) -or ([string]$capPos123[0].required -notmatch ("\b" + [regex]::Escape($nf123) + "\b"))) {
+                    $q92t04Fail.Add("pos-cap-missing-$nf123")
+                }
+            }
+        }
+        $q92t04Ok = ($q92t04Fail.Count -eq 0)
+
+        # Q92T-05: docs/WINDOWS.md synced with DEV_ENV 1ac2082186 (#222 rebuild 452.39s + #222-#223 pitfalls) & docs aligned on 174 runtime funcs + 123 T1..T123
+        $q92t05Fail = [System.Collections.Generic.List[string]]::new()
+        $winDoc123 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $qaDoc123 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        foreach ($tok123 in @('1ac2082186', '2e705cf573', '452\.39s', '3,582/3,582', 'testNeutralizeEncodedPerformance', 'setFetched', 'hasMidKey', 'Default\{,Portal\}FilterResolver', '174\s*项', '\barray_map\b', '\barray_merge\b', '\bis_subclass_of\b')) {
+            if ($winDoc123 -notmatch $tok123) { $q92t05Fail.Add("win-doc-missing-$tok123") }
+        }
+        foreach ($qTok123 in @('174\s*项', '\barray_map\b', '\barray_merge\b', '\bis_subclass_of\b', '(?:12[3-9]|1[3-9][0-9])\s*项\s*`?T1\.\.T(?:12[3-9]|1[3-9][0-9])`?')) {
+            if ($qaDoc123 -notmatch $qTok123) { $q92t05Fail.Add("qa-doc-missing-$qTok123") }
+        }
+        if ($winDoc123 -match '160\s*项') { $q92t05Fail.Add('win-doc-stale-160-count') }
+        if ($qaDoc123 -match '160\s*项') { $q92t05Fail.Add('qa-doc-stale-160-count') }
+        if ($qaDoc123 -match '122\s*项\s*`?T1\.\.T122`?') { $q92t05Fail.Add('qa-doc-stale-122-count') }
+        $q92t05Ok = ($q92t05Fail.Count -eq 0)
+
+        $ok123 = $q92t01Ok -and $q92t02Ok -and $q92t03Ok -and $q92t04Ok -and $q92t05Ok
+        Add-HarnessTestResult `
+            -Id 'T123-AUDIT-9201' `
+            -Name 'AUDIT-9201 Q92-01..04 Sensitive-Context Propagation & OAuth2/Cookie/Header Redaction, @-in-Password URI Redaction, 5-Entrypoint Save-QaFailureArtifacts -RedactSecrets AST Parity, array_merge/14 Core Func Prechecks & DEV_ENV 1ac2082186 Sync' `
+            -Passed $ok123 `
+            -Detail "q92t01=$q92t01Ok([$($q92t01Fail -join ';')]), q92t02=$q92t02Ok([$($q92t02Fail -join ';')]), q92t03=$q92t03Ok([$($q92t03Fail -join ';')]), q92t04=$q92t04Ok([$($q92t04Fail -join ';')]), q92t05=$q92t05Ok([$($q92t05Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t123Dir) { Remove-QaDirectorySafe -Path $t123Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T123-AUDIT-9201' -Name 'AUDIT-9201 Q92-01..04 Sensitive-Context Propagation & OAuth2/Cookie/Header Redaction, @-in-Password URI Redaction, 5-Entrypoint Save-QaFailureArtifacts -RedactSecrets AST Parity, array_merge/14 Core Func Prechecks & DEV_ENV 1ac2082186 Sync' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

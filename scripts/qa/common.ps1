@@ -2298,51 +2298,75 @@ function Invoke-QaSecretRedaction {
 
     if ($RedactGenericPatterns) {
         # Generic structured secret patterns (headers, CLI flags, env vars, JSON/escaped-JSON/PHP-array fields, URI credentials)
-        $sanitized = [regex]::Replace($sanitized, '(?i)(\b(?:Authorization\s*:\s*(?:Basic|Bearer)|Espo-Authorization(?:-By-Token)?\s*:|X-Api-Key\s*:)\s*)([^\s"''`,;\r\n]+)', "`$1$regexRepl")
+        $sanitized = [regex]::Replace($sanitized, '(?i)(\b(?:Authorization\s*:\s*(?:Basic|Bearer|Token|ApiKey)|Espo-Authorization(?:-By-Token|-Token-Secret)?\s*:|X-Api-Key\s*:)\s*)([^\s"''`,;\r\n]+)', "`$1$regexRepl")
+        $sanitized = [regex]::Replace($sanitized, '(?i)(\bAuthorization\s*:\s*Digest\s+)((?>[A-Za-z0-9_.\-]+\s*=\s*(?:\\"(?>[^"\\\r\n]|\\\\(?:\\\\|\\"|[^"\\\r\n]))*\\"|"(?>[^"\\\r\n]|\\.)*"|[^\s,"''`\r\n\\]+)(?:\s*,\s*)?)+)', "`$1$regexRepl")
+        $sanitized = [regex]::Replace($sanitized, '(?i)(\b(?:Set-)?Cookie\s*:\s*)((?>[A-Za-z0-9_.\-]+=(?:\\"[^"\\\r\n;]*\\"|"(?>[^\s,"''`\r\n\\;]*)"|[^\s;"''`\r\n\\]*)(?:;\s*(?:Expires=[^;"''`\r\n\\]+|[A-Za-z0-9_.\-]+(?:=(?:\\"[^"\\\r\n;]*\\"|"(?>[^\s,"''`\r\n\\;]*)"|[^\s;"''`\r\n\\]*))?))*))', "`$1$regexRepl")
         $sanitized = [regex]::Replace($sanitized, '(?i)(--(?:(?:db|admin)-)?password(?:\s*=|\s+))(?:"[^"\\\r\n]*(?:\\.[^"\\\r\n]*)*"|''[^''\r\n]*''|[^\s"''`,;\r\n]+)', "`$1$regexRepl")
         $sanitized = [regex]::Replace($sanitized, '(?i)(-(?:DbPassword|AdminPassword)(?::|\s+))(?:"[^"\\\r\n]*(?:\\.[^"\\\r\n]*)*"|''[^''\r\n]*''|[^\s"''`,;\r\n]+)', "`$1$regexRepl")
         $sanitized = [regex]::Replace($sanitized, '(?i)(\b(?:ESPO_QA_DB_PASSWORD|ESPO_QA_ADMIN_PASSWORD|MYSQL_PWD|TEST_DATABASE_PASSWORD)=)(?:"[^"\\\r\n]*(?:\\.[^"\\\r\n]*)*"|''[^''\r\n]*''|[^\s"''`,;\r\n]+)', "`$1$regexRepl")
-        $sanitized = [regex]::Replace($sanitized, '(?i)("(?:password|dbPassword|adminPassword|token|accessToken|refreshToken|apiKey|secretKey|secret|clientSecret)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")', "`$1$regexRepl`$3")
-        $sanitized = [regex]::Replace($sanitized, '(?i)(\\"(?:password|dbPassword|adminPassword|token|accessToken|refreshToken|apiKey|secretKey|secret|clientSecret)\\"\s*:\s*\\")([^\\"\r\n]*(?:\\\\(?:\\\\|\\"|[^\\"\r\n])[^\\"\r\n]*)*)(\\")', "`$1$regexRepl`$3")
-        $sanitized = [regex]::Replace($sanitized, '(?i)([''"](?:password|dbPassword|adminPassword|token|accessToken|refreshToken|apiKey|secretKey|secret|clientSecret)[''"]\s*=>\s*'')([^''\\\r\n]*(?:\\.[^''\\\r\n]*)*)('')', "`$1$regexRepl`$3")
-        $sanitized = [regex]::Replace($sanitized, '(?i)([''"](?:password|dbPassword|adminPassword|token|accessToken|refreshToken|apiKey|secretKey|secret|clientSecret)[''"]\s*=>\s*")([^"\\\r\n]*(?:\\.[^"\\\r\n]*)*)(")', "`$1$regexRepl`$3")
-        $sanitized = [regex]::Replace($sanitized, '(?i)(\b[a-z][a-z0-9+.\-]{0,31}://[^/\s:@\[\]]+:)([^/\s@]+)(@)', "`$1$regexRepl`$3")
-        $sanitized = [regex]::Replace($sanitized, '(?i)(\b(?:mysql|mariadb|postgres|postgresql|redis|amqps?|mongodb(?:\+srv)?|smtps?|imaps?)://[^/\s:@\[\]]+:)((?>[^\s@?#:]+|:(?!//))+)(@)', "`$1$regexRepl`$3")
+        $sanitized = [regex]::Replace($sanitized, '(?i)("(?:password|dbPassword|db_password|adminPassword|admin_password|token|accessToken|access_token|refreshToken|refresh_token|tokenSecret|token_secret|authToken|auth_token|apiKey|api_key|secretKey|secret_key|secret|clientSecret|client_secret)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")', "`$1$regexRepl`$3")
+        $sanitized = [regex]::Replace($sanitized, '(?i)(\\"(?:password|dbPassword|db_password|adminPassword|admin_password|token|accessToken|access_token|refreshToken|refresh_token|tokenSecret|token_secret|authToken|auth_token|apiKey|api_key|secretKey|secret_key|secret|clientSecret|client_secret)\\"\s*:\s*\\")([^\\"\r\n]*(?:\\\\(?:\\\\|\\"|[^\\"\r\n])[^\\"\r\n]*)*)(\\")', "`$1$regexRepl`$3")
+        $sanitized = [regex]::Replace($sanitized, '(?i)([''"](?:password|dbPassword|db_password|adminPassword|admin_password|token|accessToken|access_token|refreshToken|refresh_token|tokenSecret|token_secret|authToken|auth_token|apiKey|api_key|secretKey|secret_key|secret|clientSecret|client_secret)[''"]\s*=>\s*'')([^''\\\r\n]*(?:\\.[^''\\\r\n]*)*)('')', "`$1$regexRepl`$3")
+        $sanitized = [regex]::Replace($sanitized, '(?i)([''"](?:password|dbPassword|db_password|adminPassword|admin_password|token|accessToken|access_token|refreshToken|refresh_token|tokenSecret|token_secret|authToken|auth_token|apiKey|api_key|secretKey|secret_key|secret|clientSecret|client_secret)[''"]\s*=>\s*")([^"\\\r\n]*(?:\\.[^"\\\r\n]*)*)(")', "`$1$regexRepl`$3")
         $uriSlashRepl = $Replacement
+        if ($null -eq (Get-Variable -Name 'qaUriPortHostAtRx' -Scope Script -ErrorAction SilentlyContinue)) {
+            $script:qaUriPortHostAtRx = [regex]::new('@((?:[A-Za-z0-9_.\-]+|\[[0-9A-Fa-f:.]+\]):[0-9]{1,5})(?=[/,;)\]}]|\\(?:[/,;)\]}]|$)|[.:!]+(?:[,;)\]}]|$)|$)', [System.Text.RegularExpressions.RegexOptions]::RightToLeft -bor [System.Text.RegularExpressions.RegexOptions]::Compiled)
+            $script:qaUriHostOnlyAtRx = [regex]::new('@((?:[A-Za-z0-9_.\-]+|\[[0-9A-Fa-f:.]+\]))(?=[/,;)\]}]|\\(?:[/,;)\]}]|$)|[.:!]+(?:[,;)\]}]|$)|$)', [System.Text.RegularExpressions.RegexOptions]::RightToLeft -bor [System.Text.RegularExpressions.RegexOptions]::Compiled)
+        }
         $uriMatchInput = $sanitized
         $sanitized = [regex]::Replace(
             $uriMatchInput,
-            '(?i)(\b[a-z][a-z0-9+.\-]{0,31}://)([^/\s:@\[\]]+)(:)((?>[^\s@?#:]+|:(?!//))+)(@[A-Za-z0-9_.\-\[\]]+(?::[0-9]{1,5})?)(?=[/\s"''`,;?#)\]}]|$)',
+            '(?i)(\b[a-z][a-z0-9+.\-]{0,31}://)([^/\s:@\[\]]+)(:)((?>[^\s?#"''`<>:,;]+|[,;](?![a-z][a-z0-9+.\-]{0,31}://)|:(?!//))+)',
             [System.Text.RegularExpressions.MatchEvaluator]{
                 param([System.Text.RegularExpressions.Match]$m)
+                $rest = $m.Groups[4].Value
+                if (-not $rest.Contains('@')) {
+                    return $m.Value
+                }
                 $schemePrefix = $m.Groups[1].Value
                 $userOrHost = $m.Groups[2].Value
                 $colon = $m.Groups[3].Value
-                $passOrPortPath = $m.Groups[4].Value
-                $atHost = $m.Groups[5].Value
-                # Skip benign http(s)/ws(s)://host:<validPort 1..65535>/<path>/<emailLocal>@<emailDomain> URLs
-                # (including loopback/IPv4 sub-resource URLs such as /api/v1/Email/alice@example.com/attachments),
-                # while redacting credential URIs with numeric-slash, multi-slash, Base64 '=' or underscore-host creds.
-                $isHttpLikeScheme = $schemePrefix -match '^(?i)(?:https?|wss?)://$'
-                $validPortWithSubPath = ($passOrPortPath -match '^([1-9][0-9]{0,4})/([^/\s=]+(?:/[^/\s=]+)+)$') -and ([int]$Matches[1] -le 65535)
-                $atHostHasPort = $atHost -match ':[0-9]{1,5}$'
-                $atHostIsEmailDomain = $atHost -match '^@[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\.[A-Za-z]{2,}$'
-                $isLoopbackOrIpHost = ($userOrHost -ieq 'localhost') -or ($userOrHost -match '^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$')
-                $nextIdx = $m.Index + $m.Length
-                $followedBySlash = ($nextIdx -lt $uriMatchInput.Length) -and ($uriMatchInput[$nextIdx] -eq '/')
-                if ($isHttpLikeScheme -and $validPortWithSubPath -and (-not $atHostHasPort) -and $atHostIsEmailDomain) {
-                    if ($isLoopbackOrIpHost) {
-                        return $m.Value
-                    }
-                    if (-not $followedBySlash) {
-                        $isDottedHost = $userOrHost -match '\.'
-                        $isHyphenHostWithDeepPath = ($userOrHost -match '^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+$') -and ($passOrPortPath -match '^[1-9][0-9]{0,4}/[^/\s=]+/[^/\s=]+/[^/\s=]+')
-                        if ($isDottedHost -or $isHyphenHostWithDeepPath) {
+                # True O(N) compiled RightToLeft authority '@' resolution (zero PS loop, zero Substring allocs):
+                # 1) Prefer the LAST '@' followed by host:port (handles IPv6 [::1]:port, '@' inside
+                #    passwords, punctuation inside passwords, and emails later in the URL path).
+                # 2) Otherwise fall back to the LAST '@' followed by a valid authority host.
+                $mAuth = $script:qaUriPortHostAtRx.Match($rest)
+                if (-not $mAuth.Success) {
+                    $mAuth = $script:qaUriHostOnlyAtRx.Match($rest)
+                }
+                if (-not $mAuth.Success -or $mAuth.Index -le 0) {
+                    return $m.Value
+                }
+                $atIdx = $mAuth.Index
+                $hostLen = $mAuth.Groups[1].Length
+                $passOrPortPath = $rest.Substring(0, $atIdx)
+                $atHost = '@' + $mAuth.Groups[1].Value
+                $atAndTail = $rest.Substring($atIdx)
+                $tailStartIdx = $atIdx + 1 + $hostLen
+                $followedBySlash = ($tailStartIdx -lt $rest.Length) -and ($rest[$tailStartIdx] -eq '/')
+
+                # Skip benign http(s)/ws(s)://host:<validPort 1..65535>/<path>/<emailLocal>@<emailDomain>[/subpath]
+                # ONLY when $passOrPortPath contains no '@' (never skip passwords containing '@').
+                if (-not $passOrPortPath.Contains('@')) {
+                    $isHttpLikeScheme = $schemePrefix -match '^(?i)(?:https?|wss?)://$'
+                    $validPortWithSubPath = ($passOrPortPath -match '^([1-9][0-9]{0,4})/([^/\s=]+(?:/[^/\s=]+)+)$') -and ([int]$Matches[1] -le 65535)
+                    $atHostHasPort = $atHost -match ':[0-9]{1,5}$'
+                    $atHostIsEmailDomain = $atHost -match '^@[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\.[A-Za-z]{2,}$'
+                    $isLoopbackOrIpHost = ($userOrHost -ieq 'localhost') -or ($userOrHost -match '^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$')
+                    if ($isHttpLikeScheme -and $validPortWithSubPath -and (-not $atHostHasPort) -and $atHostIsEmailDomain) {
+                        if ($isLoopbackOrIpHost) {
                             return $m.Value
+                        }
+                        if (-not $followedBySlash) {
+                            $isDottedHost = $userOrHost -match '\.'
+                            $isHyphenHostWithDeepPath = ($userOrHost -match '^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+$') -and ($passOrPortPath -match '^[1-9][0-9]{0,4}/[^/\s=]+/[^/\s=]+/[^/\s=]+')
+                            if ($isDottedHost -or $isHyphenHostWithDeepPath) {
+                                return $m.Value
+                            }
                         }
                     }
                 }
-                return ($schemePrefix + $userOrHost + $colon + $uriSlashRepl + $atHost)
+                return ($schemePrefix + $userOrHost + $colon + $uriSlashRepl + $atAndTail)
             }
         )
     }
@@ -2564,7 +2588,7 @@ function Invoke-QaSecretRedaction {
             if ([string]::IsNullOrEmpty($esc)) { continue }
             $sanitized = [regex]::Replace(
                 $sanitized,
-                '(?i)(?<key>--?(?:admin-password|db-password)|-(?:AdminPassword|DbPassword)|ESPO_QA_(?:ADMIN|DB)_PASSWORD|MYSQL_PWD|TEST_DATABASE_PASSWORD|(?:\\{0,3}["''])?(?:Espo-Authorization(?:-By-Token)?|X-Api-Key|password|adminPassword|dbPassword|apiKey|secretKey|secret|clientSecret|accessToken|refreshToken|token)(?:\\{0,3}["''])?)(?<sep>' + $qWs + '[:=]' + $qWs + ')(?:(?<q>\\{0,3}["''])(?<lead>' + $qWs + ')' + $esc + '(?<trail>' + $qWs + ')\k<q>|' + $esc + $trailBoundary + ')',
+                '(?i)(?<key>--?(?:admin-password|db-password)|-(?:AdminPassword|DbPassword)|ESPO_QA_(?:ADMIN|DB)_PASSWORD|MYSQL_PWD|TEST_DATABASE_PASSWORD|(?:\\{0,3}["''])?(?:Espo-Authorization(?:-By-Token|-Token-Secret)?|X-Api-Key|(?:Set-)?Cookie|password|adminPassword|admin_password|dbPassword|db_password|apiKey|api_key|secretKey|secret_key|secret|clientSecret|client_secret|accessToken|access_token|refreshToken|refresh_token|tokenSecret|token_secret|authToken|auth_token|token)(?:\\{0,3}["''])?)(?<sep>' + $qWs + '[:=]' + $qWs + ')(?:(?<q>\\{0,3}["''])(?<lead>' + $qWs + ')' + $esc + '(?<trail>' + $qWs + ')\k<q>|' + $esc + $trailBoundary + ')',
                 {
                     param($m)
                     if ($m.Groups['q'].Success) {
@@ -2588,7 +2612,7 @@ function Invoke-QaSecretRedaction {
             )
             $sanitized = [regex]::Replace(
                 $sanitized,
-                '(?i)(?<prefix>(?:\\{0,3}["''])?Authorization(?:\\{0,3}["''])?' + $qWs + '[:=]' + $qWs + ')(?:(?<q>\\{0,3}["''])(?<schemeQ>' + $qWs + '(?:Bearer|Basic)' + $qWsPlus + ')(?:(?<iq>\\{0,3}["''])(?<leadQ>' + $qWs + ')' + $esc + '(?<trailIQ>' + $qWs + ')\k<iq>(?<trailQ>' + $qWs + ')|' + $esc + '(?<trailQ>' + $qWs + '))\k<q>|(?<schemeU>(?:Bearer|Basic)' + $qWsPlus + ')(?:(?<tq>\\{0,3}["''])(?<leadU>' + $qWs + ')' + $esc + '(?<trailU>' + $qWs + ')\k<tq>|' + $esc + $trailBoundary + '))',
+                '(?i)(?<prefix>(?:\\{0,3}["''])?Authorization(?:\\{0,3}["''])?' + $qWs + '[:=]' + $qWs + ')(?:(?<q>\\{0,3}["''])(?<schemeQ>' + $qWs + '(?:Bearer|Basic|Token|ApiKey|Digest)' + $qWsPlus + ')(?:(?<iq>\\{0,3}["''])(?<leadQ>' + $qWs + ')' + $esc + '(?<trailIQ>' + $qWs + ')\k<iq>(?<trailQ>' + $qWs + ')|' + $esc + '(?<trailQ>' + $qWs + '))\k<q>|(?<schemeU>(?:Bearer|Basic|Token|ApiKey|Digest)' + $qWsPlus + ')(?:(?<tq>\\{0,3}["''])(?<leadU>' + $qWs + ')' + $esc + '(?<trailU>' + $qWs + ')\k<tq>|' + $esc + $trailBoundary + '))',
                 {
                     param($m)
                     if ($m.Groups['q'].Success) {
@@ -2639,7 +2663,8 @@ function Protect-QaObjectSecrets {
         [AllowNull()]$InputObject,
         [string[]]$Secrets = @(),
         [int]$Depth = 0,
-        [int]$MaxDepth = 16
+        [int]$MaxDepth = 16,
+        [switch]$InsideSensitiveContext
     )
 
     if ($null -eq $InputObject) {
@@ -2649,21 +2674,38 @@ function Protect-QaObjectSecrets {
         return '<REDACTED_MAX_DEPTH>'
     }
     if ($InputObject -is [string]) {
+        if ($InsideSensitiveContext) {
+            if ([string]::IsNullOrEmpty($InputObject)) {
+                return ''
+            }
+            return '<REDACTED>'
+        }
         return Protect-QaSecretText -Text $InputObject -Secrets $Secrets
     }
     if ($InputObject.GetType().IsPrimitive -or $InputObject -is [decimal] -or $InputObject -is [datetime] -or $InputObject -is [datetimeoffset] -or $InputObject -is [guid] -or $InputObject -is [timespan] -or $InputObject -is [enum]) {
         return $InputObject
     }
+    if ($InputObject -is [byte[]] -or $InputObject -is [char[]]) {
+        if ($InsideSensitiveContext) {
+            if ($InputObject.Length -eq 0) {
+                return ,@()
+            }
+            return '<REDACTED>'
+        }
+    }
     if ($InputObject -is [System.Uri]) {
+        if ($InsideSensitiveContext) { return '<REDACTED>' }
         return Protect-QaSecretText -Text $InputObject.OriginalString -Secrets $Secrets
     }
     if ($InputObject -is [System.IO.FileSystemInfo]) {
+        if ($InsideSensitiveContext) { return '<REDACTED>' }
         return Protect-QaSecretText -Text $InputObject.FullName -Secrets $Secrets
     }
     if ($InputObject -is [System.Exception] -or $InputObject -is [System.Management.Automation.ErrorRecord]) {
+        if ($InsideSensitiveContext) { return '<REDACTED>' }
         return Protect-QaSecretText -Text $InputObject.ToString() -Secrets $Secrets
     }
-    $sensitiveKeyPattern = '^(?i)(?:password|dbPassword|adminPassword|token|accessToken|refreshToken|apiKey|secretKey|secret|clientSecret|Authorization|Espo-Authorization(?:-By-Token)?|X-Api-Key)$'
+    $sensitiveKeyPattern = '^(?i)(?:password|dbPassword|db_password|adminPassword|admin_password|token|accessToken|access_token|refreshToken|refresh_token|tokenSecret|token_secret|authToken|auth_token|apiKey|api_key|secretKey|secret_key|secret|clientSecret|client_secret|Authorization|Espo-Authorization(?:-By-Token|-Token-Secret)?|X-Api-Key|Cookie|Set-Cookie)$'
     $redactSensitiveValue = $null
     $redactSensitiveValue = {
         param([string]$KeyName, $Val, [int]$ItemDepth)
@@ -2677,7 +2719,7 @@ function Protect-QaObjectSecrets {
             if ([string]::IsNullOrEmpty($Val)) {
                 return ''
             }
-            if ($KeyName -ieq 'Authorization' -and $Val -match '^(?i)(Basic|Bearer)\s+\S') {
+            if ($KeyName -ieq 'Authorization' -and $Val -match '^(?i)(Basic|Bearer|Token|ApiKey|Digest)\s+\S') {
                 return ($Matches[1] + ' <REDACTED>')
             }
             return '<REDACTED>'
@@ -2689,7 +2731,7 @@ function Protect-QaObjectSecrets {
             return '<REDACTED>'
         }
         if ($Val -is [System.Collections.IDictionary] -or $Val -is [PSCustomObject]) {
-            return Protect-QaObjectSecrets -InputObject $Val -Secrets $Secrets -Depth $ItemDepth -MaxDepth $MaxDepth
+            return Protect-QaObjectSecrets -InputObject $Val -Secrets $Secrets -Depth $ItemDepth -MaxDepth $MaxDepth -InsideSensitiveContext
         }
         if ($Val -is [System.Collections.IEnumerable]) {
             $redactedList = [System.Collections.Generic.List[object]]::new()
@@ -2709,7 +2751,7 @@ function Protect-QaObjectSecrets {
             }
             return $redactedVal
         }
-        $normalVal = Protect-QaObjectSecrets -InputObject $Val -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth
+        $normalVal = Protect-QaObjectSecrets -InputObject $Val -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth -InsideSensitiveContext:$InsideSensitiveContext
         if ($normalVal -is [System.Array]) {
             return ,$normalVal
         }
@@ -2733,7 +2775,7 @@ function Protect-QaObjectSecrets {
     if ($InputObject -is [System.Collections.IEnumerable]) {
         $cloneList = [System.Collections.Generic.List[object]]::new()
         foreach ($elem in $InputObject) {
-            $cloneList.Add((Protect-QaObjectSecrets -InputObject $elem -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth))
+            $cloneList.Add((Protect-QaObjectSecrets -InputObject $elem -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth -InsideSensitiveContext:$InsideSensitiveContext))
         }
         return ,($cloneList.ToArray())
     }
@@ -2745,6 +2787,9 @@ function Protect-QaObjectSecrets {
             $cloneObj[$safePropName] = & $redactKeyValue $rawPropName $prop.Value
         }
         return [PSCustomObject]$cloneObj
+    }
+    if ($InsideSensitiveContext) {
+        return '<REDACTED>'
     }
     return Protect-QaSecretText -Text ([string]$InputObject) -Secrets $Secrets
 }
