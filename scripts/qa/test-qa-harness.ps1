@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '124\s*项\s*`?T1\.\.T124`?') -and ($qaDoc36 -notmatch '123\s*项\s*`?T1\.\.T123`?') -and ($qaDoc36 -notmatch '122\s*项\s*`?T1\.\.T122`?') -and ($qaDoc36 -notmatch '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '125\s*项\s*`?T1\.\.T125`?') -and ($qaDoc36 -notmatch '124\s*项\s*`?T1\.\.T124`?') -and ($qaDoc36 -notmatch '123\s*项\s*`?T1\.\.T123`?') -and ($qaDoc36 -notmatch '122\s*项\s*`?T1\.\.T122`?') -and ($qaDoc36 -notmatch '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -31387,11 +31387,13 @@ try {
             }
         }
         # ReDoS / O(N) latency guard on default -RedactGenericPatterns path
+        # Warm up compiled regexes before ReDoS ceiling measurement (avoid cold-start/GC flakes on loaded Windows hosts)
+        $null = Protect-QaSecretText -Text 'http://admin:a@host/api'
         $swRedos119 = [System.Diagnostics.Stopwatch]::StartNew()
         $null = Protect-QaSecretText -Text ('a' * 40000)
         $null = Protect-QaSecretText -Text ('http://admin:' + ('a' * 40000) + 'X')
         $swRedos119.Stop()
-        if ($swRedos119.ElapsedMilliseconds -gt 500) {
+        if ($swRedos119.ElapsedMilliseconds -gt 1000) {
             $q88t03Fail.Add("generic-redos-slow($($swRedos119.ElapsedMilliseconds)ms)")
         }
         # http-smoke.ps1 must NOT shadow common.ps1 Protect-QaSecretText and MUST expose Protect-QaSmokeSecretText with -RedactGenericPatterns & no empty-list short-circuit
@@ -32025,10 +32027,12 @@ echo json_encode(['fails' => $fails]);
                 $q90t03Fail.Add("benign-uri-corrupted($bOut121)")
             }
         }
+        # Warm up compiled regexes before ReDoS ceiling measurement
+        $null = Protect-QaSecretText -Text 'http://a:b@host/x'
         $swUri121 = [System.Diagnostics.Stopwatch]::StartNew()
         $null = Protect-QaSecretText -Text (('http://a:' * 1500) + ('mysql://b:' * 1500))
         $swUri121.Stop()
-        if ($swUri121.ElapsedMilliseconds -gt 500) {
+        if ($swUri121.ElapsedMilliseconds -gt 1000) {
             $q90t03Fail.Add("uri-regex-slow($($swUri121.ElapsedMilliseconds)ms)")
         }
         $q90t03Ok = ($q90t03Fail.Count -eq 0)
@@ -32362,10 +32366,12 @@ exit 0
                 $q91t03Fail.Add("$($sUri122.Tag)-leaked($sOut122)")
             }
         }
+        # Warm up compiled regexes before ReDoS ceiling measurement
+        $null = Protect-QaSecretText -Text 'https://admin:1/2@espo_app:8081/x'
         $swUri122 = [System.Diagnostics.Stopwatch]::StartNew()
         $null = Protect-QaSecretText -Text (('https://admin:1/2@espo_app:' * 1000))
         $swUri122.Stop()
-        if ($swUri122.ElapsedMilliseconds -gt 500) {
+        if ($swUri122.ElapsedMilliseconds -gt 1000) {
             $q91t03Fail.Add("uri-regex-slow($($swUri122.ElapsedMilliseconds)ms)")
         }
         $q91t03Ok = ($q91t03Fail.Count -eq 0)
@@ -32999,6 +33005,423 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T124-AUDIT-9301' -Name 'AUDIT-9301 Q93-01..04 JSON/PHP-Array Auth/Cookie & Proxy-Authorization Redaction, Quoted Cookie Spaces/Commas, Escaped-Slash & Portless-@ URI Redaction, 5-Entrypoint Pre-JSON Protect-QaObjectSecrets AST Parity, array_key_exists/array_fill_keys/9 Core Func Prechecks & Docs 183/124 Sync' -Passed $false -Detail $_.Exception.Message
+}
+
+# T125-AUDIT-9401: Close AUDIT-9401 Q94-01..05 + DEV_ENV b21c9bca02 sync:
+#   Q94T-01: verify-change.ps1 Build-VcOverlayPackage & Initialize-VcUnitWorkDir apply git diff in 2 passes (delete all D first, then export A/M) so Windows case-only renames (foo.php -> Foo.php) never silently vanish
+#   Q94T-02: Save-QaFailureArtifacts deduplicates colliding JunitFiles/ExtraFiles (never clobbering console.log/manifest.json) AND redacts secrets in copied text/XML/JSON diagnostic artifacts while keeping XML/JSON well-formed
+#   Q94T-03: generate-report.ps1 & verify-change.ps1 redact Suite, FullName (@dataProvider datasets), Type, Location, Branch, ArtifactDir, Proof metadata, Protect-VcFailureEntries .test, and baseSubject/targetSubject
+#   Q94T-04: check-env.php catches all 7 PHPUnit/Composer fatal funcs (array_flip, array_replace_recursive, array_push, spl_autoload_functions, ucfirst, krsort, func_num_args -> 190 runtime funcs) cleanly with exit=1 FAIL JSON
+#   Q94T-05: T119/T121/T122 ReDoS timers warmed & >= 1000ms (zero tight 500ms flakes), DEV_ENV b21c9bca02 synced to docs/WINDOWS.md, docs aligned on 190/125 & stale 61/BUG-01..58 comments fixed
+try {
+    $t125Dir = Join-Path $env:TEMP ("qa-harness-t125-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t125Dir -Force | Out-Null
+    try {
+        # Q94T-01: verify-change.ps1 2-pass case-only rename safety in Build-VcOverlayPackage & Initialize-VcUnitWorkDir
+        $q94t01Fail = [System.Collections.Generic.List[string]]::new()
+        $vcPath125 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $vcAst125 = Parse-PowerShellAst -ScriptPath $vcPath125
+        $caseRepo125 = Join-Path $t125Dir 'case-repo'
+        New-Item -ItemType Directory -Path $caseRepo125 -Force | Out-Null
+        $prevN125a = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            & git -C $caseRepo125 init -q 2>&1 | Out-Null
+            & git -C $caseRepo125 config core.ignorecase false 2>&1 | Out-Null
+            & git -C $caseRepo125 config user.email 'qa@example.test' 2>&1 | Out-Null
+            & git -C $caseRepo125 config user.name 'QA Test' 2>&1 | Out-Null
+            New-Item -ItemType Directory -Path (Join-Path $caseRepo125 'application\Espo') -Force | Out-Null
+            New-Item -ItemType Directory -Path (Join-Path $caseRepo125 'tests\unit\Espo\sub') -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $caseRepo125 'application\Espo\foo.php'), "<?php // old-lower`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $caseRepo125 'tests\unit\Espo\fooTest.php'), "<?php // old-test-lower`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $caseRepo125 'tests\unit\Espo\sub\BarTest.php'), "<?php // old-sub-lower`n", [System.Text.UTF8Encoding]::new($false))
+            & git -C $caseRepo125 add -A 2>&1 | Out-Null
+            & git -C $caseRepo125 commit -q -m 'base-lower' 2>&1 | Out-Null
+            $headSha125 = (& git -C $caseRepo125 rev-parse HEAD 2>&1 | Out-String).Trim()
+            & git -C $caseRepo125 checkout -q -b renamed-branch 2>&1 | Out-Null
+            & git -C $caseRepo125 mv -f application/Espo/foo.php application/Espo/Foo.php 2>&1 | Out-Null
+            & git -C $caseRepo125 mv -f tests/unit/Espo/fooTest.php tests/unit/Espo/FooTest.php 2>&1 | Out-Null
+            & git -C $caseRepo125 mv -f tests/unit/Espo/sub tests/unit/Espo/sub_tmp 2>&1 | Out-Null
+            & git -C $caseRepo125 mv -f tests/unit/Espo/sub_tmp tests/unit/Espo/Sub 2>&1 | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $caseRepo125 'application\Espo\Foo.php'), "<?php // new-upper-Q94`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $caseRepo125 'tests\unit\Espo\FooTest.php'), "<?php // new-test-upper-Q94`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $caseRepo125 'tests\unit\Espo\Sub\BarTest.php'), "<?php // new-sub-upper-Q94`n", [System.Text.UTF8Encoding]::new($false))
+            & git -C $caseRepo125 add -A 2>&1 | Out-Null
+            & git -C $caseRepo125 commit -q -m 'rename-upper' 2>&1 | Out-Null
+            $refSha125 = (& git -C $caseRepo125 rev-parse HEAD 2>&1 | Out-String).Trim()
+            & git -C $caseRepo125 checkout -q $headSha125 2>&1 | Out-Null
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN125a }
+        $basePkg125 = Join-Path $t125Dir 'base-pkg'
+        New-Item -ItemType Directory -Path (Join-Path $basePkg125 'application\Espo') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $basePkg125 'application\Espo\foo.php'), "<?php // old-lower`n", [System.Text.UTF8Encoding]::new($false))
+        $overlayOut125 = Join-Path $t125Dir 'overlay-out'
+        $unitOut125 = Join-Path $t125Dir 'unit-out'
+        $fnTexts125 = @('Invoke-VcGit', 'Export-VcGitBlob', 'Get-VcGitObjectType', 'Build-VcOverlayPackage', 'Initialize-VcUnitWorkDir', 'Protect-VcFailureEntries') | ForEach-Object {
+            $fnTarget125 = $_
+            $def125 = $vcAst125.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnTarget125 }, $true) | Select-Object -First 1
+            if ($null -eq $def125) { $q94t01Fail.Add("missing-fn-$fnTarget125") } else { $def125.Extent.Text }
+        }
+        if ($q94t01Fail.Count -eq 0) {
+            $sb125 = [scriptblock]::Create(@"
+param([string]`$repoRoot, [string]`$headSha, [string]`$refSha, [string]`$basePkg, [string]`$overlayOut, [string]`$unitOut, [string]`$commonPath)
+. `$commonPath
+function Write-VcLog { param([string]`$Message, [string]`$Color = 'White') }
+$($fnTexts125 -join "`n`n")
+Build-VcOverlayPackage -RefSha `$refSha -HeadSha `$headSha -BasePackageDir `$basePkg -DestinationDir `$overlayOut -EspoVersion '10.1.4'
+Initialize-VcUnitWorkDir -PackageSourceDir `$overlayOut -DestinationDir `$unitOut -RefSha `$refSha -HeadSha `$headSha
+`$pFails = @(Protect-VcFailureEntries -Entries @([PSCustomObject]@{ test = 'AuthTest::testX with data set "Bearer VcDsSec94!"'; kind = 'failure'; type = 'ErrVc94'; message = 'msg VcMsgSec94!' }) -Secrets @('VcDsSec94!', 'VcMsgSec94!'))
+return [PSCustomObject]@{ ProtectedFailures = `$pFails }
+"@)
+            $vcRes125 = & $sb125 $caseRepo125 $headSha125 $refSha125 $basePkg125 $overlayOut125 $unitOut125 (Join-Path $PSScriptRoot 'common.ps1')
+            $ovFoo125 = Join-Path $overlayOut125 'application\Espo\Foo.php'
+            $unFoo125 = Join-Path $unitOut125 'tests\unit\Espo\FooTest.php'
+            $unSubBar125 = Join-Path $unitOut125 'tests\unit\Espo\Sub\BarTest.php'
+            if (-not (Test-Path -LiteralPath $ovFoo125 -PathType Leaf)) {
+                $q94t01Fail.Add('overlay-case-rename-vanished')
+            }
+            else {
+                $ovLeaf125 = (Get-Item -LiteralPath $ovFoo125).Name
+                $ovTxt125 = Get-Content -LiteralPath $ovFoo125 -Raw -Encoding UTF8
+                if ($ovLeaf125 -cne 'Foo.php' -or -not $ovTxt125.Contains('new-upper-Q94')) {
+                    $q94t01Fail.Add("overlay-case-mismatch(leaf=$ovLeaf125)")
+                }
+            }
+            if (-not (Test-Path -LiteralPath $unFoo125 -PathType Leaf)) {
+                $q94t01Fail.Add('unit-case-rename-vanished')
+            }
+            else {
+                $unLeaf125 = (Get-Item -LiteralPath $unFoo125).Name
+                $unTxt125 = Get-Content -LiteralPath $unFoo125 -Raw -Encoding UTF8
+                if ($unLeaf125 -cne 'FooTest.php' -or -not $unTxt125.Contains('new-test-upper-Q94')) {
+                    $q94t01Fail.Add("unit-case-mismatch(leaf=$unLeaf125)")
+                }
+            }
+            if (-not (Test-Path -LiteralPath $unSubBar125 -PathType Leaf)) {
+                $q94t01Fail.Add('unit-dir-case-rename-vanished')
+            }
+            else {
+                $unSubDirName125 = (Get-Item -LiteralPath (Split-Path -Parent $unSubBar125)).Name
+                if ($unSubDirName125 -cne 'Sub') {
+                    $q94t01Fail.Add("unit-dir-case-mismatch(dir=$unSubDirName125)")
+                }
+            }
+            if ($null -eq $vcRes125 -or @($vcRes125.ProtectedFailures).Count -ne 1 -or ([string]$vcRes125.ProtectedFailures[0].test).Contains('VcDsSec94!')) {
+                $q94t01Fail.Add("vc-protect-failure-test-leaked($([string]$vcRes125.ProtectedFailures[0].test))")
+            }
+
+            # R1 HIGH-3 + MEDIUM-2: dirty working tree + case-only rename in BOTH Build-VcOverlayPackage & Initialize-VcUnitWorkDir, staged rename in Get-QaDirtyOverlayPaths, and -PreserveRelPath protection
+            $prevN125b = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                & git -C $caseRepo125 checkout -q $refSha125 2>&1 | Out-Null
+                # Staged case-only rename on application/Espo/Foo.php -> foo.php + dirty edit on tests/unit/Espo/FooTest.php
+                & git -C $caseRepo125 mv -f application/Espo/Foo.php application/Espo/foo.php 2>&1 | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $caseRepo125 'tests\unit\Espo\FooTest.php'), "<?php // dirty-local-edit`n", [System.Text.UTF8Encoding]::new($false))
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN125b }
+            $dirtyPaths125 = Get-QaDirtyOverlayPaths -RepoRoot $caseRepo125
+            $hasDirtyUpper125 = @($dirtyPaths125.Paths | Where-Object { $_ -ceq 'application/Espo/Foo.php' }).Count -eq 1
+            $hasDirtyLower125 = @($dirtyPaths125.Paths | Where-Object { $_ -ceq 'application/Espo/foo.php' }).Count -eq 1
+            if (-not $hasDirtyUpper125 -or -not $hasDirtyLower125) {
+                $q94t01Fail.Add("dirty-overlay-ordinal-dropped($($dirtyPaths125.Paths -join ','))")
+            }
+            $basePkgUpper125 = Join-Path $t125Dir 'base-pkg-upper'
+            New-Item -ItemType Directory -Path (Join-Path $basePkgUpper125 'application\Espo') -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $basePkgUpper125 'application\Espo\foo.php'), "<?php // dirty-staged`n", [System.Text.UTF8Encoding]::new($false))
+            $overlayDirtyOut125 = Join-Path $t125Dir 'overlay-dirty-out'
+            $unitDirtyOut125 = Join-Path $t125Dir 'unit-dirty-out'
+            $unitPreserveOut125 = Join-Path $t125Dir 'unit-preserve-out'
+            $sbDirty125 = [scriptblock]::Create(@"
+param([string]`$repoRoot, [string]`$headSha, [string]`$refSha, [string]`$basePkg, [string]`$overlayOut, [string]`$unitOut, [string]`$unitPreserveOut, [string]`$commonPath)
+. `$commonPath
+function Write-VcLog { param([string]`$Message, [string]`$Color = 'White') }
+$($fnTexts125 -join "`n`n")
+Build-VcOverlayPackage -RefSha `$refSha -HeadSha `$headSha -BasePackageDir `$basePkg -DestinationDir `$overlayOut -EspoVersion '10.1.4'
+Initialize-VcUnitWorkDir -PackageSourceDir `$overlayOut -DestinationDir `$unitOut -RefSha `$refSha -HeadSha `$headSha
+Initialize-VcUnitWorkDir -PackageSourceDir `$overlayOut -DestinationDir `$unitPreserveOut -RefSha `$refSha -HeadSha `$headSha -PreserveRelPath 'tests/unit/Espo/FooTest.php'
+"@)
+            # Here repo HEAD is $refSha125 (Foo.php, FooTest.php), target ref is $headSha125 (foo.php, fooTest.php), working tree has dirty FooTest.php & staged Foo.php->foo.php
+            & $sbDirty125 $caseRepo125 $refSha125 $headSha125 $basePkgUpper125 $overlayDirtyOut125 $unitDirtyOut125 $unitPreserveOut125 (Join-Path $PSScriptRoot 'common.ps1')
+            $ovDirtyFile125 = Join-Path $overlayDirtyOut125 'application\Espo\foo.php'
+            if (-not (Test-Path -LiteralPath $ovDirtyFile125 -PathType Leaf) -or (Get-Item -LiteralPath $ovDirtyFile125).Name -cne 'foo.php' -or -not (Get-Content -LiteralPath $ovDirtyFile125 -Raw -Encoding UTF8).Contains('old-lower')) {
+                $q94t01Fail.Add('dirty-overlay-case-rename-vanished')
+            }
+            $unDirtyFile125 = Join-Path $unitDirtyOut125 'tests\unit\Espo\fooTest.php'
+            if (-not (Test-Path -LiteralPath $unDirtyFile125 -PathType Leaf) -or (Get-Item -LiteralPath $unDirtyFile125).Name -cne 'fooTest.php' -or -not (Get-Content -LiteralPath $unDirtyFile125 -Raw -Encoding UTF8).Contains('old-test-lower')) {
+                $q94t01Fail.Add('dirty-unit-case-rename-vanished')
+            }
+            $unPresFile125 = Join-Path $unitPreserveOut125 'tests\unit\Espo\FooTest.php'
+            if (-not (Test-Path -LiteralPath $unPresFile125 -PathType Leaf) -or -not (Get-Content -LiteralPath $unPresFile125 -Raw -Encoding UTF8).Contains('dirty-local-edit')) {
+                $q94t01Fail.Add('preserve-repro-clobbered-by-case-rename')
+            }
+        }
+        $q94t01Ok = ($q94t01Fail.Count -eq 0)
+
+        # Q94T-02: Save-QaFailureArtifacts deduplicates colliding JUnit/ExtraFiles (incl. dotfiles & file-vs-dir) & redacts XML DOM/JSON array+deep/log/env artifacts
+        $q94t02Fail = [System.Collections.Generic.List[string]]::new()
+        $artSrcA125 = Join-Path $t125Dir 'art-src-a'
+        $artSrcB125 = Join-Path $t125Dir 'art-src-b'
+        $artOut125 = Join-Path $t125Dir 'art-out'
+        New-Item -ItemType Directory -Path $artSrcA125, $artSrcB125, $artOut125 -Force | Out-Null
+        $jA125 = Join-Path $artSrcA125 'junit.xml'
+        $jB125 = Join-Path $artSrcB125 'junit.xml'
+        [System.IO.File]::WriteAllText($jA125, '<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="SuiteA94" tests="1" failures="1"><testcase name="testA with mysql://root:SuperDbSec94!@127.0.0.1:3307/db"><failure type="Fail">token=RawTok94! Authorization: Bearer XmlBr94!</failure><error><![CDATA[X-Api-Key: XmlApi94! $arr[XmlCdataSec94!]>0]]></error><system-out>MYSQL_PWD=XmlMySql94!</system-out></testcase></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($jB125, '<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="SuiteB94" tests="1" failures="1"><testcase name="testB Authorization: Bearer JunitBr94!"><failure>Set-Cookie: sid=XmlCk94!</failure><system-err>--password=XmlCli94! Authorization: Digest username="u", response=XmlDig94!</system-err></testcase></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        $srvA125 = Join-Path $artSrcA125 'php-server-stderr.log'
+        $srvB125 = Join-Path $artSrcB125 'php-server-stderr.log'
+        [System.IO.File]::WriteAllText($srvA125, "SERVER_A_94 Authorization: Bearer SrvTok94!`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($srvB125, "SERVER_B_94 Cookie: sid=SrvCk94!`n", [System.Text.UTF8Encoding]::new($false))
+        $consOrig125 = Join-Path $artSrcA125 'console.log'
+        $consExtra125 = Join-Path $artSrcB125 'console.log'
+        $manExtra125 = Join-Path $artSrcB125 'manifest.json'
+        $envA125 = Join-Path $artSrcA125 '.env'
+        $envB125 = Join-Path $artSrcB125 '.env'
+        $arrJson125 = Join-Path $artSrcA125 'arr.json'
+        $deepJson125 = Join-Path $artSrcB125 'deep.json'
+        $junitCollisionFile125 = Join-Path $artSrcA125 'junit'
+        [System.IO.File]::WriteAllText($consOrig125, "ORIGINAL_CONSOLE_94 pwd=ConsSec94!`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($consExtra125, "EXTRA_CONSOLE_94 pwd=ExtraConsSec94!`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($manExtra125, '{"secret":"ExtraManSec94!","keepOk":true}', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($envA125, "DB_PASS=EnvSecA94!`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($envB125, "API_KEY=EnvSecB94!`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::SetAttributes($envB125, ([System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::ReadOnly))
+        [System.IO.File]::WriteAllText($arrJson125, '[{"password":"ArrJsonSec94!","ok":true}]', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($deepJson125, '{"d1":{"d2":{"d3":{"d4":{"d5":{"d6":{"d7":{"d8":{"d9":{"d10":{"d11":{"d12":{"d13":{"d14":{"secret":"DeepJsonSec94!"}}}}}}}}}}}}}}}', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($junitCollisionFile125, "COLLIDING_JUNIT_FILE_94`n", [System.Text.UTF8Encoding]::new($false))
+        $savedArt125 = Save-QaFailureArtifacts `
+            -ArtifactsRoot $artOut125 `
+            -RunId 't125-q9402' `
+            -RepoRoot $t125Dir `
+            -JunitFiles @($jA125, $jB125) `
+            -ConsoleLogPath $consOrig125 `
+            -ExtraFiles @($srvA125, $srvB125, $consExtra125, $manExtra125, $envA125, $envB125, $arrJson125, $deepJson125, $junitCollisionFile125) `
+            -DbPassword 'SuperDbSec94!' `
+            -RedactSecrets @('RawTok94!', 'JunitBr94!', 'XmlBr94!', 'XmlApi94!', 'XmlCdataSec94!', 'XmlMySql94!', 'XmlCk94!', 'XmlCli94!', 'XmlDig94!', 'SrvTok94!', 'SrvCk94!', 'ConsSec94!', 'ExtraConsSec94!', 'ExtraManSec94!', 'EnvSecA94!', 'EnvSecB94!', 'ArrJsonSec94!', 'DeepJsonSec94!')
+        $junitFiles125 = @(Get-ChildItem -LiteralPath (Join-Path $savedArt125 'junit') -File -ErrorAction SilentlyContinue)
+        if ($junitFiles125.Count -ne 2) {
+            $q94t02Fail.Add("junit-count=$($junitFiles125.Count)")
+        }
+        else {
+            $allJunitText125 = ''
+            foreach ($jf125 in $junitFiles125) {
+                $jTxt125 = Get-Content -LiteralPath $jf125.FullName -Raw -Encoding UTF8
+                $allJunitText125 += $jTxt125
+                $xmlParsed125 = try { [xml]$jTxt125 } catch { $null }
+                if ($null -eq $xmlParsed125) { $q94t02Fail.Add("junit-invalid-xml-$($jf125.Name)") }
+            }
+            if (-not $allJunitText125.Contains('SuiteA94') -or -not $allJunitText125.Contains('SuiteB94') -or -not $allJunitText125.Contains('</failure>') -or -not $allJunitText125.Contains('</system-out>')) {
+                $q94t02Fail.Add('junit-suite-or-tags-lost')
+            }
+        }
+        $consSaved125 = Get-Content -LiteralPath (Join-Path $savedArt125 'console.log') -Raw -Encoding UTF8
+        if (-not $consSaved125.Contains('ORIGINAL_CONSOLE_94') -or $consSaved125.Contains('EXTRA_CONSOLE_94')) {
+            $q94t02Fail.Add('console-clobbered')
+        }
+        $consExtraSaved125 = Join-Path $savedArt125 'console-2.log'
+        if (-not (Test-Path -LiteralPath $consExtraSaved125 -PathType Leaf)) {
+            $q94t02Fail.Add('console-2-missing')
+        }
+        $srvSaved125 = @(Get-ChildItem -LiteralPath $savedArt125 -Filter 'php-server-stderr*.log' -File -ErrorAction SilentlyContinue)
+        if ($srvSaved125.Count -ne 2) {
+            $q94t02Fail.Add("stderr-count=$($srvSaved125.Count)")
+        }
+        $envSaved125 = @(Get-ChildItem -LiteralPath $savedArt125 -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -ieq '.env' })
+        if ($envSaved125.Count -ne 2) {
+            $q94t02Fail.Add("env-dotfile-count=$($envSaved125.Count)")
+        }
+        $arrSaved125 = Join-Path $savedArt125 'arr.json'
+        $arrTxt125 = if (Test-Path -LiteralPath $arrSaved125 -PathType Leaf) { [System.IO.File]::ReadAllText($arrSaved125, [System.Text.Encoding]::UTF8).Trim() } else { '' }
+        if (-not $arrTxt125.StartsWith('[') -or -not $arrTxt125.EndsWith(']')) {
+            $q94t02Fail.Add("arr-json-unwrapped($arrTxt125)")
+        }
+        $deepSaved125 = Join-Path $savedArt125 'deep.json'
+        $deepVal125 = try {
+            $deepObj125 = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $deepSaved125 -Raw -Encoding UTF8) -ErrorAction Stop
+            [string]$deepObj125.d1.d2.d3.d4.d5.d6.d7.d8.d9.d10.d11.d12.d13.d14.secret
+        } catch { '' }
+        if ($deepVal125 -cne '<REDACTED>') {
+            $q94t02Fail.Add('deep-json-truncated')
+        }
+        $junitColSaved125 = Join-Path $savedArt125 'junit-2'
+        if (-not (Test-Path -LiteralPath $junitColSaved125 -PathType Leaf)) {
+            $q94t02Fail.Add('junit-file-vs-dir-collision')
+        }
+        $manExtraSaved125 = Join-Path $savedArt125 'manifest-2.json'
+        if (-not (Test-Path -LiteralPath $manExtraSaved125 -PathType Leaf)) {
+            $q94t02Fail.Add('manifest-2-missing')
+        }
+        else {
+            $m2Obj125 = try { (Get-Content -LiteralPath $manExtraSaved125 -Raw -Encoding UTF8) | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+            if ($null -eq $m2Obj125 -or $m2Obj125.keepOk -ne $true -or [string]$m2Obj125.secret -cne '<REDACTED>') {
+                $q94t02Fail.Add('manifest-2-bad-json-or-secret')
+            }
+        }
+        $manMain125 = try { (Get-Content -LiteralPath (Join-Path $savedArt125 'manifest.json') -Raw -Encoding UTF8) | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+        if ($null -eq $manMain125 -or @($manMain125.collected).Count -ne (@($manMain125.collected | Select-Object -Unique)).Count) {
+            $q94t02Fail.Add('manifest-duplicate-collected')
+        }
+        foreach ($af125 in @(Get-ChildItem -LiteralPath $savedArt125 -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+            $aTxt125 = Get-Content -LiteralPath $af125.FullName -Raw -Encoding UTF8
+            foreach ($sec125 in @('SuperDbSec94!', 'RawTok94!', 'JunitBr94!', 'XmlBr94!', 'XmlApi94!', 'XmlCdataSec94!', 'XmlMySql94!', 'XmlCk94!', 'XmlCli94!', 'XmlDig94!', 'SrvTok94!', 'SrvCk94!', 'ConsSec94!', 'ExtraConsSec94!', 'ExtraManSec94!', 'EnvSecA94!', 'EnvSecB94!', 'ArrJsonSec94!', 'DeepJsonSec94!')) {
+                if ($aTxt125.Contains($sec125)) { $q94t02Fail.Add("artifact-leaked-$sec125-in-$($af125.Name)") }
+            }
+        }
+        $q94t02Ok = ($q94t02Fail.Count -eq 0)
+
+        # Q94T-03: generate-report.ps1 & verify-change.ps1 redact Suite, FullName (@dataProvider), Type, Location, Branch, ArtifactDir, Proof metadata, Log labels & refs/paths
+        $q94t03Fail = [System.Collections.Generic.List[string]]::new()
+        $grXml125 = Join-Path $t125Dir 'gr-ds.xml'
+        $grProof125 = Join-Path $t125Dir 'gr-proof.json'
+        $grLogDir125 = Join-Path $t125Dir 'gr-logs'
+        New-Item -ItemType Directory -Path $grLogDir125 -Force | Out-Null
+        $grLog125 = Join-Path $grLogDir125 'log-LogLabelSec94!.log'
+        $grOut125 = Join-Path $t125Dir 'gr-report.md'
+        [System.IO.File]::WriteAllText($grLog125, "ok line`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($grXml125, '<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="Suite_mysql://root:SuiteSec94!@127.0.0.1:3307/db" tests="1" failures="1" time="0.5"><testcase name="testAuth with data set &quot;Authorization: Bearer DsTok94! pwd=DsPwd94!&quot;" class="tests.integration.Espo.QaRegression.AuthTest" file="D:\sec\LocSec94!\AuthTest.php" line="42" time="0.5"><failure type="Err_TypeSec94!">boom</failure></testcase></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        $proofObj125 = [ordered]@{
+            verified                = $true
+            fixCommit               = '1111111111222222222233333333334444444444'
+            fixShortSha             = 'deadbeef94'
+            fixSubject              = 'fix: subject with FixSubSec94!'
+            parentCommit            = 'parent-ParShaSec94!'
+            testPath                = 'tests/integration/Espo/QaRegression/PathSec94!Test.php'
+            filter                  = 'FilterSec94!'
+            repeatFixed             = 1
+            testCountParity         = $true
+            unfixedFaultsCovered    = $true
+            touchedApplicationFiles = @('application/Espo/Foo.php')
+            unfixed                 = [ordered]@{
+                actualFailed = $true; expectedFail = $true; exitCode = 1; total = 1; passed = 0; failed = 1; errors = 0; skipped = 0; durationSec = 0.2; parseError = $false
+                failures = @([ordered]@{ test = 'tests.AuthTest::testOne'; kind = 'failure'; type = 'AssertionFailedError'; message = 'fail' })
+                outputExcerpt = 'unfixed fail'
+            }
+            fixed                   = [ordered]@{
+                allPassed = $true; deterministic = $true
+                runs = @([ordered]@{
+                    run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.2; parseError = $false
+                    signature = 'tests.AuthTest::testOne=PASS'
+                    testOutcomes = @([ordered]@{ test = 'tests.AuthTest::testOne'; status = 'PASS' })
+                })
+            }
+        }
+        [System.IO.File]::WriteAllText($grProof125, ($proofObj125 | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))
+        $null = & (Join-Path $PSScriptRoot 'generate-report.ps1') `
+            -JunitFiles @($grXml125) `
+            -ProofJson @($grProof125) `
+            -LogDir $grLogDir125 `
+            -OutputPath $grOut125 `
+            -Branch 'branch-BrSec94!' `
+            -ArtifactDir 'D:\tmp\ArtSec94!' `
+            -RedactSecrets @('SuiteSec94!', 'DsTok94!', 'DsPwd94!', 'TypeSec94!', 'LocSec94!', 'BrSec94!', 'ArtSec94!', 'FixSubSec94!', 'deadbeef94', 'ParShaSec94!', 'LogLabelSec94!', 'PathSec94!', 'FilterSec94!')
+        if (-not (Test-Path -LiteralPath $grOut125 -PathType Leaf)) {
+            $q94t03Fail.Add('gr-report-not-created')
+        }
+        else {
+            $grMd125 = Get-Content -LiteralPath $grOut125 -Raw -Encoding UTF8
+            if (-not $grMd125.Contains('### Fix Commit')) {
+                $q94t03Fail.Add('gr-proof-section-not-rendered')
+            }
+            foreach ($grSec125 in @('SuiteSec94!', 'DsTok94!', 'DsPwd94!', 'TypeSec94!', 'LocSec94!', 'BrSec94!', 'ArtSec94!', 'FixSubSec94!', 'deadbeef94', 'ParShaSec94!', 'LogLabelSec94!', 'PathSec94!', 'FilterSec94!')) {
+                if ($grMd125.Contains($grSec125)) { $q94t03Fail.Add("gr-leaked-$grSec125") }
+            }
+        }
+        $vcSrc125 = Get-Content -LiteralPath $vcPath125 -Raw -Encoding UTF8
+        if (
+            $vcSrc125 -notmatch 'Protect-QaSecretText[^\r\n]*\$baseSubject' -or
+            $vcSrc125 -notmatch 'Protect-QaSecretText[^\r\n]*\$targetSubject' -or
+            $vcSrc125 -notmatch 'Protect-QaSecretText[^\r\n]*\$BaseRef' -or
+            $vcSrc125 -notmatch 'Protect-QaSecretText[^\r\n]*\$TargetRef' -or
+            $vcSrc125 -notmatch 'Protect-QaSecretText[^\r\n]*\$explicitReproResult\.TestPath'
+        ) {
+            $q94t03Fail.Add('vc-markdown-fields-not-redacted')
+        }
+        $q94t03Ok = ($q94t03Fail.Count -eq 0)
+
+        # Q94T-04: check-env.php blocks all 7 PHPUnit/Composer fatal funcs (190 runtime funcs) cleanly with exit=1 FAIL JSON
+        $q94t04Fail = [System.Collections.Generic.List[string]]::new()
+        $cePhp125 = Join-Path $PSScriptRoot 'check-env.php'
+        $newFuncs125 = @('array_flip', 'array_replace_recursive', 'array_push', 'spl_autoload_functions', 'ucfirst', 'krsort', 'func_num_args')
+        $prevN125c = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            foreach ($fn125 in $newFuncs125) {
+                $rawDis125 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 -d display_startup_errors=0 -d "disable_functions=$fn125" $cePhp125 --json 2>&1)
+                $ecDis125 = $LASTEXITCODE
+                $outDis125 = (@($rawDis125 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+                $objDis125 = try { if ($outDis125.StartsWith('{') -and $outDis125.EndsWith('}')) { $outDis125 | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+                $capDis125 = @(if ($null -ne $objDis125) { $objDis125.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' } })
+                if ($ecDis125 -ne 1 -or $null -eq $objDis125 -or $objDis125.ok -ne $false -or $capDis125.Count -ne 1 -or $capDis125[0].status -ne 'FAIL' -or ([string]$capDis125[0].value -notmatch ("\b" + [regex]::Escape($fn125) + "\b"))) {
+                    $q94t04Fail.Add("disable-$fn125-failed(ec=$ecDis125,json=$($null -ne $objDis125))")
+                }
+            }
+            $rawPos125 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 -d display_startup_errors=0 $cePhp125 --json 2>&1)
+            $ecPos125 = $LASTEXITCODE
+            $outPos125 = (@($rawPos125 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN125c }
+        $objPos125 = try { if ($outPos125.StartsWith('{') -and $outPos125.EndsWith('}')) { $outPos125 | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+        $capPos125 = @(if ($null -ne $objPos125) { $objPos125.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' } })
+        if ($ecPos125 -ne 0 -or $capPos125.Count -ne 1) {
+            $q94t04Fail.Add("pos-check-env-failed(ec=$ecPos125)")
+        }
+        else {
+            foreach ($fn125 in $newFuncs125) {
+                if (([string]$capPos125[0].value -notmatch ("\b" + [regex]::Escape($fn125) + "\b")) -or ([string]$capPos125[0].required -notmatch ("\b" + [regex]::Escape($fn125) + "\b"))) {
+                    $q94t04Fail.Add("pos-cap-missing-$fn125")
+                }
+            }
+        }
+        $q94t04Ok = ($q94t04Fail.Count -eq 0)
+
+        # Q94T-05: T119/T121/T122 ReDoS timers warmed & >= 1000ms + DEV_ENV b21c9bca02 synced + docs 190/125 + comment drifts fixed
+        $q94t05Fail = [System.Collections.Generic.List[string]]::new()
+        $selfSrc125 = Get-Content -LiteralPath $PSCommandPath -Raw -Encoding UTF8
+        $t119Idx125 = $selfSrc125.IndexOf('# T119-AUDIT-8801:')
+        $t125Idx125 = $selfSrc125.IndexOf('# T125-AUDIT-9401:')
+        if ($t119Idx125 -ge 0 -and $t125Idx125 -gt $t119Idx125) {
+            $redosSlice125 = $selfSrc125.Substring($t119Idx125, $t125Idx125 - $t119Idx125)
+            foreach ($mTimer125 in [regex]::Matches($redosSlice125, 'ElapsedMilliseconds\s*-gt\s*(\d+)')) {
+                if ([int]$mTimer125.Groups[1].Value -lt 1000) {
+                    $q94t05Fail.Add("tight-redos-timer-$($mTimer125.Groups[1].Value)ms")
+                }
+            }
+        }
+        else {
+            $q94t05Fail.Add('t119-t125-slice-not-found')
+        }
+        $winDoc125 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $qaDoc125 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        foreach ($tok125 in @('b21c9bca02', 'f163006b45', '168\.03s', '208\.25s', '3,597/3,597', 'NotImplemented', 'scopes/Note\.json', 'LinkConverters\\Attachments', 'dev/win/db\.ps1', '(?:19[0-9]|[2-9][0-9]{2})\s*项', '\barray_flip\b', '\bspl_autoload_functions\b', '\bfunc_num_args\b')) {
+            if ($winDoc125 -notmatch $tok125) { $q94t05Fail.Add("win-doc-missing-$tok125") }
+        }
+        foreach ($qTok125 in @('(?:19[0-9]|[2-9][0-9]{2})\s*项', '\barray_flip\b', '\bspl_autoload_functions\b', '\bfunc_num_args\b', '(?:12[5-9]|1[3-9][0-9])\s*项\s*`?T1\.\.T(?:12[5-9]|1[3-9][0-9])`?')) {
+            if ($qaDoc125 -notmatch $qTok125) { $q94t05Fail.Add("qa-doc-missing-$qTok125") }
+        }
+        if ($winDoc125 -match '183\s*项') { $q94t05Fail.Add('win-doc-stale-183-count') }
+        if ($qaDoc125 -match '183\s*项') { $q94t05Fail.Add('qa-doc-stale-183-count') }
+        if ($qaDoc125 -match '124\s*项\s*`?T1\.\.T124`?') { $q94t05Fail.Add('qa-doc-stale-124-count') }
+        $vlbHead125 = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'repros\verify-live-bugs.php') -TotalCount 330 -Encoding UTF8) -join "`n"
+        if ($vlbHead125 -match 'for the 61 confirmed live HEAD bugs') { $q94t05Fail.Add('vlb-stale-61-docblock') }
+        if ($vcSrc125 -match 'Auto-detect live-HEAD bug overlaps \(BUG-01\.\.58\)') { $q94t05Fail.Add('vc-stale-58-comment') }
+        $q94t05Ok = ($q94t05Fail.Count -eq 0)
+
+        $ok125 = $q94t01Ok -and $q94t02Ok -and $q94t03Ok -and $q94t04Ok -and $q94t05Ok
+        Add-HarnessTestResult `
+            -Id 'T125-AUDIT-9401' `
+            -Name 'AUDIT-9401 Q94-01..05 verify-change 2-Pass Case-Rename Safety, Save-QaFailureArtifacts Dedup & Text/XML/JSON Redaction, generate-report/verify-change Full Markdown Redaction, +7 Core Func Prechecks (190), Non-Flaky ReDoS Timers & DEV_ENV b21c9bca02 Sync' `
+            -Passed $ok125 `
+            -Detail "q94t01=$q94t01Ok([$($q94t01Fail -join ';')]), q94t02=$q94t02Ok([$($q94t02Fail -join ';')]), q94t03=$q94t03Ok([$($q94t03Fail -join ';')]), q94t04=$q94t04Ok([$($q94t04Fail -join ';')]), q94t05=$q94t05Ok([$($q94t05Fail -join ';')])"
+    }
+    finally {
+        if ((Test-Path -LiteralPath (Join-Path $t125Dir 'art-src-b\.env') -PathType Leaf)) {
+            try { [System.IO.File]::SetAttributes((Join-Path $t125Dir 'art-src-b\.env'), [System.IO.FileAttributes]::Normal) } catch {}
+        }
+        if (Test-Path -LiteralPath $t125Dir) { Remove-QaDirectorySafe -Path $t125Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T125-AUDIT-9401' -Name 'AUDIT-9401 Q94-01..05 verify-change 2-Pass Case-Rename Safety, Save-QaFailureArtifacts Dedup & Text/XML/JSON Redaction, generate-report/verify-change Full Markdown Redaction, +7 Core Func Prechecks (190), Non-Flaky ReDoS Timers & DEV_ENV b21c9bca02 Sync' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -206,6 +206,10 @@ function Protect-VcFailureEntries {
     $out = [System.Collections.Generic.List[object]]::new()
     foreach ($entry in @($Entries)) {
         if ($null -eq $entry) { continue }
+        $safeTest = if ($entry.PSObject.Properties['test'] -and $null -ne $entry.test) {
+            Protect-QaSecretText -Text ([string]$entry.test) -Secrets $Secrets
+        }
+        else { '' }
         $safeType = if ($entry.PSObject.Properties['type'] -and $null -ne $entry.type) {
             Protect-QaSecretText -Text ([string]$entry.type) -Secrets $Secrets
         }
@@ -215,7 +219,7 @@ function Protect-VcFailureEntries {
         }
         else { '' }
         $clone = [PSCustomObject]@{
-            test    = if ($entry.PSObject.Properties['test']) { [string]$entry.test } else { '' }
+            test    = $safeTest
             kind    = if ($entry.PSObject.Properties['kind']) { [string]$entry.kind } else { '' }
             type    = $safeType
             message = $safeMsg
@@ -706,29 +710,29 @@ function Build-VcOverlayPackage {
     Invoke-QaRobocopy -SourceDir $BasePackageDir -DestinationDir $DestinationDir -Mirror
 
     $appliedCount = 0
-    $syncedPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    # Unify dirty-scrubbing and HEAD..RefSha diff into ONE global 2-pass pipeline (Pass 1: ALL deletions
+    # + empty-parent pruning; Pass 2: ALL blob exports) so Windows NTFS case-only renames never vanish
+    # even when the working tree has dirty edits or staged case-only renames.
+    $vcDeleteSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $vcBlobSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $vcDeleteEntries = [System.Collections.Generic.List[object]]::new()
+    $vcBlobEntries = [System.Collections.Generic.List[object]]::new()
 
     $dirtyInfo = Get-QaDirtyOverlayPaths -RepoRoot $repoRoot
     if ($dirtyInfo.HasDirty) {
         $dirtyPreview = ($dirtyInfo.Paths | Select-Object -First 8) -join ', '
         if ($dirtyInfo.Paths.Count -gt 8) { $dirtyPreview += ", ... (+$($dirtyInfo.Paths.Count - 8) more)" }
         Write-VcLog "[WARN] Dirty working tree detected under runtime overlay paths ($($dirtyInfo.Paths.Count) path(s): $dirtyPreview). Overlays diff against HEAD; syncing dirty path(s) in isolated overlay to $($RefSha.Substring(0, 10))." 'Yellow'
-        $dirtyBlobEntries = [System.Collections.Generic.List[object]]::new()
         foreach ($dirtyRel in $dirtyInfo.Paths) {
             $destFile = Join-Path $DestinationDir ($dirtyRel -replace '/', '\')
             if ((Get-VcGitObjectType -GitSpec "${RefSha}:${dirtyRel}") -ceq 'blob') {
-                $dirtyBlobEntries.Add([PSCustomObject]@{ Rel = $dirtyRel; Dest = $destFile })
+                if ($vcBlobSet.Add($dirtyRel)) {
+                    $vcBlobEntries.Add([PSCustomObject]@{ Rel = $dirtyRel; Dest = $destFile })
+                }
             }
-            elseif (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $DestinationDir -FilePath $destFile) {
-                [void]$syncedPaths.Add($dirtyRel)
-                $appliedCount++
+            elseif ($vcDeleteSet.Add($dirtyRel)) {
+                $vcDeleteEntries.Add([PSCustomObject]@{ Rel = $dirtyRel; Dest = $destFile })
             }
-        }
-        foreach ($entry in $dirtyBlobEntries) {
-            Export-VcGitBlob -GitSpec "${RefSha}:$($entry.Rel)" -DestinationPath $entry.Dest
-            Format-QaOverlayExportedFile -RelativePath $entry.Rel -DestinationPath $entry.Dest -EspoVersion $EspoVersion
-            [void]$syncedPaths.Add($entry.Rel)
-            $appliedCount++
         }
     }
 
@@ -741,20 +745,29 @@ function Build-VcOverlayPackage {
             if ($parts.Count -lt 2) { continue }
             $st = $parts[0].Trim().Substring(0, 1).ToUpperInvariant()
             $relPath = $parts[1].Trim().Replace('\', '/')
-            if ($syncedPaths.Contains($relPath)) { continue }
             $destFile = Join-Path $DestinationDir ($relPath -replace '/', '\')
-
             if ($st -eq 'D') {
-                if (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $DestinationDir -FilePath $destFile) {
-                    $appliedCount++
+                if ($vcDeleteSet.Add($relPath)) {
+                    $vcDeleteEntries.Add([PSCustomObject]@{ Rel = $relPath; Dest = $destFile })
                 }
             }
             else {
-                Export-VcGitBlob -GitSpec "${RefSha}:${relPath}" -DestinationPath $destFile
-                Format-QaOverlayExportedFile -RelativePath $relPath -DestinationPath $destFile -EspoVersion $EspoVersion
-                $appliedCount++
+                if ($vcBlobSet.Add($relPath)) {
+                    $vcBlobEntries.Add([PSCustomObject]@{ Rel = $relPath; Dest = $destFile })
+                }
             }
         }
+    }
+
+    foreach ($delEntry in $vcDeleteEntries) {
+        if (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $DestinationDir -FilePath $delEntry.Dest) {
+            $appliedCount++
+        }
+    }
+    foreach ($blobEntry in $vcBlobEntries) {
+        Export-VcGitBlob -GitSpec "${RefSha}:$($blobEntry.Rel)" -DestinationPath $blobEntry.Dest
+        Format-QaOverlayExportedFile -RelativePath $blobEntry.Rel -DestinationPath $blobEntry.Dest -EspoVersion $EspoVersion
+        $appliedCount++
     }
 
     if (($RefSha -ne $HeadSha) -or $dirtyInfo.HasDirty) {
@@ -799,6 +812,15 @@ function Initialize-VcUnitWorkDir {
     }
 
     $effectiveTestRef = if (-not [string]::IsNullOrWhiteSpace($TestOverlayRefSha)) { $TestOverlayRefSha } else { $RefSha }
+    # Unify HEAD..effectiveTestRef diff and dirty working-tree scrub into ONE global 2-pass pipeline
+    # (Pass 1: ALL deletions + empty-parent pruning; Pass 2: ALL blob exports) so Windows NTFS
+    # file/directory case-only renames never vanish and preserved local -ReproTestPath is never clobbered.
+    $unitDeleteSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $unitBlobSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $unitDeleteEntries = [System.Collections.Generic.List[object]]::new()
+    $unitBlobEntries = [System.Collections.Generic.List[object]]::new()
+    $preservedDirtyLocal = $false
+
     if ($effectiveTestRef -ne $HeadSha) {
         $unitDiffLines = Invoke-VcGit -GitArgs @('diff', '--name-status', '--no-renames', $HeadSha, $effectiveTestRef, '--', 'tests/unit/', 'tests/integration/testClasses/', 'phpunit.xml')
         foreach ($ul in $unitDiffLines) {
@@ -809,17 +831,14 @@ function Initialize-VcUnitWorkDir {
             $urel = $up[1].Trim().Replace('\', '/')
             $udest = Join-Path $DestinationDir ($urel -replace '/', '\')
             if ($ust -eq 'D') {
-                if (
-                    -not [string]::IsNullOrWhiteSpace($preserveNorm) -and
-                    ($urel -ieq $preserveNorm -or $urel.StartsWith("$preserveNorm/", [System.StringComparison]::OrdinalIgnoreCase))
-                ) {
-                    Write-VcLog "Preserving local -ReproTestPath '$urel' in isolated unit workdir (not present in $($effectiveTestRef.Substring(0, 10)))." 'DarkGray'
-                    continue
+                if ($unitDeleteSet.Add($urel)) {
+                    $unitDeleteEntries.Add([PSCustomObject]@{ Rel = $urel; Dest = $udest })
                 }
-                if (Test-Path -LiteralPath $udest -PathType Leaf) { Remove-Item -LiteralPath $udest -Force }
             }
             else {
-                Export-VcGitBlob -GitSpec "${effectiveTestRef}:${urel}" -DestinationPath $udest
+                if ($unitBlobSet.Add($urel)) {
+                    $unitBlobEntries.Add([PSCustomObject]@{ Rel = $urel; Dest = $udest })
+                }
             }
         }
     }
@@ -839,25 +858,48 @@ function Initialize-VcUnitWorkDir {
             $dirtyUnitCandidates.Add($rawPath.Trim('"').Replace('\', '/'))
         }
     }
-    $dirtyUnitBlobs = [System.Collections.Generic.List[object]]::new()
     foreach ($drel in $dirtyUnitCandidates) {
         if ([string]::IsNullOrWhiteSpace($drel)) { continue }
         if (
             -not [string]::IsNullOrWhiteSpace($preserveNorm) -and
             ($drel -ieq $preserveNorm -or $drel.StartsWith("$preserveNorm/", [System.StringComparison]::OrdinalIgnoreCase))
         ) {
+            $preservedDirtyLocal = $true
             Write-VcLog "Preserving local dirty -ReproTestPath '$drel' in isolated unit workdir." 'DarkGray'
             continue
         }
         $ddest = Join-Path $DestinationDir ($drel -replace '/', '\')
         if ((Get-VcGitObjectType -GitSpec "${effectiveTestRef}:${drel}") -ceq 'blob') {
-            $dirtyUnitBlobs.Add([PSCustomObject]@{ Rel = $drel; Dest = $ddest })
+            if ($unitBlobSet.Add($drel)) {
+                $unitBlobEntries.Add([PSCustomObject]@{ Rel = $drel; Dest = $ddest })
+            }
         }
-        elseif (Test-Path -LiteralPath $ddest -PathType Leaf) {
-            Remove-Item -LiteralPath $ddest -Force
+        elseif ($unitDeleteSet.Add($drel)) {
+            $unitDeleteEntries.Add([PSCustomObject]@{ Rel = $drel; Dest = $ddest })
         }
     }
-    foreach ($uBlob in $dirtyUnitBlobs) {
+
+    foreach ($uDel in $unitDeleteEntries) {
+        if (
+            -not [string]::IsNullOrWhiteSpace($preserveNorm) -and
+            ($uDel.Rel -ieq $preserveNorm -or $uDel.Rel.StartsWith("$preserveNorm/", [System.StringComparison]::OrdinalIgnoreCase))
+        ) {
+            Write-VcLog "Preserving local -ReproTestPath '$($uDel.Rel)' in isolated unit workdir (not present in $($effectiveTestRef.Substring(0, 10)))." 'DarkGray'
+            continue
+        }
+        $null = Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $DestinationDir -FilePath $uDel.Dest
+    }
+    foreach ($uBlob in $unitBlobEntries) {
+        if (
+            -not [string]::IsNullOrWhiteSpace($preserveNorm) -and
+            ($uBlob.Rel -ieq $preserveNorm -or $uBlob.Rel.StartsWith("$preserveNorm/", [System.StringComparison]::OrdinalIgnoreCase))
+        ) {
+            $isExactPreserve = ($uBlob.Rel -ceq $preserveNorm -or $uBlob.Rel.StartsWith("$preserveNorm/", [System.StringComparison]::Ordinal))
+            if ($preservedDirtyLocal -or -not $isExactPreserve) {
+                Write-VcLog "Skipping export of '$($uBlob.Rel)' to preserve local -ReproTestPath '$preserveNorm' in isolated unit workdir." 'DarkGray'
+                continue
+            }
+        }
         Export-VcGitBlob -GitSpec "${effectiveTestRef}:$($uBlob.Rel)" -DestinationPath $uBlob.Dest
     }
 }
@@ -1201,7 +1243,7 @@ function Resolve-VcImpactMapping {
         $norm = $appRel.Replace('\', '/')
         $matchedAny = 0
 
-        # Auto-detect live-HEAD bug overlaps (BUG-01..58)
+        # Auto-detect live-HEAD bug overlaps (BUG-01..64)
         if ($norm -match 'Meeting/Where/DateTimeItemTransformer\.php$|Core/Select/Where/Item\.php$|Classes/Select/Event/PrimaryFilters/Todays\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-01-timezone-allday-date-filter')
         }
@@ -4957,13 +4999,18 @@ try {
     $null = $sb.AppendLine('| --- | --- |')
     $null = $sb.AppendLine("| Date / Time | $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz') |")
     $null = $sb.AppendLine("| Overall Verdict | **$(if ($overallPass) { 'PASS' } else { 'FAIL' })** |")
-    $null = $sb.AppendLine("| Base Ref | ``$BaseRef`` (``$baseShort``) — $($baseSubject -replace '\|', '\|') |")
-    $null = $sb.AppendLine("| Target Ref | ``$TargetRef`` (``$targetShort``) — $($targetSubject -replace '\|', '\|') |")
+    $safeBaseRef = (Protect-QaSecretText -Text ([string]$BaseRef) -Secrets $vcRedactSecrets) -replace '\|', '\|'
+    $safeTargetRef = (Protect-QaSecretText -Text ([string]$TargetRef) -Secrets $vcRedactSecrets) -replace '\|', '\|'
+    $safeBaseSubject = Protect-QaSecretText -Text ([string]$baseSubject) -Secrets $vcRedactSecrets
+    $safeTargetSubject = Protect-QaSecretText -Text ([string]$targetSubject) -Secrets $vcRedactSecrets
+    $null = $sb.AppendLine("| Base Ref | ``$safeBaseRef`` (``$baseShort``) — $($safeBaseSubject -replace '\|', '\|') |")
+    $null = $sb.AppendLine("| Target Ref | ``$safeTargetRef`` (``$targetShort``) — $($safeTargetSubject -replace '\|', '\|') |")
     $null = $sb.AppendLine("| PHP / MariaDB | PHP $phpVersion / $mariaDbVersion |")
     $null = $sb.AppendLine("| Parallel Workers | $Workers |")
     $null = $sb.AppendLine("| Wall-Clock Duration | **${totalWallSec}s** (vs 826.37s sequential full baseline) |")
     if (-not [string]::IsNullOrWhiteSpace($vcSavedArtifactDir)) {
-        $null = $sb.AppendLine("| Failure Artifacts | ``$vcSavedArtifactDir`` |")
+        $safeVcArtDir = Protect-QaSecretText -Text ([string]$vcSavedArtifactDir) -Secrets $vcRedactSecrets
+        $null = $sb.AppendLine("| Failure Artifacts | ``$safeVcArtDir`` |")
     }
     $null = $sb.AppendLine('')
 
@@ -5001,7 +5048,8 @@ try {
     $null = $sb.AppendLine('| Status | Path |')
     $null = $sb.AppendLine('| :---: | --- |')
     foreach ($e in $allChangedEntries) {
-        $null = $sb.AppendLine("| ``$($e.Status)`` | ``$($e.Path)`` |")
+        $safeChPath = (Protect-QaSecretText -Text ([string]$e.Path) -Secrets $vcRedactSecrets) -replace '\|', '\|'
+        $null = $sb.AppendLine("| ``$($e.Status)`` | ``$safeChPath`` |")
     }
     $null = $sb.AppendLine('')
 
@@ -5014,7 +5062,10 @@ try {
         $null = $sb.AppendLine('| Changed File / Trigger | Mapped Integration Target | Reason |')
         $null = $sb.AppendLine('| --- | --- | --- |')
         foreach ($mr in $impact.MappingReasons) {
-            $null = $sb.AppendLine("| ``$($mr.Source)`` | ``$($mr.Target)`` | $($mr.Reason) |")
+            $safeMrSource = (Protect-QaSecretText -Text ([string]$mr.Source) -Secrets $vcRedactSecrets) -replace '\|', '\|'
+            $safeMrTarget = (Protect-QaSecretText -Text ([string]$mr.Target) -Secrets $vcRedactSecrets) -replace '\|', '\|'
+            $safeMrReason = (Protect-QaSecretText -Text ([string]$mr.Reason) -Secrets $vcRedactSecrets) -replace '\|', '\|'
+            $null = $sb.AppendLine("| ``$safeMrSource`` | ``$safeMrTarget`` | $safeMrReason |")
         }
     }
     $null = $sb.AppendLine('')
@@ -5037,7 +5088,8 @@ try {
             $null = $sb.AppendLine('| Kind | Test File | Status | Passed / Total | Time (s) |')
             $null = $sb.AppendLine('| --- | --- | :---: | ---: | ---: |')
             foreach ($nr in $newTestsTargetResults) {
-                $null = $sb.AppendLine("| $($nr.Kind) | ``$($nr.File)`` | **$($nr.Status)** | $($nr.Passed) / $($nr.Total) | $($nr.ElapsedSec) |")
+                $safeNrFile = (Protect-QaSecretText -Text ([string]$nr.File) -Secrets $vcRedactSecrets) -replace '\|', '\|'
+                $null = $sb.AppendLine("| $($nr.Kind) | ``$safeNrFile`` | **$($nr.Status)** | $($nr.Passed) / $($nr.Total) | $($nr.ElapsedSec) |")
             }
             $null = $sb.AppendLine('')
         }
@@ -5048,14 +5100,17 @@ try {
             $null = $sb.AppendLine('| --- | --- | :---: | :---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: |')
             foreach ($br in $newTestsBaseResults) {
                 $brSkipped = if ($br.PSObject.Properties['Skipped']) { $br.Skipped } else { 0 }
-                $null = $sb.AppendLine("| $($br.Kind) | ``$($br.File)`` | $(if ($br.FailedOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ErrorsOnlyOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ParseError) { 'YES' } else { 'NO' }) | $(if ($br.CountParity) { 'YES' } else { 'NO' }) | $($br.Failed) | $($br.Errors) | $brSkipped | $($br.Total) / $($br.TargetTotal) | $($br.ElapsedSec) |")
+                $safeBrFile = (Protect-QaSecretText -Text ([string]$br.File) -Secrets $vcRedactSecrets) -replace '\|', '\|'
+                $null = $sb.AppendLine("| $($br.Kind) | ``$safeBrFile`` | $(if ($br.FailedOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ErrorsOnlyOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ParseError) { 'YES' } else { 'NO' }) | $(if ($br.CountParity) { 'YES' } else { 'NO' }) | $($br.Failed) | $($br.Errors) | $brSkipped | $($br.Total) / $($br.TargetTotal) | $($br.ElapsedSec) |")
             }
             $null = $sb.AppendLine('')
         }
         if ($null -ne $explicitReproResult) {
             $null = $sb.AppendLine('### Explicit Reproduction Test Proof')
             $null = $sb.AppendLine('')
-            $null = $sb.AppendLine("- **Test**: ``$($explicitReproResult.TestPath)`` $(if ($explicitReproResult.Filter) { "(filter: ``$($explicitReproResult.Filter)``)" })")
+            $safeReproTestPath = Protect-QaSecretText -Text ([string]$explicitReproResult.TestPath) -Secrets $vcRedactSecrets
+            $safeReproFilter = if ($explicitReproResult.Filter) { Protect-QaSecretText -Text ([string]$explicitReproResult.Filter) -Secrets $vcRedactSecrets } else { '' }
+            $null = $sb.AppendLine("- **Test**: ``$safeReproTestPath`` $(if ($safeReproFilter) { "(filter: ``$safeReproFilter``)" })")
             $null = $sb.AppendLine("- **BaseRef (``$baseShort``)**: failed=$($explicitReproResult.BaseFailedCnt), errors=$($explicitReproResult.BaseErrorCnt), skipped=$($explicitReproResult.BaseSkippedCnt), errorsOnly=$($explicitReproResult.BaseErrorsOnly), total=$($explicitReproResult.BaseTotal) -> **$(if ($explicitReproResult.BaseFailed) { 'FAILED AS EXPECTED' } else { 'UNEXPECTED' })** ($($explicitReproResult.BaseTimeSec)s)")
             $null = $sb.AppendLine("- **TargetRef (``$targetShort``)**: passed=$($explicitReproResult.TargetPassedCnt)/$($explicitReproResult.TargetTotal), failed=$($explicitReproResult.TargetFailedCnt), errors=$($explicitReproResult.TargetErrorCnt), skipped=$($explicitReproResult.TargetSkippedCnt), countParity=$($explicitReproResult.CountParity) -> **$(if ($explicitReproResult.TargetPassed) { 'PASSED' } else { 'FAILED' })** ($($explicitReproResult.TargetTimeSec)s)")
             $null = $sb.AppendLine("- **Verdict**: **$(if ($explicitReproResult.Verified) { 'VERIFIED' } else { 'FAILED' })**")
@@ -5107,11 +5162,13 @@ try {
     foreach ($f in @($unitSummary.Failures)) { $allFailureEntries.Add([PSCustomObject]@{ Section = 'Full Unit'; Entry = $f }) }
     foreach ($f in @($affectedIntegSummary.Failures)) { $allFailureEntries.Add([PSCustomObject]@{ Section = 'Affected Integration'; Entry = $f }) }
     foreach ($nr in $newTestsTargetResults) {
-        foreach ($f in @($nr.Failures)) { $allFailureEntries.Add([PSCustomObject]@{ Section = "New Test ($($nr.File))"; Entry = $f }) }
+        $safeNrSec = Protect-QaSecretText -Text ([string]$nr.File) -Secrets $vcRedactSecrets
+        foreach ($f in @($nr.Failures)) { $allFailureEntries.Add([PSCustomObject]@{ Section = "New Test ($safeNrSec)"; Entry = $f }) }
     }
     if ($null -ne $explicitReproResult) {
+        $safeReproSec = Protect-QaSecretText -Text ([string]$explicitReproResult.TestPath) -Secrets $vcRedactSecrets
         foreach ($f in @($explicitReproResult.TargetFailures)) {
-            $allFailureEntries.Add([PSCustomObject]@{ Section = "Explicit Repro ($($explicitReproResult.TestPath))"; Entry = $f })
+            $allFailureEntries.Add([PSCustomObject]@{ Section = "Explicit Repro ($safeReproSec)"; Entry = $f })
         }
     }
     if ($allFailureEntries.Count -gt 0) {

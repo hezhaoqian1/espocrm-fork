@@ -2237,7 +2237,11 @@ function Remove-QaOverlayFileAndPruneEmptyParents {
         'client\img',
         'client\css',
         'client\sounds',
-        'client\lib'
+        'client\lib',
+        'tests',
+        'tests\unit',
+        'tests\integration',
+        'tests\integration\testClasses'
     )) {
         [void]$protectedRoots.Add($pr)
     }
@@ -2680,7 +2684,8 @@ function Invoke-QaSecretRedaction {
 function Protect-QaSecretText {
     param(
         [AllowEmptyString()][string]$Text = '',
-        [string[]]$Secrets = @()
+        [string[]]$Secrets = @(),
+        [string]$Replacement = '<REDACTED>'
     )
 
     if ([string]::IsNullOrEmpty($Text)) {
@@ -2689,7 +2694,7 @@ function Protect-QaSecretText {
 
     $longVals = @($Secrets | Where-Object { -not [string]::IsNullOrEmpty($_) -and $_.Length -ge 4 })
     $shortVals = @($Secrets | Where-Object { -not [string]::IsNullOrEmpty($_) -and $_.Length -lt 4 })
-    return Invoke-QaSecretRedaction -Text $Text -Secrets $longVals -ShortSecrets $shortVals -Replacement '<REDACTED>' -RedactGenericPatterns
+    return Invoke-QaSecretRedaction -Text $Text -Secrets $longVals -ShortSecrets $shortVals -Replacement $Replacement -RedactGenericPatterns
 }
 
 function Protect-QaObjectSecrets {
@@ -3017,7 +3022,7 @@ function Get-QaDirtyOverlayPaths {
 
     $rawLines = [System.Collections.Generic.List[string]]::new()
     $relPaths = [System.Collections.Generic.List[string]]::new()
-    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 
     $overlaySpecs = @(Get-QaOverlayPathspecs)
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
@@ -3369,6 +3374,206 @@ function Save-QaFailureArtifacts {
 
     $collected = [System.Collections.Generic.List[string]]::new()
     $copyWarnings = [System.Collections.Generic.List[string]]::new()
+    $artifactSecrets = @(@($DbPassword) + @($RedactSecrets) | Where-Object { -not [string]::IsNullOrEmpty($_) })
+    $usedArtifactRelPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    # Reserve manifest.json and top-level artifact subdirectories so ExtraFiles can never clobber them.
+    foreach ($reservedRoot in @('manifest.json', 'junit', 'espo-test-logs', 'espo-install-logs')) {
+        [void]$usedArtifactRelPaths.Add($reservedRoot)
+    }
+
+    $resolveUniqueArtifactTarget = {
+        param(
+            [string]$SubDir,
+            [string]$FileName
+        )
+
+        $cleanSub = if ([string]::IsNullOrWhiteSpace($SubDir)) { '' } else { $SubDir.Trim('\', '/') }
+        $stem = [System.IO.Path]::GetFileNameWithoutExtension($FileName)
+        $ext = [System.IO.Path]::GetExtension($FileName)
+        $candName = $FileName
+        $candRel = if ($cleanSub -ne '') { "$cleanSub/$candName" } else { $candName }
+        $suffixIdx = 2
+        while (-not $usedArtifactRelPaths.Add($candRel)) {
+            if ([string]::IsNullOrEmpty($stem) -and -not [string]::IsNullOrEmpty($ext)) {
+                # Preserve dotfile extension (e.g., .env -> .2.env) so type/redaction detection never breaks.
+                $candName = ".${suffixIdx}${ext}"
+            }
+            elseif ([string]::IsNullOrEmpty($stem)) {
+                $candName = "${FileName}-${suffixIdx}"
+            }
+            else {
+                $candName = "${stem}-${suffixIdx}${ext}"
+            }
+            $candRel = if ($cleanSub -ne '') { "$cleanSub/$candName" } else { $candName }
+            $suffixIdx++
+        }
+        $destFull = if ($cleanSub -ne '') {
+            Join-Path (Join-Path $artifactDir ($cleanSub -replace '/', '\')) $candName
+        }
+        else {
+            Join-Path $artifactDir $candName
+        }
+        return [PSCustomObject]@{
+            DestPath      = $destFull
+            RelativeLabel = $candRel
+        }
+    }
+
+    $textArtifactExtensions = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($tExt in @('.xml', '.log', '.txt', '.json', '.out', '.err', '.md', '.csv', '.sql', '.ini', '.conf', '.yml', '.yaml', '.env')) {
+        [void]$textArtifactExtensions.Add($tExt)
+    }
+
+    $redactCopiedArtifactFile = {
+        param(
+            [string]$DestPath,
+            [string]$SourceExtension = ''
+        )
+
+        if (-not (Test-Path -LiteralPath $DestPath -PathType Leaf)) {
+            return
+        }
+        $ext = if (-not [string]::IsNullOrEmpty($SourceExtension)) { $SourceExtension } else { [System.IO.Path]::GetExtension($DestPath) }
+        if (-not $textArtifactExtensions.Contains($ext)) {
+            return
+        }
+        $fileInfo = Get-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
+        if ($null -eq $fileInfo -or $fileInfo.Length -le 0) {
+            return
+        }
+        if ($fileInfo.Length -gt 20971520) {
+            $copyWarnings.Add("Skipped redacting oversized artifact '$DestPath' ($($fileInfo.Length) bytes > 20971520 byte limit).")
+            return
+        }
+        try {
+            $rawContent = [System.IO.File]::ReadAllText($DestPath, [System.Text.Encoding]::UTF8)
+            if ([string]::IsNullOrEmpty($rawContent)) {
+                return
+            }
+            $redactedContent = $null
+            if ($ext -ieq '.json') {
+                $parsedJson = $null
+                $jsonOk = $false
+                try {
+                    $parsedJson = ConvertFrom-Json -InputObject $rawContent -NoEnumerate -ErrorAction Stop
+                    $jsonOk = ($null -ne $parsedJson)
+                }
+                catch {
+                    $jsonOk = $false
+                }
+                if ($jsonOk) {
+                    $safeObj = Protect-QaObjectSecrets -InputObject $parsedJson -Secrets $artifactSecrets
+                    $redactedContent = ConvertTo-Json -InputObject $safeObj -Depth 20
+                }
+                else {
+                    $redactedContent = Protect-QaSecretText -Text $rawContent -Secrets $artifactSecrets
+                }
+            }
+            elseif ($ext -ieq '.xml') {
+                # Redact XML node values (attributes, text, CDATA, comments, PIs) via DOM so generic
+                # secret regexes never eat closing tags (e.g., </failure>, ]]>) and break JUnit XML.
+                $xmlDomOk = $false
+                $xmlDomChanged = $false
+                try {
+                    $xmlDoc = [System.Xml.XmlDocument]::new()
+                    $xmlDoc.PreserveWhitespace = $true
+                    $xmlDoc.XmlResolver = $null
+                    $xrSettings = [System.Xml.XmlReaderSettings]::new()
+                    $xrSettings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+                    $xrSettings.XmlResolver = $null
+                    $sr = [System.IO.StringReader]::new($rawContent)
+                    try {
+                        $xr = [System.Xml.XmlReader]::Create($sr, $xrSettings)
+                        try {
+                            $xmlDoc.Load($xr)
+                        }
+                        finally {
+                            $xr.Dispose()
+                        }
+                    }
+                    finally {
+                        $sr.Dispose()
+                    }
+                    $nodeStack = [System.Collections.Generic.Stack[System.Xml.XmlNode]]::new()
+                    $nodeStack.Push($xmlDoc)
+                    while ($nodeStack.Count -gt 0) {
+                        $curNode = $nodeStack.Pop()
+                        if ($curNode.NodeType -eq [System.Xml.XmlNodeType]::Element -and $null -ne $curNode.Attributes) {
+                            foreach ($attr in $curNode.Attributes) {
+                                $origVal = $attr.Value
+                                $newVal = Protect-QaSecretText -Text $origVal -Secrets $artifactSecrets -Replacement '[REDACTED]'
+                                if ($newVal -cne $origVal) {
+                                    $attr.Value = $newVal
+                                    $xmlDomChanged = $true
+                                }
+                            }
+                        }
+                        elseif (
+                            $curNode.NodeType -eq [System.Xml.XmlNodeType]::Text -or
+                            $curNode.NodeType -eq [System.Xml.XmlNodeType]::CDATA -or
+                            $curNode.NodeType -eq [System.Xml.XmlNodeType]::Comment -or
+                            $curNode.NodeType -eq [System.Xml.XmlNodeType]::ProcessingInstruction
+                        ) {
+                            $origVal = $curNode.Value
+                            $newVal = Protect-QaSecretText -Text $origVal -Secrets $artifactSecrets -Replacement '[REDACTED]'
+                            if ($newVal -cne $origVal) {
+                                if ($curNode.NodeType -eq [System.Xml.XmlNodeType]::CDATA -and $newVal.Contains(']]>') -and $null -ne $curNode.ParentNode) {
+                                    [void]$curNode.ParentNode.ReplaceChild($xmlDoc.CreateTextNode($newVal), $curNode)
+                                }
+                                else {
+                                    $curNode.Value = $newVal
+                                }
+                                $xmlDomChanged = $true
+                            }
+                        }
+                        if ($curNode.HasChildNodes) {
+                            foreach ($childNode in $curNode.ChildNodes) {
+                                $nodeStack.Push($childNode)
+                            }
+                        }
+                    }
+                    $xmlDomOk = $true
+                    if ($xmlDomChanged) {
+                        $msXml = [System.IO.MemoryStream]::new()
+                        try {
+                            $swXml = [System.IO.StreamWriter]::new($msXml, [System.Text.UTF8Encoding]::new($false))
+                            try {
+                                $xmlDoc.Save($swXml)
+                                $swXml.Flush()
+                            }
+                            finally {
+                                $swXml.Dispose()
+                            }
+                            $redactedContent = [System.Text.Encoding]::UTF8.GetString($msXml.ToArray())
+                        }
+                        finally {
+                            $msXml.Dispose()
+                        }
+                    }
+                }
+                catch {
+                    $xmlDomOk = $false
+                }
+                if (-not $xmlDomOk) {
+                    $redactedContent = Protect-QaSecretText -Text $rawContent -Secrets $artifactSecrets -Replacement '[REDACTED]'
+                }
+            }
+            else {
+                $redactedContent = Protect-QaSecretText -Text $rawContent -Secrets $artifactSecrets
+            }
+            if ($null -ne $redactedContent -and $redactedContent -cne $rawContent) {
+                $clearMask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden
+                if (($fileInfo.Attributes -band $clearMask) -ne 0) {
+                    $newAttrs = $fileInfo.Attributes -band (-bnot $clearMask)
+                    [System.IO.File]::SetAttributes($DestPath, $(if ($newAttrs -eq 0) { [System.IO.FileAttributes]::Normal } else { $newAttrs }))
+                }
+                [System.IO.File]::WriteAllText($DestPath, $redactedContent, [System.Text.UTF8Encoding]::new($false))
+            }
+        }
+        catch {
+            $copyWarnings.Add("Failed to redact artifact '$DestPath': $($_.Exception.Message)")
+        }
+    }
 
     $copyArtifactFile = {
         param(
@@ -3377,6 +3582,7 @@ function Save-QaFailureArtifacts {
             [string]$RelativeLabel
         )
 
+        $srcExt = [System.IO.Path]::GetExtension($SourcePath)
         $destParent = Split-Path -Parent $DestPath
         if (-not [string]::IsNullOrWhiteSpace($destParent)) {
             New-Item -ItemType Directory -Path $destParent -Force | Out-Null
@@ -3384,6 +3590,7 @@ function Save-QaFailureArtifacts {
 
         try {
             Copy-Item -LiteralPath $SourcePath -Destination $DestPath -Force
+            & $redactCopiedArtifactFile $DestPath $srcExt
             $collected.Add($RelativeLabel)
             return
         }
@@ -3404,6 +3611,7 @@ function Save-QaFailureArtifacts {
                 finally {
                     $inStream.Dispose()
                 }
+                & $redactCopiedArtifactFile $DestPath $srcExt
                 $collected.Add($RelativeLabel)
                 return
             }
@@ -3418,15 +3626,18 @@ function Save-QaFailureArtifacts {
     if ($IncludeLegacyBuildTestLogs) {
         $testLogsSrc = Join-Path $RepoRoot 'build\test\data\logs'
         if (Test-Path -LiteralPath $testLogsSrc -PathType Container) {
-            $testLogsDst = Join-Path $artifactDir 'espo-test-logs'
             Get-ChildItem -LiteralPath $testLogsSrc -File -ErrorAction SilentlyContinue | ForEach-Object {
-                & $copyArtifactFile $_.FullName (Join-Path $testLogsDst $_.Name) "espo-test-logs/$($_.Name)"
+                $t = & $resolveUniqueArtifactTarget 'espo-test-logs' $_.Name
+                & $copyArtifactFile $_.FullName $t.DestPath $t.RelativeLabel
             }
         }
     }
 
     # 1b. Per-iteration / per-worker failure log snapshots (collision-free subdirectory naming)
     $usedExtraSubNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($reservedSub in @('junit', 'espo-test-logs', 'espo-install-logs', 'manifest.json', 'console.log', 'mariadb-error.log')) {
+        [void]$usedExtraSubNames.Add($reservedSub)
+    }
     foreach ($extraDir in @($ExtraLogDirs)) {
         if (-not [string]::IsNullOrWhiteSpace($extraDir) -and (Test-Path -LiteralPath $extraDir -PathType Container)) {
             $normExtra = $extraDir.TrimEnd('\', '/')
@@ -3445,14 +3656,15 @@ function Save-QaFailureArtifacts {
 
             $subName = $baseSubName
             $dedupIdx = 2
-            while (-not $usedExtraSubNames.Add($subName)) {
+            while ($usedArtifactRelPaths.Contains($subName) -or -not $usedExtraSubNames.Add($subName)) {
                 $subName = "${baseSubName}-${dedupIdx}"
                 $dedupIdx++
             }
+            [void]$usedArtifactRelPaths.Add($subName)
 
-            $extraDst = Join-Path $artifactDir $subName
             Get-ChildItem -LiteralPath $extraDir -File -ErrorAction SilentlyContinue | ForEach-Object {
-                & $copyArtifactFile $_.FullName (Join-Path $extraDst $_.Name) "$subName/$($_.Name)"
+                $t = & $resolveUniqueArtifactTarget $subName $_.Name
+                & $copyArtifactFile $_.FullName $t.DestPath $t.RelativeLabel
             }
         }
     }
@@ -3461,37 +3673,40 @@ function Save-QaFailureArtifacts {
     if (-not [string]::IsNullOrWhiteSpace($InstallSmokeDir)) {
         $installLogsSrc = Join-Path $InstallSmokeDir 'data\logs'
         if (Test-Path -LiteralPath $installLogsSrc -PathType Container) {
-            $installLogsDst = Join-Path $artifactDir 'espo-install-logs'
             Get-ChildItem -LiteralPath $installLogsSrc -File -ErrorAction SilentlyContinue | ForEach-Object {
-                & $copyArtifactFile $_.FullName (Join-Path $installLogsDst $_.Name) "espo-install-logs/$($_.Name)"
+                $t = & $resolveUniqueArtifactTarget 'espo-install-logs' $_.Name
+                & $copyArtifactFile $_.FullName $t.DestPath $t.RelativeLabel
             }
         }
     }
 
     # 3. MariaDB error log
     if (-not [string]::IsNullOrWhiteSpace($MariaDbErrorLog) -and (Test-Path -LiteralPath $MariaDbErrorLog -PathType Leaf)) {
-        & $copyArtifactFile $MariaDbErrorLog (Join-Path $artifactDir 'mariadb-error.log') 'mariadb-error.log'
+        $t = & $resolveUniqueArtifactTarget '' 'mariadb-error.log'
+        & $copyArtifactFile $MariaDbErrorLog $t.DestPath $t.RelativeLabel
     }
 
-    # 4. JUnit XML files
-    $junitDst = Join-Path $artifactDir 'junit'
+    # 4. JUnit XML files (collision-free naming + XML-safe secret redaction)
     foreach ($jf in @($JunitFiles)) {
         if (-not [string]::IsNullOrWhiteSpace($jf) -and (Test-Path -LiteralPath $jf -PathType Leaf)) {
             $leaf = Split-Path -Leaf $jf
-            & $copyArtifactFile $jf (Join-Path $junitDst $leaf) "junit/$leaf"
+            $t = & $resolveUniqueArtifactTarget 'junit' $leaf
+            & $copyArtifactFile $jf $t.DestPath $t.RelativeLabel
         }
     }
 
     # 5. Console stdout/stderr log
     if (-not [string]::IsNullOrWhiteSpace($ConsoleLogPath) -and (Test-Path -LiteralPath $ConsoleLogPath -PathType Leaf)) {
-        & $copyArtifactFile $ConsoleLogPath (Join-Path $artifactDir 'console.log') 'console.log'
+        $t = & $resolveUniqueArtifactTarget '' 'console.log'
+        & $copyArtifactFile $ConsoleLogPath $t.DestPath $t.RelativeLabel
     }
 
-    # 5b. Extra diagnostic files (e.g., PHP built-in server stdout/stderr logs)
+    # 5b. Extra diagnostic files (collision-free naming; never clobbers console.log/mariadb-error.log/manifest.json)
     foreach ($extraFile in @($ExtraFiles)) {
         if (-not [string]::IsNullOrWhiteSpace($extraFile) -and (Test-Path -LiteralPath $extraFile -PathType Leaf)) {
             $leaf = Split-Path -Leaf $extraFile
-            & $copyArtifactFile $extraFile (Join-Path $artifactDir $leaf) $leaf
+            $t = & $resolveUniqueArtifactTarget '' $leaf
+            & $copyArtifactFile $extraFile $t.DestPath $t.RelativeLabel
         }
     }
 
@@ -3512,7 +3727,7 @@ function Save-QaFailureArtifacts {
                 if ([string]::IsNullOrWhiteSpace($dbName) -or $dbName -notmatch '\A[A-Za-z0-9_]+\z') {
                     continue
                 }
-                $dumpFile = Join-Path $artifactDir "schema-$dbName.sql"
+                $dumpTarget = & $resolveUniqueArtifactTarget '' "schema-$dbName.sql"
                 try {
                     $dumpArgs = [System.Collections.Generic.List[string]]::new()
                     $dumpArgs.Add('--no-defaults')
@@ -3528,8 +3743,9 @@ function Save-QaFailureArtifacts {
                     $dumpRaw = @(& $Toolchain.MariaDbDump @dumpArgs 2>&1)
                     if ($LASTEXITCODE -eq 0) {
                         $dumpStdout = @($dumpRaw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() })
-                        [System.IO.File]::WriteAllText($dumpFile, (($dumpStdout -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
-                        $collected.Add("schema-$dbName.sql")
+                        $safeDumpText = Protect-QaSecretText -Text (($dumpStdout -join "`n") + "`n") -Secrets $artifactSecrets
+                        [System.IO.File]::WriteAllText($dumpTarget.DestPath, $safeDumpText, [System.Text.UTF8Encoding]::new($false))
+                        $collected.Add($dumpTarget.RelativeLabel)
                     }
                 }
                 catch {
@@ -3557,8 +3773,7 @@ function Save-QaFailureArtifacts {
         warnings    = @($copyWarnings)
         metadata    = $Metadata
     }
-    $manifestSecrets = @(@($DbPassword) + @($RedactSecrets) | Where-Object { -not [string]::IsNullOrEmpty($_) })
-    $safeManifest = Protect-QaObjectSecrets -InputObject $manifest -Secrets $manifestSecrets
+    $safeManifest = Protect-QaObjectSecrets -InputObject $manifest -Secrets $artifactSecrets
     $manifestJson = $safeManifest | ConvertTo-Json -Depth 6
     [System.IO.File]::WriteAllText((Join-Path $artifactDir 'manifest.json'), $manifestJson, [System.Text.UTF8Encoding]::new($false))
 

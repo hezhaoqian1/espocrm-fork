@@ -1231,8 +1231,11 @@ $null = $sb.AppendLine('| Field | Value |')
 $null = $sb.AppendLine('| --- | --- |')
 $null = $sb.AppendLine("| Date / Time | $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz') |")
 $null = $sb.AppendLine("| Overall Status | **$(Escape-MdCell $overallStatus)** |")
-$null = $sb.AppendLine("| Branch | ``$(Escape-MdCell $Branch)`` |")
-$null = $sb.AppendLine("| Git Commit | ``$(Escape-MdCell $GitSha)`` |")
+$safeBranch = Protect-QaSecretText -Text ([string]$Branch) -Secrets $RedactSecrets
+$safeGitSha = Protect-QaSecretText -Text ([string]$GitSha) -Secrets $RedactSecrets
+$safeArtifactDir = Protect-QaSecretText -Text ([string]$ArtifactDir) -Secrets $RedactSecrets
+$null = $sb.AppendLine("| Branch | ``$(Escape-MdCell $safeBranch)`` |")
+$null = $sb.AppendLine("| Git Commit | ``$(Escape-MdCell $safeGitSha)`` |")
 $null = $sb.AppendLine("| PHP Version | $(Escape-MdCell $PhpVersion) |")
 $null = $sb.AppendLine("| MariaDB Version | $(Escape-MdCell $MariaDbVersion) |")
 if ($Workers -gt 0) {
@@ -1246,7 +1249,7 @@ if (-not [string]::IsNullOrWhiteSpace($Command)) {
     $null = $sb.AppendLine("| Command | ``$(Escape-MdCell $safeCommand)`` |")
 }
 if (-not [string]::IsNullOrWhiteSpace($ArtifactDir)) {
-    $null = $sb.AppendLine("| Failure Artifacts | ``$(Escape-MdCell $ArtifactDir)`` |")
+    $null = $sb.AppendLine("| Failure Artifacts | ``$(Escape-MdCell $safeArtifactDir)`` |")
 }
 $null = $sb.AppendLine('')
 
@@ -1285,7 +1288,8 @@ if ($smokeRequested) {
                     $pStatusCode = if ($p.PSObject.Properties['statusCode'] -and $null -ne $p.statusCode) { [string]$p.statusCode } else { 'n/a' }
                     $pExpected = if ($p.PSObject.Properties['expected'] -and $null -ne $p.expected) { [string]$p.expected } else { 'n/a' }
                     $probeLabel = if ($p.PSObject.Properties['name'] -and -not [string]::IsNullOrWhiteSpace([string]$p.name)) {
-                        "HTTP Probe ``$(Escape-MdCell $pUrl)`` ($(Escape-MdCell ([string]$p.name)))"
+                        $safeProbeName = Protect-QaSecretText -Text ([string]$p.name) -Secrets $RedactSecrets
+                        "HTTP Probe ``$(Escape-MdCell $pUrl)`` ($(Escape-MdCell $safeProbeName))"
                     }
                     else {
                         "HTTP Probe ``$(Escape-MdCell $pUrl)``"
@@ -1307,7 +1311,8 @@ if ($smokeRequested) {
         }
         catch {
             $safeSmokeRenderErr = Protect-QaSecretText -Text $_.Exception.Message -Secrets $RedactSecrets
-            $null = $sb.AppendLine("> Error: Failed to render install smoke JSON '$InstallSmokeJson': $safeSmokeRenderErr")
+            $safeSmokePath = Protect-QaSecretText -Text ([string]$InstallSmokeJson) -Secrets $RedactSecrets
+            $null = $sb.AppendLine("> Error: Failed to render install smoke JSON '$safeSmokePath': $safeSmokeRenderErr")
             $null = $sb.AppendLine('')
         }
     }
@@ -1324,9 +1329,10 @@ $null = $sb.AppendLine('')
 $null = $sb.AppendLine('| Suite | Passed | Failed | Errors | Skipped | Total | Time (s) | Status |')
 $null = $sb.AppendLine('| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |')
 foreach ($s in $suites) {
+    $safeSuiteName = Protect-QaSecretText -Text ([string]$s.Name) -Secrets $RedactSecrets
     $null = $sb.AppendLine(
         ("| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} |" -f
-            (Escape-MdCell $s.Name), $s.Passed, $s.Failed, $s.Errors, $s.Skipped, $s.Total, (Format-QaSec $s.Time), $s.Status)
+            (Escape-MdCell $safeSuiteName), $s.Passed, $s.Failed, $s.Errors, $s.Skipped, $s.Total, (Format-QaSec $s.Time), $s.Status)
     )
 }
 $null = $sb.AppendLine(
@@ -1354,9 +1360,11 @@ if ($SlowestCount -gt 0 -and $totalCases -gt 0) {
     $slowest = @($allCases | Sort-Object -Property Time -Descending | Select-Object -First $SlowestCount)
     $rank = 1
     foreach ($tc in $slowest) {
+        $safeTcName = Protect-QaSecretText -Text ([string]$tc.FullName) -Secrets $RedactSecrets
+        $safeTcSuite = Protect-QaSecretText -Text ([string]$tc.Suite) -Secrets $RedactSecrets
         $null = $sb.AppendLine(
             ("| {0} | ``{1}`` | {2} | {3} | {4} |" -f
-                $rank, (Escape-MdCell $tc.FullName), (Escape-MdCell $tc.Suite), $tc.Status, (Format-QaSec $tc.Time))
+                $rank, (Escape-MdCell $safeTcName), (Escape-MdCell $safeTcSuite), $tc.Status, (Format-QaSec $tc.Time))
         )
         $rank++
     }
@@ -1376,9 +1384,11 @@ if ($totalCases -gt 0) {
     $null = $sb.AppendLine('| Suite | Test Case | Status | Time (s) |')
     $null = $sb.AppendLine('| --- | --- | --- | ---: |')
     foreach ($tc in $allCases) {
+        $safeTcSuite = Protect-QaSecretText -Text ([string]$tc.Suite) -Secrets $RedactSecrets
+        $safeTcName = Protect-QaSecretText -Text ([string]$tc.FullName) -Secrets $RedactSecrets
         $null = $sb.AppendLine(
             ("| {0} | ``{1}`` | {2} | {3} |" -f
-                (Escape-MdCell $tc.Suite), (Escape-MdCell $tc.FullName), $tc.Status, (Format-QaSec $tc.Time))
+                (Escape-MdCell $safeTcSuite), (Escape-MdCell $safeTcName), $tc.Status, (Format-QaSec $tc.Time))
         )
     }
 }
@@ -1408,13 +1418,17 @@ else {
         else {
             'unknown'
         }
-        $null = $sb.AppendLine("### [$($fc.Status)] ``$($fc.FullName)``")
+        $safeFcName = Protect-QaSecretText -Text ([string]$fc.FullName) -Secrets $RedactSecrets
+        $safeFcSuite = Protect-QaSecretText -Text ([string]$fc.Suite) -Secrets $RedactSecrets
+        $safeLoc = Protect-QaSecretText -Text ([string]$loc) -Secrets $RedactSecrets
+        $null = $sb.AppendLine("### [$($fc.Status)] ``$safeFcName``")
         $null = $sb.AppendLine('')
-        $null = $sb.AppendLine("- **Suite**: $($fc.Suite)")
-        $null = $sb.AppendLine("- **Location**: ``$loc``")
+        $null = $sb.AppendLine("- **Suite**: $safeFcSuite")
+        $null = $sb.AppendLine("- **Location**: ``$safeLoc``")
         $null = $sb.AppendLine("- **Duration**: $([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:F3}s', $fc.Time))")
         if (-not [string]::IsNullOrWhiteSpace($fc.Type)) {
-            $null = $sb.AppendLine("- **Type**: ``$($fc.Type)``")
+            $safeFcType = Protect-QaSecretText -Text ([string]$fc.Type) -Secrets $RedactSecrets
+            $null = $sb.AppendLine("- **Type**: ``$safeFcType``")
         }
         if (-not [string]::IsNullOrWhiteSpace($fc.Message)) {
             $safeMsg = Protect-QaSecretText -Text $fc.Message -Secrets $RedactSecrets
@@ -1432,7 +1446,7 @@ else {
 
 if ($failedCases.Count -gt 0 -or $overallStatus -eq 'FAIL') {
     if (-not [string]::IsNullOrWhiteSpace($ArtifactDir)) {
-        $null = $sb.AppendLine("- **Full Failure Artifacts Directory**: ``$ArtifactDir``")
+        $null = $sb.AppendLine("- **Full Failure Artifacts Directory**: ``$safeArtifactDir``")
         $null = $sb.AppendLine('')
     }
 
@@ -1475,7 +1489,8 @@ if ($failedCases.Count -gt 0 -or $overallStatus -eq 'FAIL') {
         $null = $sb.AppendLine('')
         foreach ($entry in $logEntries) {
             $tailText = Get-QaLogTailSafe -Path $entry.File.FullName -TailLines $LogTailLines
-            $null = $sb.AppendLine("#### ``$($entry.Label)``")
+            $safeEntryLabel = Protect-QaSecretText -Text ([string]$entry.Label) -Secrets $RedactSecrets
+            $null = $sb.AppendLine("#### ``$safeEntryLabel``")
             $null = $sb.AppendLine('')
             $logBody = if (-not [string]::IsNullOrWhiteSpace($tailText)) {
                 Protect-QaSecretText -Text $tailText -Secrets $RedactSecrets
@@ -1506,13 +1521,14 @@ if ($parsedProofEntries.Count -gt 0) {
         try {
             $proof = $pEntry.Data
             $verdict = if ($pEntry.PSObject.Properties['EffectiveVerified'] -and [bool]$pEntry.EffectiveVerified) { 'VERIFIED' } else { 'FAILED' }
-            $pSubject = if ($proof.PSObject.Properties['fixSubject']) { [string]$proof.fixSubject } else { '' }
-            $pTestPath = if ($proof.PSObject.Properties['testPath']) { [string]$proof.testPath } else { '' }
-            $pFilter = if ($proof.PSObject.Properties['filter']) { [string]$proof.filter } else { '' }
-            $pParentCommit = if ($proof.PSObject.Properties['parentCommit']) { [string]$proof.parentCommit } else { '' }
+            $pFixShortSha = if ($proof.PSObject.Properties['fixShortSha']) { Protect-QaSecretText -Text ([string]$proof.fixShortSha) -Secrets $RedactSecrets } else { '' }
+            $pSubject = if ($proof.PSObject.Properties['fixSubject']) { Protect-QaSecretText -Text ([string]$proof.fixSubject) -Secrets $RedactSecrets } else { '' }
+            $pTestPath = if ($proof.PSObject.Properties['testPath']) { Protect-QaSecretText -Text ([string]$proof.testPath) -Secrets $RedactSecrets } else { '' }
+            $pFilter = if ($proof.PSObject.Properties['filter']) { Protect-QaSecretText -Text ([string]$proof.filter) -Secrets $RedactSecrets } else { '' }
+            $pParentCommit = if ($proof.PSObject.Properties['parentCommit']) { Protect-QaSecretText -Text ([string]$proof.parentCommit) -Secrets $RedactSecrets } else { '' }
             $pTouchedCount = if ($proof.PSObject.Properties['touchedApplicationFiles'] -and $null -ne $proof.touchedApplicationFiles) { @($proof.touchedApplicationFiles).Count } else { 0 }
             $pRepeatFixed = if ($proof.PSObject.Properties['repeatFixed']) { [string]$proof.repeatFixed } else { [string]@($proof.fixed.runs).Count }
-            $null = $sb.AppendLine("### Fix Commit ``$(Escape-MdCell ([string]$proof.fixShortSha))`` — $(Escape-MdCell $pSubject) (**$verdict**)")
+            $null = $sb.AppendLine("### Fix Commit ``$(Escape-MdCell $pFixShortSha)`` — $(Escape-MdCell $pSubject) (**$verdict**)")
             $null = $sb.AppendLine('')
             $null = $sb.AppendLine("- **Test Path**: ``$pTestPath``" + $(if (-not [string]::IsNullOrWhiteSpace($pFilter)) { " (filter: ``$pFilter``)" } else { '' }))
             $null = $sb.AppendLine("- **Parent Commit Tested (Unfixed)**: ``$pParentCommit``")
@@ -1573,7 +1589,8 @@ if ($parsedProofEntries.Count -gt 0) {
         }
         catch {
             $safeProofRenderErr = Protect-QaSecretText -Text $_.Exception.Message -Secrets $RedactSecrets
-            $null = $sb.AppendLine("> Failed to render proof JSON ``$pf``: $safeProofRenderErr")
+            $safeProofPath = Protect-QaSecretText -Text ([string]$pf) -Secrets $RedactSecrets
+            $null = $sb.AppendLine("> Failed to render proof JSON ``$safeProofPath``: $safeProofRenderErr")
             $null = $sb.AppendLine('')
         }
     }
