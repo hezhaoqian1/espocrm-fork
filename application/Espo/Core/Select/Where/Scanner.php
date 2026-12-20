@@ -60,6 +60,15 @@ class Scanner
         Type::NOT,
     ];
 
+    /** @var string[] */
+    private array $arrayTypeList = [
+        Type::ARRAY_ANY_OF,
+        Type::ARRAY_NONE_OF,
+        Type::ARRAY_IS_EMPTY,
+        Type::ARRAY_IS_NOT_EMPTY,
+        Type::ARRAY_ALL_OF,
+    ];
+
     public function __construct(private EntityManager $entityManager)
     {}
 
@@ -101,8 +110,9 @@ class Scanner
             }
 
             [$link,] = explode('.', $expr);
+            $link = trim($link);
 
-            if (!$seed->hasRelation($link)) {
+            if ($link === '' || !$seed->hasRelation($link)) {
                 continue;
             }
 
@@ -141,25 +151,65 @@ class Scanner
     }
 
     /**
-     * Apply needed joins to a query builder.
+     * Collect deduplicated relation names that `apply()` will left-join for `$item` (top-level, excluding sub-queries).
+     *
+     * @return list<string>
      */
-    public function apply(QueryBuilder $queryBuilder, Item $item): void
+    public function getJoinedRelationList(string $entityType, Item $item): array
     {
+        /** @var array<string, true> $links */
+        $links = [];
+
+        $this->collectJoinedRelationsFromItem($item, $entityType, $links);
+
+        return array_keys($links);
+    }
+
+    /**
+     * Apply needed joins to a query builder.
+     *
+     * @param ?callable(string, string): ?array<string|int, mixed> $joinConditionResolver
+     */
+    public function apply(
+        QueryBuilder $queryBuilder,
+        Item $item,
+        ?callable $joinConditionResolver = null,
+    ): void {
+
         $entityType = $queryBuilder->build()->getFrom();
 
         if (!$entityType) {
             throw new RuntimeException("No entity type.");
         }
 
-        $this->applyLeftJoinsFromItem($queryBuilder, $item, $entityType);
+        /** @var array<string, true> $processedLinks */
+        $processedLinks = [];
+
+        $this->applyLeftJoinsFromItem(
+            $queryBuilder,
+            $item,
+            $entityType,
+            $joinConditionResolver,
+            $processedLinks,
+        );
     }
 
-    private function applyLeftJoinsFromItem(QueryBuilder $queryBuilder, Item $item, string $entityType): void
-    {
+    /**
+     * @param ?callable(string, string): ?array<string|int, mixed> $joinConditionResolver
+     * @param array<string, true> $processedLinks
+     */
+    private function applyLeftJoinsFromItem(
+        QueryBuilder $queryBuilder,
+        Item $item,
+        string $entityType,
+        ?callable $joinConditionResolver,
+        array &$processedLinks,
+    ): void {
+
         $type = $item->getType();
         $value = $item->getValue();
 
-        if (in_array($type, $this->subQueryTypeList)) {
+        if (in_array($type, $this->subQueryTypeList) || in_array($type, $this->arrayTypeList, true)) {
             return;
         }
 
@@ -169,7 +219,13 @@ class Scanner
             }
 
             foreach ($value as $subItem) {
-                $this->applyLeftJoinsFromItem($queryBuilder, Item::fromRaw($subItem), $entityType);
+                $this->applyLeftJoinsFromItem(
+                    $queryBuilder,
+                    Item::fromRaw($subItem),
+                    $entityType,
+                    $joinConditionResolver,
+                    $processedLinks,
+                );
             }
 
             return;
@@ -181,7 +237,76 @@ class Scanner
             return;
         }
 
-        $this->applyLeftJoinsFromAttribute($queryBuilder, $attribute, $entityType);
+        $this->applyLeftJoinsFromAttribute(
+            $queryBuilder,
+            $attribute,
+            $entityType,
+            $joinConditionResolver,
+            $processedLinks,
+        );
+    }
+
+    /**
+     * @param array<string, true> $links
+     */
+    private function collectJoinedRelationsFromItem(Item $item, string $entityType, array &$links): void
+    {
+        $type = $item->getType();
+        $value = $item->getValue();
+
+        if (in_array($type, $this->subQueryTypeList) || in_array($type, $this->arrayTypeList, true)) {
+            return;
+        }
+
+        if (in_array($type, $this->nestingTypeList)) {
+            if (!is_array($value)) {
+                return;
+            }
+
+            foreach ($value as $subItem) {
+                $this->collectJoinedRelationsFromItem(Item::fromRaw($subItem), $entityType, $links);
+            }
+
+            return;
+        }
+
+        $attribute = $this->normalizeAttribute($item);
+
+        if (!$attribute) {
+            return;
+        }
+
+        $this->collectJoinedRelationsFromAttribute($attribute, $entityType, $links);
+    }
+
+    /**
+     * @param array<string, true> $links
+     */
+    private function collectJoinedRelationsFromAttribute(string $attribute, string $entityType, array &$links): void
+    {
+        if (str_contains($attribute, ':')) {
+            $argumentList = QueryComposerUtil::getAllAttributesFromComplexExpression($attribute);
+
+            foreach ($argumentList as $argument) {
+                if (str_contains($argument, ':')) {
+                    continue;
+                }
+
+                $link = $this->resolveLeafAttributeRelation($argument, $entityType);
+
+                if ($link !== null) {
+                    $links[$link] = true;
+                }
+            }
+
+            return;
+        }
+
+        $link = $this->resolveLeafAttributeRelation($attribute, $entityType);
+
+        if ($link !== null) {
+            $links[$link] = true;
+        }
     }
 
     private function normalizeAttribute(Item $item): ?string
@@ -192,17 +317,25 @@ class Scanner
             return null;
         }
 
+        $attribute = trim($attribute);
+
         if ($item->getType() === Type::EXPRESSION && str_ends_with($attribute, ':')) {
-            $attribute = substr($attribute, 0, -1);
+            $attribute = trim(substr($attribute, 0, -1));
         }
 
         return $attribute !== '' ? $attribute : null;
     }
 
+    /**
+     * @param ?callable(string, string): ?array<string|int, mixed> $joinConditionResolver
+     * @param array<string, true> $processedLinks
+     */
     private function applyLeftJoinsFromAttribute(
         QueryBuilder $queryBuilder,
         string $attribute,
-        string $entityType
+        string $entityType,
+        ?callable $joinConditionResolver,
+        array &$processedLinks,
     ): void {
 
         if (str_contains($attribute, ':')) {
@@ -213,30 +346,75 @@ class Scanner
                     continue;
                 }
 
-                $this->applyLeftJoinsFromLeafAttribute($queryBuilder, $argument, $entityType);
+                $this->applyLeftJoinsFromLeafAttribute(
+                    $queryBuilder,
+                    $argument,
+                    $entityType,
+                    $joinConditionResolver,
+                    $processedLinks,
+                );
             }
 
             return;
         }
 
-        $this->applyLeftJoinsFromLeafAttribute($queryBuilder, $attribute, $entityType);
+        $this->applyLeftJoinsFromLeafAttribute(
+            $queryBuilder,
+            $attribute,
+            $entityType,
+            $joinConditionResolver,
+            $processedLinks,
+        );
     }
 
+    /**
+     * @param ?callable(string, string): ?array<string|int, mixed> $joinConditionResolver
+     * @param array<string, true> $processedLinks
+     */
     private function applyLeftJoinsFromLeafAttribute(
         QueryBuilder $queryBuilder,
         string $attribute,
-        string $entityType
+        string $entityType,
+        ?callable $joinConditionResolver,
+        array &$processedLinks,
     ): void {
+
+        $link = $this->resolveLeafAttributeRelation($attribute, $entityType);
+
+        if ($link === null || isset($processedLinks[$link])) {
+            return;
+        }
+
+        $processedLinks[$link] = true;
+
+        if ($joinConditionResolver !== null) {
+            $conditions = $joinConditionResolver($entityType, $link);
+
+            if ($conditions !== null) {
+                $queryBuilder->leftJoin($link, null, $conditions);
+
+                return;
+            }
+        }
+
+        $queryBuilder->leftJoin($link);
+    }
+
+    private function resolveLeafAttributeRelation(string $attribute, string $entityType): ?string
+    {
+        $attribute = trim($attribute);
+
+        if ($attribute === '') {
+            return null;
+        }
+
         $seed = $this->getSeed($entityType);
 
         if (str_contains($attribute, '.')) {
             [$link,] = explode('.', $attribute);
+            $link = trim($link);
 
-            if ($seed->hasRelation($link)) {
-                $queryBuilder->leftJoin($link);
-            }
-
-            return;
+            return $link !== '' && $seed->hasRelation($link) ? $link : null;
         }
 
         $attributeType = $seed->getAttributeType($attribute);
@@ -244,10 +422,10 @@ class Scanner
         if ($attributeType === Entity::FOREIGN) {
             $relation = $this->getAttributeParam($seed, $attribute, AttributeParam::RELATION);
 
-            if ($relation) {
-                $queryBuilder->leftJoin($relation);
-            }
+            return is_string($relation) && $relation !== '' ? $relation : null;
         }
+
+        return null;
     }
 
     private function getSeed(string $entityType): Entity

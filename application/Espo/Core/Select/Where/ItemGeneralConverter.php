@@ -30,10 +30,13 @@
 namespace Espo\Core\Select\Where;
 
 use DateTimeZone;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\Di\InjectableFactorySetter;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Field\DateTime;
 use Espo\Core\Select\Where\Item\Data;
 use Espo\Core\Select\Where\Item\Type;
+use Espo\Core\Select\Where\ItemConverters\InCategory;
 use Espo\Core\Select\Helpers\RandomStringGenerator;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
@@ -58,8 +61,12 @@ use RuntimeException;
 /**
  * Converts a where item to a where clause (for ORM).
  */
-class ItemGeneralConverter implements ItemConverter
+class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
 {
+    use InjectableFactorySetter;
+
+    private bool $applyAccessControl = false;
+
     public function __construct(
         private string $entityType,
         private User $user,
@@ -71,7 +78,18 @@ class ItemGeneralConverter implements ItemConverter
         private Config $config,
         private Metadata $metadata,
         private Config\ApplicationConfig $applicationConfig,
+        private ?ForeignAccessControlProvider $foreignAccessControlProvider = null,
     ) {}
+
+    public function setApplyAccessControl(bool $applyAccessControl): void
+    {
+        $this->applyAccessControl = $applyAccessControl;
+    }
+
+    public function isApplyAccessControl(): bool
+    {
+        return $this->applyAccessControl;
+    }
 
     /**
      * @throws BadRequest
@@ -82,6 +100,10 @@ class ItemGeneralConverter implements ItemConverter
         $value = $item->getValue();
         $attribute = $item->getAttribute();
         $data = $item->getData();
+
+        if ($attribute !== null) {
+            $attribute = trim($attribute);
+        }
 
         if ($data instanceof Item\Data\DateTime) {
             return $this->convert(
@@ -105,6 +127,10 @@ class ItemGeneralConverter implements ItemConverter
                 $type,
                 $this->user
             );
+
+            if ($converter instanceof InCategory) {
+                $converter->setApplyAccessControl($this->applyAccessControl);
+            }
 
             return $converter->convert($queryBuilder, $item);
         }
@@ -353,6 +379,10 @@ class ItemGeneralConverter implements ItemConverter
 
         $converter = $this->itemConverterFactory->createForType($type, $this->entityType, $this->user);
 
+        if ($converter instanceof InCategory) {
+            $converter->setApplyAccessControl($this->applyAccessControl);
+        }
+
         return $converter->convert($queryBuilder, $item);
     }
 
@@ -407,7 +437,15 @@ class ItemGeneralConverter implements ItemConverter
 
         $whereClause = $this->convert($sqQueryBuilder, $whereItem)->getRaw();
 
-        $this->scanner->apply($sqQueryBuilder, $whereItem);
+        if ($this->applyAccessControl && !$this->user->isSystem()) {
+            $this->scanner->apply(
+                $sqQueryBuilder,
+                $whereItem,
+                fn (string $entityType, string $link): ?array => $this->resolveForeignJoinConditions($entityType, $link),
+            );
+        } else {
+            $this->scanner->apply($sqQueryBuilder, $whereItem);
+        }
 
         $rawParams = $sqQueryBuilder->build()->getRaw();
 
@@ -449,8 +487,15 @@ class ItemGeneralConverter implements ItemConverter
 
         $subQueryBuilder = SelectBuilder::create()
             ->from($this->entityType)
-            ->select(Attribute::ID)
-            ->leftJoin($link);
+            ->select(Attribute::ID);
+
+        $joinConditions = $this->resolveForeignJoinConditions($this->entityType, $link);
+
+        if ($joinConditions !== null) {
+            $subQueryBuilder->leftJoin($link, null, $joinConditions);
+        } else {
+            $subQueryBuilder->leftJoin($link);
+        }
 
         $alias = $link;
         $expr = "{$alias}Middle.$column";
@@ -514,6 +559,8 @@ class ItemGeneralConverter implements ItemConverter
                 $arrayAttribute = $entityDefs->getAttribute($attribute)->getParam(AttributeParam::FOREIGN);
             } else {
                 [$arrayLink, $arrayAttribute] = explode('.', $attribute);
+                $arrayLink = trim($arrayLink);
+                $arrayAttribute = trim($arrayAttribute);
             }
 
             if (!$arrayLink || !$arrayAttribute) {
@@ -524,7 +571,13 @@ class ItemGeneralConverter implements ItemConverter
             $arrayAlias = "{$arrayLink}ArrayFilter{$this->randomStringGenerator->generate()}";
             $idPart = "$arrayAlias.id";
 
-            $queryBuilder->leftJoin($arrayLink, $arrayAlias);
+            $joinConditions = $this->resolveForeignJoinConditions($this->entityType, $arrayLink);
+
+            if ($joinConditions !== null) {
+                $queryBuilder->leftJoin($arrayLink, $arrayAlias, $joinConditions);
+            } else {
+                $queryBuilder->leftJoin($arrayLink, $arrayAlias);
+            }
 
             // A sub-query is supposed to be used.
             /*
@@ -1392,6 +1445,17 @@ class ItemGeneralConverter implements ItemConverter
             // The foreign table is not joined as it would perform much slower.
             // Trade off is that if a foreign record is deleted but the middle table
             // is not yet deleted, it will give a non-actual result.
+            if ($this->applyAccessControl && !$this->user->isSystem()) {
+                $selectAttr = $defs->hasForeignKey() ? $defs->getForeignKey() : Attribute::ID;
+                $allowed = $this->resolveForeignAllowedIdSubQuery($defs->getForeignEntityType(), $selectAttr);
+
+                if ($allowed === false) {
+                    $conditions["$key="] = [];
+                } elseif ($allowed instanceof Select) {
+                    $conditions["$key=s"] = $allowed;
+                }
+            }
+
             $subQuery = SelectBuilder::create()
                 ->select(Attribute::ID)
                 ->from($this->entityType)
@@ -1408,10 +1472,19 @@ class ItemGeneralConverter implements ItemConverter
             $relationType == Entity::BELONGS_TO ||
             $relationType === Entity::HAS_CHILDREN
         ) {
-            $subQuery = SelectBuilder::create()
+            $joinConditions = $this->resolveForeignJoinConditions($this->entityType, $link);
+
+            $subQueryBuilder = SelectBuilder::create()
                 ->select(Attribute::ID)
-                ->from($this->entityType)
-                ->leftJoin($link, $alias)
+                ->from($this->entityType);
+
+            if ($joinConditions !== null) {
+                $subQueryBuilder->leftJoin($link, $alias, $joinConditions);
+            } else {
+                $subQueryBuilder->leftJoin($link, $alias);
+            }
+
+            $subQuery = $subQueryBuilder
                 ->where([$alias . '.id' => null])
                 ->build();
 
@@ -1450,6 +1523,17 @@ class ItemGeneralConverter implements ItemConverter
             // The foreign table is not joined as it would perform much slower.
             // Trade off is that if a foreign record is deleted but the middle table
             // is not yet deleted, it will give a non-actual result.
+            if ($this->applyAccessControl && !$this->user->isSystem()) {
+                $selectAttr = $defs->hasForeignKey() ? $defs->getForeignKey() : Attribute::ID;
+                $allowed = $this->resolveForeignAllowedIdSubQuery($defs->getForeignEntityType(), $selectAttr);
+
+                if ($allowed === false) {
+                    $conditions["$key="] = [];
+                } elseif ($allowed instanceof Select) {
+                    $conditions["$key=s"] = $allowed;
+                }
+            }
+
             $subQuery = SelectBuilder::create()
                 ->select(Attribute::ID)
                 ->from($this->entityType)
@@ -1466,10 +1550,19 @@ class ItemGeneralConverter implements ItemConverter
             $relationType == Entity::BELONGS_TO ||
             $relationType == Entity::HAS_CHILDREN
         ) {
-            $subQuery = SelectBuilder::create()
+            $joinConditions = $this->resolveForeignJoinConditions($this->entityType, $link);
+
+            $subQueryBuilder = SelectBuilder::create()
                 ->select(Attribute::ID)
-                ->from($this->entityType)
-                ->leftJoin($link, $alias)
+                ->from($this->entityType);
+
+            if ($joinConditions !== null) {
+                $subQueryBuilder->leftJoin($link, $alias, $joinConditions);
+            } else {
+                $subQueryBuilder->leftJoin($link, $alias);
+            }
+
+            $subQuery = $subQueryBuilder
                 ->where([$alias . '.id!=' => null])
                 ->build();
 
@@ -1754,5 +1847,55 @@ class ItemGeneralConverter implements ItemConverter
         }
 
         return $defaultAlias . '.' . Attribute::ID;
+    }
+
+    /**
+     * @return array<string|int, mixed>|null
+     */
+    private function resolveForeignJoinConditions(string $entityType, string $link): ?array
+    {
+        if (!$this->applyAccessControl || $this->user->isSystem()) {
+            return null;
+        }
+
+        $provider = $this->getForeignAccessControlProvider();
+
+        if ($provider === null) {
+            return [Attribute::ID . '=' => []];
+        }
+
+        return $provider->getJoinConditions($entityType, $link, $this->user);
+    }
+
+    private function resolveForeignAllowedIdSubQuery(
+        string $foreignEntityType,
+        string $selectAttribute = Attribute::ID,
+    ): Select|false|null {
+
+        if (!$this->applyAccessControl || $this->user->isSystem()) {
+            return null;
+        }
+
+        $provider = $this->getForeignAccessControlProvider();
+
+        if ($provider === null) {
+            return false;
+        }
+
+        return $provider->getAllowedIdSubQuery(
+            $foreignEntityType,
+            $this->user,
+            $selectAttribute
+        );
+    }
+
+    private function getForeignAccessControlProvider(): ?ForeignAccessControlProvider
+    {
+        if ($this->foreignAccessControlProvider === null && $this->injectableFactory !== null) {
+            $this->foreignAccessControlProvider = $this->injectableFactory
+                ->create(ForeignAccessControlProvider::class);
+        }
+
+        return $this->foreignAccessControlProvider;
     }
 }

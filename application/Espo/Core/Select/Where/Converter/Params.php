@@ -39,9 +39,11 @@ class Params
 {
     /**
      * @param bool $useSubQueryIfMany To use a sub-query if at least one has-many relation appears in a where clause.
+     * @param bool $applyAccessControl To enforce record-level READ ACL on foreign entities joined by where items.
      */
     public function __construct(
         readonly private bool $useSubQueryIfMany = false,
+        readonly private bool $applyAccessControl = false,
     ) {}
 
     /**
@@ -50,5 +52,13 @@ class Params
     public function useSubQueryIfMany(): bool
     {
         return $this->useSubQueryIfMany;
+    }
+
+    /**
+     * To enforce record-level READ ACL on foreign entities joined by where items.
+     */
+    public function applyAccessControl(): bool
+    {
+        return $this->applyAccessControl;
     }
 }

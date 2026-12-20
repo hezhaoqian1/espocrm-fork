@@ -29,8 +29,11 @@
 
 namespace Espo\Core\Select\Where;
 
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\Di\InjectableFactorySetter;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Select\Where\Item\Type;
+use Espo\Entities\User;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
 use Espo\ORM\Query\Part\Expression as Expr;
@@ -44,11 +47,15 @@ use RuntimeException;
 /**
  * Converts a search where (passed from front-end) to a where clause (for ORM).
  */
-class Converter
+class Converter implements InjectableFactoryAware
 {
+    use InjectableFactorySetter;
+
     public function __construct(
         private ItemConverter $itemConverter,
-        private Scanner $scanner
+        private Scanner $scanner,
+        private ?User $user = null,
+        private ?ForeignAccessControlProvider $foreignAccessControlProvider = null,
     ) {}
 
     /**
@@ -56,31 +63,115 @@ class Converter
      */
     public function convert(SelectBuilder $queryBuilder, Item $item, ?Converter\Params $params = null): WhereItem
     {
+        $applyAccessControl = $params?->applyAccessControl() ?? false;
+
         if ($params && $params->useSubQueryIfMany() && $this->hasRelatedMany($queryBuilder, $item)) {
-            return $this->convertSubQuery($queryBuilder, $item);
+            return $this->convertSubQuery($queryBuilder, $item, $applyAccessControl);
         }
 
-        $whereClause = [];
+        if ($applyAccessControl && $this->hasConflictingAccessControlledJoin($queryBuilder, $item)) {
+            return $this->convertSubQuery($queryBuilder, $item, true);
+        }
 
-        foreach ($this->itemToList($item) as $subItemRaw) {
-            try {
-                $subItem = Item::fromRaw($subItemRaw);
-            } catch (InvalidArgumentException $e) {
-                throw new BadRequest($e->getMessage());
+        $previousApplyAccessControl = null;
+
+        if ($this->itemConverter instanceof ItemGeneralConverter) {
+            $previousApplyAccessControl = $this->itemConverter->isApplyAccessControl();
+            $this->itemConverter->setApplyAccessControl($applyAccessControl);
+        }
+
+        try {
+            $whereClause = [];
+
+            foreach ($this->itemToList($item) as $subItemRaw) {
+                try {
+                    $subItem = Item::fromRaw($subItemRaw);
+                } catch (InvalidArgumentException $e) {
+                    throw new BadRequest($e->getMessage());
+                }
+
+                $part = $this->processItem($queryBuilder, $subItem);
+
+                if ($part === []) {
+                    continue;
+                }
+
+                $whereClause[] = $part;
             }
 
-            $part = $this->processItem($queryBuilder, $subItem);
+            if ($applyAccessControl && ($this->user === null || !$this->user->isSystem())) {
+                $this->scanner->apply(
+                    $queryBuilder,
+                    $item,
+                    fn (string $entityType, string $link): ?array => $this->resolveJoinConditions($entityType, $link),
+                );
+            } else {
+                $this->scanner->apply($queryBuilder, $item);
+            }
 
-            if ($part === []) {
+            return WhereClause::fromRaw($whereClause);
+        } finally {
+            if ($this->itemConverter instanceof ItemGeneralConverter && $previousApplyAccessControl !== null) {
+                $this->itemConverter->setApplyAccessControl($previousApplyAccessControl);
+            }
+        }
+    }
+
+    private function hasConflictingAccessControlledJoin(SelectBuilder $queryBuilder, Item $item): bool
+    {
+        if ($this->user !== null && $this->user->isSystem()) {
+            return false;
+        }
+
+        $entityType = $queryBuilder->build()->getFrom();
+
+        if (!$entityType) {
+            return false;
+        }
+
+        foreach ($this->scanner->getJoinedRelationList($entityType, $item) as $link) {
+            if (!$queryBuilder->hasJoinAlias($link)) {
                 continue;
             }
 
-            $whereClause[] = $part;
+            if ($this->resolveJoinConditions($entityType, $link) !== null) {
+                return true;
+            }
         }
 
-        $this->scanner->apply($queryBuilder, $item);
+        return false;
+    }
 
-        return WhereClause::fromRaw($whereClause);
+    /**
+     * @return array<string|int, mixed>|null
+     */
+    private function resolveJoinConditions(string $entityType, string $link): ?array
+    {
+        if ($this->user !== null && $this->user->isSystem()) {
+            return null;
+        }
+
+        if ($this->user === null) {
+            return [Attribute::ID . '=' => []];
+        }
+
+        $provider = $this->getForeignAccessControlProvider();
+
+        if ($provider === null) {
+            return [Attribute::ID . '=' => []];
+        }
+
+        return $provider->getJoinConditions($entityType, $link, $this->user);
+    }
+
+    private function getForeignAccessControlProvider(): ?ForeignAccessControlProvider
+    {
+        if ($this->foreignAccessControlProvider === null && $this->injectableFactory !== null) {
+            $this->foreignAccessControlProvider = $this->injectableFactory
+                ->create(ForeignAccessControlProvider::class);
+        }
+
+        return $this->foreignAccessControlProvider;
     }
 
     private function hasRelatedMany(SelectBuilder $queryBuilder, Item $item): bool
@@ -127,8 +218,12 @@ class Converter
     /**
      * @throws BadRequest
      */
-    private function convertSubQuery(SelectBuilder $queryBuilder, Item $item): Comparison
-    {
+    private function convertSubQuery(
+        SelectBuilder $queryBuilder,
+        Item $item,
+        bool $applyAccessControl = false,
+    ): Comparison {
+
         $entityType = $queryBuilder->build()->getFrom() ?? throw new RuntimeException();
 
         $subQueryBuilder = SelectBuilder::create()
@@ -136,7 +231,13 @@ class Converter
             ->select(Attribute::ID);
 
         $subQueryBuilder->where(
-            $this->convert($subQueryBuilder, $item)
+            $this->convert(
+                $subQueryBuilder,
+                $item,
+                $applyAccessControl
+                    ? new Converter\Params(useSubQueryIfMany: false, applyAccessControl: true)
+                    : null,
+            )
         );
 
         return Cond::in(

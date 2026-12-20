@@ -29,31 +29,52 @@
 
 namespace Espo\Core\Select\Where\ItemConverters;
 
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\Di\InjectableFactorySetter;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Select\Where\ForeignAccessControlProvider;
 use Espo\Core\Select\Where\Item;
 use Espo\Core\Select\Where\ItemConverter;
+use Espo\Entities\User;
 use Espo\ORM\Defs;
 use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
 use Espo\ORM\Query\Part\Expression as Expr;
 use Espo\ORM\Query\Part\WhereClause;
 use Espo\ORM\Query\Part\WhereItem as WhereClauseItem;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder as QueryBuilder;
 
 /**
  * @noinspection PhpUnused
  */
-class InCategory implements ItemConverter
+class InCategory implements ItemConverter, InjectableFactoryAware
 {
+    use InjectableFactorySetter;
+
+    private bool $applyAccessControl = true;
+
     public function __construct(
         private string $entityType,
-        private Defs $ormDefs
+        private Defs $ormDefs,
+        private ?User $user = null,
+        private ?ForeignAccessControlProvider $foreignAccessControlProvider = null,
     ) {}
+
+    public function setApplyAccessControl(bool $applyAccessControl): void
+    {
+        $this->applyAccessControl = $applyAccessControl;
+    }
 
     public function convert(QueryBuilder $queryBuilder, Item $item): WhereClauseItem
     {
         $link = $item->getAttribute();
         $value = $item->getValue();
+
+        if ($link !== null) {
+            $link = trim($link);
+        }
 
         if (!$link) {
             throw new BadRequest("No attribute.");
@@ -81,10 +102,20 @@ class InCategory implements ItemConverter
 
         $defs = $entityDefs->getRelation($link);
 
-        $path = lcfirst($defs->getForeignEntityType()) . 'Path';
+        $foreignEntityType = $defs->getForeignEntityType();
+        $path = lcfirst($foreignEntityType) . 'Path';
+        $allowedCategoryIds = $this->resolveAllowedCategoryIds($foreignEntityType);
 
         if ($defs->getType() === Entity::MANY_MANY) {
             $middle = ucfirst($defs->getRelationshipName());
+
+            $pathConditions = ["$path.descendorId:" => "m.{$defs->getForeignMidKey()}"];
+
+            if ($allowedCategoryIds === false) {
+                $pathConditions['descendorId='] = [];
+            } elseif ($allowedCategoryIds instanceof Select) {
+                $pathConditions['descendorId=s'] = $allowedCategoryIds;
+            }
 
             return Cond::in(
                 Expr::column('id'),
@@ -94,7 +125,7 @@ class InCategory implements ItemConverter
                     ->join(
                         ucfirst($path),
                         $path,
-                        ["$path.descendorId:" => "m.{$defs->getForeignMidKey()}"]
+                        $pathConditions
                     )
                     ->where(["$path.ascendorId" => $value])
                     ->build()
@@ -102,15 +133,52 @@ class InCategory implements ItemConverter
         }
 
         if ($defs->getType() === Entity::BELONGS_TO) {
+            $pathConditions = ["$path.descendorId:" => $defs->getKey()];
+
+            if ($allowedCategoryIds === false) {
+                $pathConditions['descendorId='] = [];
+            } elseif ($allowedCategoryIds instanceof Select) {
+                $pathConditions['descendorId=s'] = $allowedCategoryIds;
+            }
+
             $queryBuilder->join(
                 ucfirst($path),
                 $path,
-                ["$path.descendorId:" => $defs->getKey()]
+                $pathConditions
             );
 
             return WhereClause::fromRaw(["$path.ascendorId" => $value]);
         }
 
         throw new BadRequest("Not supported link '$link' in where item.");
+    }
+
+    private function resolveAllowedCategoryIds(string $foreignEntityType): Select|false|null
+    {
+        if (!$this->applyAccessControl || $this->user === null || $this->user->isSystem()) {
+            return null;
+        }
+
+        $provider = $this->getForeignAccessControlProvider();
+
+        if ($provider === null) {
+            return false;
+        }
+
+        return $provider->getAllowedIdSubQuery(
+            $foreignEntityType,
+            $this->user,
+            Attribute::ID
+        );
+    }
+
+    private function getForeignAccessControlProvider(): ?ForeignAccessControlProvider
+    {
+        if ($this->foreignAccessControlProvider === null && $this->injectableFactory !== null) {
+            $this->foreignAccessControlProvider = $this->injectableFactory
+                ->create(ForeignAccessControlProvider::class);
+        }
+
+        return $this->foreignAccessControlProvider;
     }
 }

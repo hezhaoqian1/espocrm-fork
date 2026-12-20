@@ -54,7 +54,10 @@ class Applier
 
         $converter = $this->converterFactory->create($this->entityType, $this->user);
 
-        $convertedParams = new Converter\Params(useSubQueryIfMany: true);
+        $convertedParams = new Converter\Params(
+            useSubQueryIfMany: true,
+            applyAccessControl: $params->applyPermissionCheck(),
+        );
 
         $queryBuilder->where(
             $converter->convert($queryBuilder, $whereItem, $convertedParams)

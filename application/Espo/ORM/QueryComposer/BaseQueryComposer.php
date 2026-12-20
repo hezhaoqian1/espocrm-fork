@@ -1963,12 +1963,14 @@ abstract class BaseQueryComposer implements QueryComposer
 
     /**
      * @param array<string, mixed>|null $params
+     * @param array<string|int, mixed> $conditions
      */
     protected function getBelongsToJoinItemPart(
         Entity $entity,
         string $relationName,
         ?string $alias = null,
-        ?array $params = null
+        ?array $params = null,
+        array $conditions = []
     ): ?string {
 
         $keySet = $this->helper->getRelationKeys($entity, $relationName);
@@ -2008,6 +2010,26 @@ abstract class BaseQueryComposer implements QueryComposer
             $deletedValuePart = $this->quote(false);
 
             $part .= " AND $deletedColumnPart = $deletedValuePart";
+        }
+
+        $conditionParts = [];
+
+        foreach ($conditions as $left => $right) {
+            $conditionPart = $this->buildJoinConditionStatement(
+                $entity,
+                $alias,
+                $left,
+                $right,
+                $params ?? []
+            );
+
+            if ($conditionPart !== '') {
+                $conditionParts[] = $conditionPart;
+            }
+        }
+
+        if (count($conditionParts)) {
+            $part .= " AND " . implode(" AND ", $conditionParts);
         }
 
         return $part;
@@ -3463,7 +3485,9 @@ abstract class BaseQueryComposer implements QueryComposer
                 return $sql;
 
             case Entity::BELONGS_TO:
-                return $prefixPart . $this->getBelongsToJoinItemPart($entity, $relationName, $alias, $params);
+                $joinPart = $this->getBelongsToJoinItemPart($entity, $relationName, $alias, $params, $conditions);
+
+                return $joinPart ? $prefixPart . $joinPart : '';
         }
 
         return '';
