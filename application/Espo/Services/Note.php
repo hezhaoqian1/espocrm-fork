@@ -49,8 +49,10 @@ use Espo\ORM\Collection as OrmCollection;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Select as SelectQuery;
 use Espo\ORM\Repository\RDBRelation;
+use Espo\Tools\Stream\RecordService\QueryHelper;
 use PDO;
 use stdClass;
 use Throwable;
@@ -70,6 +72,7 @@ class Note extends Record
     /** @var list<string> */
     private const array REQUIRED_ACL_ATTRIBUTES = [
         Attribute::ID,
+        'number',
         'type',
         'parentId',
         'parentType',
@@ -207,6 +210,9 @@ class Note extends Record
             throw new BadRequest($e->getMessage(), 400, $e);
         }
 
+        $queryHelper = $this->injectableFactory->createWithBinding(QueryHelper::class, $binding);
+        $queryHelper->applyNoteListSecurityGuards($baseQueryBuilder, $batchSearchParams);
+
         $baseQuery = $baseQueryBuilder->build();
         $hasIdOrder = false;
 
@@ -227,6 +233,9 @@ class Note extends Record
         if (!$hasIdOrder) {
             $baseQueryBuilder->order(Attribute::ID, 'ASC');
         }
+
+        $keysetConfig = $this->resolveKeysetPaginationConfig($baseQueryBuilder->build());
+        $canMemoizeParentedRead = $this->canMemoizeParentedReadCheck($user);
 
         $listLoadProcessor = $this->injectableFactory->createWithBinding(ListLoadProcessor::class, $binding);
         $loaderParams = new FieldLoaderParams();
@@ -251,7 +260,9 @@ class Note extends Record
             $offset,
             $maxSize,
             $disableCount,
-            $pgSnapshotState
+            $pgSnapshotState,
+            $keysetConfig,
+            $canMemoizeParentedRead,
         ): array {
             if ($usePgRepeatableRead) {
                 $this->setRepeatableReadForPostgres($pgSnapshotState);
@@ -264,14 +275,27 @@ class Note extends Record
             $pageItems = [];
             /** @var array<string, true> $seenIds */
             $seenIds = [];
+            /** @var array<string, bool> $parentedReadCache */
+            $parentedReadCache = [];
+            $useKeyset = $keysetConfig !== null;
+            /** @var int|string|null $cursorNumber */
+            $cursorNumber = null;
+            /** @var ?string $cursorId */
+            $cursorId = null;
 
             while (true) {
-                $batchQuery = (clone $baseQueryBuilder)
-                    ->limit($scanOffset, self::ACL_FIND_BATCH_SIZE)
-                    ->build();
+                $batchBuilder = clone $baseQueryBuilder;
+
+                if ($useKeyset && $cursorId !== null && $keysetConfig !== null) {
+                    $this->applyKeysetCursorWhere($batchBuilder, $keysetConfig, $cursorNumber, $cursorId);
+                    $batchQuery = $batchBuilder->limit(0, self::ACL_FIND_BATCH_SIZE)->build();
+                } else {
+                    $batchQuery = $batchBuilder->limit($scanOffset, self::ACL_FIND_BATCH_SIZE)->build();
+                }
 
                 $batch = $fetchBatch($batchQuery);
                 $fetchedInBatch = 0;
+                $lastEntity = null;
 
                 foreach ($batch as $entity) {
                     $fetchedInBatch++;
@@ -279,6 +303,8 @@ class Note extends Record
                     if (!$entity instanceof NoteEntity) {
                         continue;
                     }
+
+                    $lastEntity = $entity;
 
                     if ($entity->hasId()) {
                         $entityId = $entity->getId();
@@ -290,7 +316,7 @@ class Note extends Record
                         $seenIds[$entityId] = true;
                     }
 
-                    if (!$acl->checkEntityRead($entity)) {
+                    if (!$this->isNoteReadable($acl, $entity, $canMemoizeParentedRead, $parentedReadCache)) {
                         continue;
                     }
 
@@ -314,6 +340,27 @@ class Note extends Record
                 }
 
                 $scanOffset += self::ACL_FIND_BATCH_SIZE;
+
+                if ($useKeyset && $keysetConfig !== null && $lastEntity instanceof NoteEntity && $lastEntity->hasId()) {
+                    $nextId = $lastEntity->getId();
+
+                    if ($keysetConfig['mode'] === 'number_id') {
+                        $rawNumber = $lastEntity->get('number');
+
+                        if ($nextId !== '' && (is_int($rawNumber) || (is_string($rawNumber) && ctype_digit($rawNumber)))) {
+                            $cursorNumber = $rawNumber;
+                            $cursorId = $nextId;
+                        } else {
+                            $useKeyset = false;
+                        }
+                    } elseif ($nextId !== '') {
+                        $cursorId = $nextId;
+                    } else {
+                        $useKeyset = false;
+                    }
+                } else {
+                    $useKeyset = false;
+                }
             }
 
             return [
@@ -397,6 +444,155 @@ class Note extends Record
         }
 
         return RecordCollection::create($collection, $readableCount);
+    }
+
+    /**
+     * @return ?array{mode: 'number_id'|'id', numberDir: string, idDir: string}
+     */
+    private function resolveKeysetPaginationConfig(SelectQuery $query): ?array
+    {
+        if ($query->getGroup() !== [] || $query->isDistinct()) {
+            return null;
+        }
+
+        $orderList = $query->getOrder();
+
+        if (count($orderList) === 1) {
+            $expr = $this->normalizeNoteOrderExpr($orderList[0]->getExpression()->getValue());
+
+            if ($expr === Attribute::ID) {
+                return [
+                    'mode' => 'id',
+                    'numberDir' => Order::ASC,
+                    'idDir' => $orderList[0]->getDirection(),
+                ];
+            }
+
+            return null;
+        }
+
+        if (count($orderList) === 2) {
+            $first = $this->normalizeNoteOrderExpr($orderList[0]->getExpression()->getValue());
+            $second = $this->normalizeNoteOrderExpr($orderList[1]->getExpression()->getValue());
+
+            if ($first === 'number' && $second === Attribute::ID) {
+                return [
+                    'mode' => 'number_id',
+                    'numberDir' => $orderList[0]->getDirection(),
+                    'idDir' => $orderList[1]->getDirection(),
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    private function normalizeNoteOrderExpr(string $expr): string
+    {
+        if (str_starts_with($expr, 'note.')) {
+            return substr($expr, 5);
+        }
+
+        if (str_starts_with($expr, $this->entityType . '.')) {
+            return substr($expr, strlen($this->entityType) + 1);
+        }
+
+        return $expr;
+    }
+
+    /**
+     * @param array{mode: 'number_id'|'id', numberDir: string, idDir: string} $config
+     */
+    private function applyKeysetCursorWhere(
+        \Espo\ORM\Query\SelectBuilder $builder,
+        array $config,
+        int|string|null $cursorNumber,
+        string $cursorId,
+    ): void {
+        $idOp = $config['idDir'] === Order::DESC ? '<' : '>';
+
+        if ($config['mode'] === 'id') {
+            $builder->where([Attribute::ID . $idOp => $cursorId]);
+
+            return;
+        }
+
+        if ($cursorNumber === null) {
+            return;
+        }
+
+        $numOp = $config['numberDir'] === Order::DESC ? '<' : '>';
+
+        $builder->where([
+            'OR' => [
+                ['number' . $numOp => $cursorNumber],
+                [
+                    'AND' => [
+                        'number=' => $cursorNumber,
+                        Attribute::ID . $idOp => $cursorId,
+                    ],
+                ],
+            ],
+        ]);
+    }
+
+    private function canMemoizeParentedReadCheck(User $user): bool
+    {
+        $checkerKey = $user->isPortal() ? 'portalAccessCheckerClassName' : 'accessCheckerClassName';
+        $customChecker = $this->metadata->get(['aclDefs', NoteEntity::ENTITY_TYPE, $checkerKey]);
+
+        return !is_string($customChecker) ||
+            $customChecker === '' ||
+            $customChecker === \Espo\Classes\Acl\Note\AccessChecker::class ||
+            $customChecker === \Espo\Classes\AclPortal\Note\AccessChecker::class;
+    }
+
+    /**
+     * @param array<string, bool> $parentedReadCache
+     */
+    private function isNoteReadable(
+        Acl $acl,
+        NoteEntity $entity,
+        bool $canMemoizeParentedRead,
+        array &$parentedReadCache,
+    ): bool {
+        if ($canMemoizeParentedRead) {
+            $parentType = $entity->getParentType();
+            $parentId = $entity->getParentId();
+
+            if (
+                is_string($parentType) &&
+                $parentType !== '' &&
+                is_string($parentId) &&
+                $parentId !== ''
+            ) {
+                $rawEmailId = $entity->getData()->emailId ?? null;
+                $dataEmailId = is_string($rawEmailId) && $rawEmailId !== '' ? $rawEmailId : null;
+                $cacheKey = json_encode([
+                    $entity->getType(),
+                    $parentType,
+                    $parentId,
+                    $entity->getRelatedType(),
+                    $entity->getRelatedId(),
+                    $entity->isInternal(),
+                    $dataEmailId,
+                    $entity->getCreatedById(),
+                ]);
+
+                if (is_string($cacheKey)) {
+                    if (array_key_exists($cacheKey, $parentedReadCache)) {
+                        return $parentedReadCache[$cacheKey];
+                    }
+
+                    $allowed = $acl->checkEntityRead($entity);
+                    $parentedReadCache[$cacheKey] = $allowed;
+
+                    return $allowed;
+                }
+            }
+        }
+
+        return $acl->checkEntityRead($entity);
     }
 
     private function setRepeatableReadForMysql(): void

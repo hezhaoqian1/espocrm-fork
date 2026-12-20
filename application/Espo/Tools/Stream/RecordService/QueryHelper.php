@@ -147,15 +147,124 @@ class QueryHelper implements
                 ->order([]);
         }
 
+        $this->applyWhereAndTextSecurityGuards($builder, $searchParams, false, false);
+
+        return $builder;
+    }
+
+    /**
+     * Apply Note-specific blind-oracle security guards (data/superParent/Email-body/
+     * Email-from/createdBy/modifiedBy/users/teams/portals/attachments) to an already-built
+     * Note list SelectBuilder (used by Services\Note::find() and findRelated()).
+     *
+     * @throws BadRequest
+     * @throws Forbidden
+     */
+    public function applyNoteListSecurityGuards(SelectBuilder $builder, SearchParams $searchParams): void
+    {
+        $orderBy = $searchParams->getOrderBy();
+
+        if (is_string($orderBy) && $orderBy !== '') {
+            $normalizedOrderBy = (string) preg_replace('/^note\./i', '', trim($orderBy));
+
+            if (
+                in_array(
+                    $normalizedOrderBy,
+                    [Note::FIELD_DATA, 'superParent', 'superParentId', 'superParentType', 'superParentName'],
+                    true
+                ) ||
+                str_starts_with($normalizedOrderBy, Note::FIELD_DATA . '.') ||
+                str_starts_with($normalizedOrderBy, 'superParent.')
+            ) {
+                throw new Forbidden("Not allowed '$orderBy' attribute in orderBy.");
+            }
+
+            if (
+                in_array($normalizedOrderBy, ['createdBy', 'createdById', 'createdByName', 'createdByGender'], true) ||
+                str_starts_with($normalizedOrderBy, 'createdBy.')
+            ) {
+                $orderCreatedByAttrs = [$normalizedOrderBy];
+
+                if ($normalizedOrderBy === 'createdBy') {
+                    $orderCreatedByAttrs[] = 'createdByName';
+                }
+
+                $this->checkUserLinkWhereFieldAccess($orderCreatedByAttrs, 'createdBy');
+
+                if (!$this->isCurrentUserSuperAdmin() || !$this->canReadEmailFromField()) {
+                    throw new Forbidden("Forbidden orderBy '$orderBy' under restricted User or Email.from access.");
+                }
+            }
+
+            if (
+                in_array($normalizedOrderBy, ['modifiedBy', 'modifiedById', 'modifiedByName'], true) ||
+                str_starts_with($normalizedOrderBy, 'modifiedBy.')
+            ) {
+                $orderModifiedByAttrs = [$normalizedOrderBy];
+
+                if ($normalizedOrderBy === 'modifiedBy') {
+                    $orderModifiedByAttrs[] = 'modifiedByName';
+                }
+
+                $this->checkUserLinkWhereFieldAccess($orderModifiedByAttrs, 'modifiedBy');
+
+                if (!$this->isCurrentUserSuperAdmin()) {
+                    throw new Forbidden("Forbidden orderBy '$orderBy' under restricted User access.");
+                }
+            }
+        }
+
+        $this->checkWhere($searchParams->getWhere());
+        $this->applyWhereAndTextSecurityGuards($builder, $searchParams, true, true);
+    }
+
+    /**
+     * @throws BadRequest
+     * @throws Forbidden
+     */
+    private function applyWhereAndTextSecurityGuards(
+        SelectBuilder $builder,
+        SearchParams $searchParams,
+        bool $allowOwnLevelEmail,
+        bool $blockSuperParent,
+    ): void {
+        $where = $searchParams->getWhere();
+        $textFilter = $searchParams->getTextFilter();
+        $orderBy = $searchParams->getOrderBy();
+        $normalizedOrderBy = is_string($orderBy)
+            ? (string) preg_replace('/^note\./i', '', trim($orderBy))
+            : null;
+
         if (
-            !$this->canReadEmailBody() &&
+            $blockSuperParent &&
+            $where &&
+            $this->whereReferencesAnyAttribute(
+                $where,
+                ['superParent', 'superParentId', 'superParentType', 'superParentName'],
+                ['superParent.'],
+            )
+        ) {
+            throw new Forbidden("Not allowed 'superParent' attribute in where.");
+        }
+
+        $canReadEmailBody = $allowOwnLevelEmail
+            ? $this->canReadEmailBodyField()
+            : $this->canReadEmailBody();
+
+        if (
+            !$canReadEmailBody &&
             (
                 ($textFilter !== null && $textFilter !== '') ||
-                ($where && $this->whereReferencesAnyAttribute($where, [Note::FIELD_POST]))
+                ($where && $this->whereReferencesAnyAttribute($where, [Note::FIELD_POST])) ||
+                $normalizedOrderBy === Note::FIELD_POST
             )
         ) {
             $builder->where($this->buildExcludeEmailNoteTypesWhere());
         }
+
+        $canReadEmailFrom = $allowOwnLevelEmail
+            ? $this->canReadEmailFromField()
+            : $this->canReadEmailFrom();
 
         if ($where) {
             $createdByAttrs = $this->collectMatchingAttributes(
@@ -176,7 +285,7 @@ class QueryHelper implements
                     allowTopLevelNullAndNotEquals: true,
                 );
 
-                if (!$this->canReadEmailFrom() || !$this->canReadAllUsers()) {
+                if (!$canReadEmailFrom || !$this->canReadAllUsers()) {
                     $builder->where($this->buildExcludeEmailNoteTypesWhere());
                 }
 
@@ -366,13 +475,17 @@ class QueryHelper implements
                     ['attachments.createdBy.'],
                 );
 
-                if (!$this->canReadEmailFrom() || !$this->canReadAllUsers()) {
+                if (!$canReadEmailFrom || !$this->canReadAllUsers()) {
                     $builder->where($this->buildExcludeEmailNoteTypesWhere());
                 }
 
                 $this->applyAttachmentAuthorAclGuard($builder);
             }
         }
+
+        $canReadEmailAttachments = $allowOwnLevelEmail
+            ? $this->canReadEmailAttachmentsField()
+            : $this->canReadEmailAttachments();
 
         if (
             $where &&
@@ -381,12 +494,10 @@ class QueryHelper implements
                 ['attachments', 'attachmentsIds', 'attachmentsNames', 'attachmentsTypes'],
                 ['attachments.'],
             ) &&
-            !$this->canReadEmailAttachments()
+            !$canReadEmailAttachments
         ) {
             $builder->where($this->buildExcludeEmailNoteTypesWhere());
         }
-
-        return $builder;
     }
 
     /**
@@ -1370,6 +1481,13 @@ class QueryHelper implements
 
     private function canReadEmailBody(): bool
     {
+        return $this->canReadEmailBodyField() &&
+            $this->acl !== null &&
+            $this->acl->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL;
+    }
+
+    private function canReadEmailBodyField(): bool
+    {
         if (!$this->acl) {
             return false;
         }
@@ -1379,10 +1497,6 @@ class QueryHelper implements
                 return false;
             }
         } catch (AclNotImplemented) {
-            return false;
-        }
-
-        if ($this->acl->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL) {
             return false;
         }
 
@@ -3006,6 +3120,13 @@ class QueryHelper implements
 
     private function canReadEmailAttachments(): bool
     {
+        return $this->canReadEmailAttachmentsField() &&
+            $this->acl !== null &&
+            $this->acl->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL;
+    }
+
+    private function canReadEmailAttachmentsField(): bool
+    {
         if (!$this->acl) {
             return false;
         }
@@ -3015,10 +3136,6 @@ class QueryHelper implements
                 return false;
             }
         } catch (AclNotImplemented) {
-            return false;
-        }
-
-        if ($this->acl->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL) {
             return false;
         }
 

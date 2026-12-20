@@ -85,25 +85,38 @@ class BeforeCreate implements SaveHook
         }
 
         $targetType = $entity->getTargetType();
+        $hasParent =
+            is_string($entity->getParentType()) &&
+            $entity->getParentType() !== '' &&
+            is_string($entity->getParentId()) &&
+            $entity->getParentId() !== '';
 
         $entity->clear(Note::FIELD_IS_PINNED);
         $entity->clear('isGlobal');
 
+        if ($hasParent) {
+            $this->clearLinkMultiple($entity, 'users');
+            $this->clearLinkMultiple($entity, 'teams');
+            $this->clearLinkMultiple($entity, 'portals');
+
+            return;
+        }
+
         switch ($targetType) {
             case Note::TARGET_ALL:
 
-                $entity->clear('usersIds');
-                $entity->clear('teamsIds');
-                $entity->clear('portalsIds');
+                $this->clearLinkMultiple($entity, 'users');
+                $this->clearLinkMultiple($entity, 'teams');
+                $this->clearLinkMultiple($entity, 'portals');
                 $entity->set('isGlobal', true);
 
                 break;
 
             case Note::TARGET_SELF:
 
-                $entity->clear('usersIds');
-                $entity->clear('teamsIds');
-                $entity->clear('portalsIds');
+                $this->clearLinkMultiple($entity, 'users');
+                $this->clearLinkMultiple($entity, 'teams');
+                $this->clearLinkMultiple($entity, 'portals');
                 $entity->setUsersIds([$this->user->getId()]);
                 $entity->set('isForSelf', true);
 
@@ -111,25 +124,40 @@ class BeforeCreate implements SaveHook
 
             case Note::TARGET_USERS:
 
-                $entity->clear('teamsIds');
-                $entity->clear('portalsIds');
+                $this->clearLinkMultiple($entity, 'teams');
+                $this->clearLinkMultiple($entity, 'portals');
 
                 break;
 
             case Note::TARGET_TEAMS:
 
-                $entity->clear('usersIds');
-                $entity->clear('portalsIds');
+                $this->clearLinkMultiple($entity, 'users');
+                $this->clearLinkMultiple($entity, 'portals');
 
                 break;
 
             case Note::TARGET_PORTALS:
 
-                $entity->clear('usersIds');
-                $entity->clear('teamsIds');
+                $this->clearLinkMultiple($entity, 'users');
+                $this->clearLinkMultiple($entity, 'teams');
+
+                break;
+
+            default:
+
+                $this->clearLinkMultiple($entity, 'users');
+                $this->clearLinkMultiple($entity, 'teams');
+                $this->clearLinkMultiple($entity, 'portals');
 
                 break;
         }
+    }
+
+    private function clearLinkMultiple(Note $entity, string $link): void
+    {
+        $entity->clear($link . 'Ids');
+        $entity->clear($link . 'Names');
+        $entity->clear($link . 'Columns');
     }
 
     /**

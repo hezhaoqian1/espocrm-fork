@@ -59,6 +59,10 @@ class AssignmentCheck implements SaveHook
         $targetType = $entity->getTargetType();
 
         if (!$targetType) {
+            if ($this->hasAnyTargetLinks($entity)) {
+                throw new Forbidden('Not permitted to set target links without targetType.');
+            }
+
             return;
         }
 
@@ -229,6 +233,29 @@ class AssignmentCheck implements SaveHook
                 throw new Forbidden('Not permitted to post to portal users.');
             }
         }
+    }
+
+    private function hasAnyTargetLinks(Note $entity): bool
+    {
+        foreach (['users', Field::TEAMS, 'portals'] as $link) {
+            foreach ($entity->getLinkMultipleIdList($link) as $id) {
+                if ($id !== '') {
+                    return true;
+                }
+            }
+
+            $columns = $entity->get($link . 'Columns');
+
+            if (is_object($columns) && get_object_vars($columns) !== []) {
+                return true;
+            }
+
+            if (is_array($columns) && $columns !== []) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function getUserRepository(): UserRepository

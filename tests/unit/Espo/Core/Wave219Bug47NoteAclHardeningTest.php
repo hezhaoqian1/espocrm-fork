@@ -81,6 +81,7 @@ use Espo\Tools\Export\Processor;
 use Espo\Tools\Export\Processor\Params as ProcessorParams;
 use Espo\Tools\Export\ProcessorFactory;
 use Espo\Tools\Export\ProcessorParamsHandlerFactory;
+use Espo\Tools\Stream\RecordService\QueryHelper;
 use GuzzleHttp\Psr7\Utils;
 use PDO;
 use PHPUnit\Framework\TestCase;
@@ -195,6 +196,7 @@ class Wave219Bug47NoteAclHardeningTest extends TestCase
         $listLoadProcessor->expects($this->once())->method('process')->with($readableNote, $this->anything());
 
         $filterProvider = $this->createMock(FilterProvider::class);
+        $queryHelper = $this->createMock(QueryHelper::class);
 
         $injectableFactory = $this->createMock(InjectableFactory::class);
         $injectableFactory->method('createWithBinding')->willReturnCallback(
@@ -202,6 +204,7 @@ class Wave219Bug47NoteAclHardeningTest extends TestCase
                 SelectBuilderFactory::class => $selectBuilderFactory,
                 ListLoadProcessor::class => $listLoadProcessor,
                 FilterProvider::class => $filterProvider,
+                QueryHelper::class => $queryHelper,
                 default => throw new \LogicException("Unexpected class: $class"),
             }
         );

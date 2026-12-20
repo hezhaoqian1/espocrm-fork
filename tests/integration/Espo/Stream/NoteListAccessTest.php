@@ -34,26 +34,33 @@ use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Portal\Acl\Table as PortalTable;
+use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Record\CreateParams;
+use Espo\Core\Record\FindParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Entities\Attachment;
+use Espo\Entities\Export as ExportEntity;
 use Espo\Entities\Note;
 use Espo\Entities\Portal;
 use Espo\Entities\Role;
+use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Export\Factory as ExportFactory;
+use Espo\Tools\Export\Jobs\Process as ExportProcessJob;
 use Espo\Tools\Export\Params as ExportParams;
 use Espo\Tools\Export\Service as ExportService;
 use Espo\Tools\Export\ServiceParams as ExportServiceParams;
+use RuntimeException;
 use tests\integration\Core\BaseTestCase;
 
 class NoteListAccessTest extends BaseTestCase
@@ -378,5 +385,195 @@ class NoteListAccessTest extends BaseTestCase
         );
 
         $this->setApplication($app);
+    }
+
+    /**
+     * Wave #221 end-to-end real-DB regression covering QA [13:45] Wave #219 red-team:
+     * 1. Blind where/orderBy on Note.data and superParentId/superParentType throws Forbidden.
+     * 2. POST /api/v1/Note with targetType=null and injected portalsIds/teamsIds/usersIds throws Forbidden.
+     * 3. Team::findLinked('notes') filters unreadable notes; regular admin hides super-admin self-post;
+     *    pagination offset/maxSize/noTotal works accurately; Export\Jobs\Process rejects Note export.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testNoteListBlindOraclesTargetLinkInjectionTeamLinkedRegularAdminAndIdleExport(): void
+    {
+        $em = $this->getEntityManager();
+
+        $team = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'Wave221 Team']);
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [Field::NAME => 'Wave221 Portal']);
+        $secretAccount = $em->createEntity(Account::ENTITY_TYPE, [Field::NAME => 'Wave221 Secret Account']);
+
+        $superAdmin = $this->createUser([
+            User::FIELD_USER_NAME => 'w221-super-admin',
+            'lastName' => 'Super',
+            User::FIELD_TYPE => User::TYPE_SUPER_ADMIN,
+        ]);
+        $regularAdmin = $this->createUser([
+            User::FIELD_USER_NAME => 'w221-reg-admin',
+            'lastName' => 'RegAdmin',
+            User::FIELD_TYPE => User::TYPE_ADMIN,
+        ]);
+
+        $staff = $this->createUser([
+            User::FIELD_USER_NAME => 'w221-staff',
+            'lastName' => 'Staff',
+            'teamsIds' => [$team->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                Account::ENTITY_TYPE => false,
+                Team::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+            'messagePermission' => Table::LEVEL_NO,
+            'portalPermission' => Table::LEVEL_NO,
+            'exportPermission' => Table::LEVEL_YES,
+        ]);
+
+        $ownCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'W221 Own Case',
+            'assignedUserId' => $staff->getId(),
+            'accountId' => $secretAccount->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $secretCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'W221 Secret Case',
+            'assignedUserId' => $superAdmin->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $note1 = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $note1->setParent($ownCase);
+        $note1->set('superParentType', Account::ENTITY_TYPE);
+        $note1->set('superParentId', $secretAccount->getId());
+        $note1->setType(Note::TYPE_POST);
+        $note1->setPost('W221-NOTE-1');
+        $em->saveEntity($note1, [SaveOption::CREATED_BY_ID => $staff->getId(), SaveOption::SILENT => true]);
+
+        $note2 = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $note2->setParent($ownCase);
+        $note2->setType(Note::TYPE_POST);
+        $note2->setPost('W221-NOTE-2');
+        $em->saveEntity($note2, [SaveOption::CREATED_BY_ID => $staff->getId(), SaveOption::SILENT => true]);
+
+        $secretCaseNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $secretCaseNote->setParent($secretCase);
+        $secretCaseNote->setType(Note::TYPE_POST);
+        $secretCaseNote->setPost('W221-SECRET-CASE-NOTE');
+        $em->saveEntity($secretCaseNote, [SaveOption::CREATED_BY_ID => $staff->getId(), SaveOption::SILENT => true]);
+
+        // Link both ownCase note and secretCase note to $team via note_team.
+        $em->getRDBRepositoryByClass(Team::class)->getRelation($team, 'notes')->relate($note1);
+        $em->getRDBRepositoryByClass(Team::class)->getRelation($team, 'notes')->relate($secretCaseNote);
+
+        // Super-admin private self-post (must NOT be visible to regular admin).
+        $superSelfNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $superSelfNote->setType(Note::TYPE_POST);
+        $superSelfNote->set('targetType', Note::TARGET_SELF);
+        $superSelfNote->setPost('W221-SUPER-ADMIN-SECRET');
+        $em->saveEntity($superSelfNote, [SaveOption::CREATED_BY_ID => $superAdmin->getId(), SaveOption::SILENT => true]);
+
+        // 1. Staff blind where/orderBy on data & superParentId must throw Forbidden.
+        $this->authenticate('w221-staff');
+        $sc = $this->getContainer()->getByClass(ServiceContainer::class);
+        $noteService = $sc->getByClass(Note::class);
+
+        foreach ([
+            SearchParams::create()->withWhere(WhereItem::fromRaw(['type' => 'contains', 'attribute' => 'data', 'value' => 'amount'])),
+            SearchParams::create()->withWhere(WhereItem::fromRaw(['type' => 'equals', 'attribute' => 'superParentId', 'value' => $secretAccount->getId()])),
+            SearchParams::create()->withOrderBy('data'),
+            SearchParams::create()->withOrderBy('superParentId'),
+            SearchParams::create()->withOrderBy('createdById'),
+            SearchParams::create()->withOrderBy('modifiedById'),
+        ] as $idx => $badParams) {
+            $blocked = false;
+            try {
+                $noteService->find($badParams);
+            } catch (Forbidden) {
+                $blocked = true;
+            }
+            $this->assertTrue($blocked, "Wave #221 HIGH-1: Blind oracle query #$idx must throw Forbidden.");
+        }
+
+        // 2. Staff POST /Note with targetType=null and injected portalsIds/teamsIds/usersIds must throw Forbidden.
+        foreach ([
+            ['portalsIds' => [$portal->getId()]],
+            ['teamsIds' => [$team->getId()]],
+            ['usersIds' => [$superAdmin->getId()]],
+        ] as $injected) {
+            $blocked = false;
+            try {
+                $noteService->create(
+                    (object) array_merge([
+                        'type' => Note::TYPE_POST,
+                        'parentType' => CaseObj::ENTITY_TYPE,
+                        'parentId' => $ownCase->getId(),
+                        'post' => 'Injected link attempt',
+                    ], $injected),
+                    CreateParams::create()
+                );
+            } catch (Forbidden) {
+                $blocked = true;
+            }
+            $this->assertTrue($blocked, 'Wave #221 HIGH-2: Parented Note with injected target links must throw Forbidden.');
+        }
+
+        // 3. Pagination (offset=1, maxSize=1, noTotal=true -> TOTAL_HAS_NO_MORE; offset=0, maxSize=1, noTotal=true -> TOTAL_HAS_MORE).
+        $page1 = $noteService->find(SearchParams::create()->withOffset(0)->withMaxSize(1), FindParams::create()->withNoTotal());
+        $this->assertCount(1, iterator_to_array($page1->getCollection()));
+        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $page1->getTotal());
+
+        $page2 = $noteService->find(SearchParams::create()->withOffset(1)->withMaxSize(1), FindParams::create()->withNoTotal());
+        $this->assertCount(1, iterator_to_array($page2->getCollection()));
+        $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $page2->getTotal());
+
+        // 4. Reverse relation GET /Team/{id}/notes filters out $secretCaseNote.
+        $teamService = $sc->getByClass(Team::class);
+        $teamNotes = $teamService->findLinked($team->getId(), 'notes', SearchParams::create());
+        $teamNoteIds = array_map(static fn ($n): string => $n->getId(), iterator_to_array($teamNotes->getCollection()));
+        $this->assertSame([$note1->getId()], $teamNoteIds);
+        $this->assertSame(1, $teamNotes->getTotal());
+
+        // 5. Regular admin Note::find() hides super-admin private self-post and rejects orderBy=createdByName.
+        $this->authenticate('w221-reg-admin');
+        $regAdminNoteService = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(Note::class);
+        $regAdminNotes = $regAdminNoteService->find(SearchParams::create());
+        $regAdminIds = array_map(static fn (Note $n): string => $n->getId(), iterator_to_array($regAdminNotes->getCollection()));
+        $this->assertNotContains($superSelfNote->getId(), $regAdminIds);
+
+        $regAdminOrderBlocked = false;
+        try {
+            $regAdminNoteService->find(SearchParams::create()->withOrderBy('createdByName'));
+        } catch (Forbidden) {
+            $regAdminOrderBlocked = true;
+        }
+        $this->assertTrue($regAdminOrderBlocked, 'Wave #221 R1 Blocker: Regular admin orderBy=createdByName must throw Forbidden.');
+
+        // 6. Async Export\Jobs\Process rejects Note export (exportDisabled=true).
+        $this->authenticate(null);
+        $emSys = $this->getEntityManager();
+        /** @var ExportEntity $exportEntity */
+        $exportEntity = $emSys->getRDBRepositoryByClass(ExportEntity::class)->getNew();
+        $exportEntity->set([
+            'params' => base64_encode(serialize(ExportParams::create(Note::ENTITY_TYPE)->withFieldList(['post'])->withFormat('csv'))),
+            'status' => ExportEntity::STATUS_PENDING,
+        ]);
+        $emSys->saveEntity($exportEntity, [SaveOption::CREATED_BY_ID => $staff->getId()]);
+
+        $exportJob = $this->getInjectableFactory()->create(ExportProcessJob::class);
+        $jobFailed = false;
+        try {
+            $exportJob->run(JobData::create()->withTargetId($exportEntity->getId()));
+        } catch (RuntimeException) {
+            $jobFailed = true;
+        }
+        $this->assertTrue($jobFailed, 'Wave #221: Export\\Jobs\\Process must reject Note export via exportDisabled=true.');
+        $reloadedExport = $emSys->getRDBRepositoryByClass(ExportEntity::class)->getById($exportEntity->getId());
+        $this->assertNotNull($reloadedExport);
+        $this->assertSame(ExportEntity::STATUS_FAILED, $reloadedExport->getStatus());
     }
 }

@@ -297,6 +297,14 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
      */
     public function checkEntityEdit(User $user, Entity $entity, ScopeData $data): bool
     {
+        $hydrated = $this->hydrateNoteForAcl($entity, true);
+
+        if ($hydrated === null) {
+            return false;
+        }
+
+        $entity = $hydrated;
+
         if (!$this->defaultAccessChecker->checkEntityEdit($user, $entity, $data)) {
             return false;
         }
@@ -338,6 +346,14 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
      */
     public function checkEntityDelete(User $user, Entity $entity, ScopeData $data): bool
     {
+        $hydrated = $this->hydrateNoteForAcl($entity, true);
+
+        if ($hydrated === null) {
+            return false;
+        }
+
+        $entity = $hydrated;
+
         if (!$this->defaultAccessChecker->checkEntityDelete($user, $entity, $data)) {
             return false;
         }
@@ -374,7 +390,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         return true;
     }
 
-    private function hydrateNoteForAcl(Note $entity): ?Note
+    private function hydrateNoteForAcl(Note $entity, bool $forModify = false): ?Note
     {
         if (
             !$entity->isPartiallyLoaded() ||
@@ -384,7 +400,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return $entity;
         }
 
-        foreach ([
+        $requiredAttrs = [
             'type',
             'parentId',
             'parentType',
@@ -395,7 +411,13 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             'targetType',
             'isGlobal',
             'data',
-        ] as $attr) {
+        ];
+
+        if ($forModify) {
+            $requiredAttrs[] = Field::CREATED_AT;
+        }
+
+        foreach ($requiredAttrs as $attr) {
             if (!$entity->hasLoadedAttribute($attr)) {
                 $loaded = $this->entityManager->getEntityById(Note::ENTITY_TYPE, $entity->getId());
 

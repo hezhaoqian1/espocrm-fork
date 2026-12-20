@@ -411,6 +411,14 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return $this->canRegularAdminModifyNote($user, $entity, $data);
         }
 
+        $hydrated = $this->hydrateNoteForAcl($entity, true);
+
+        if ($hydrated === null) {
+            return false;
+        }
+
+        $entity = $hydrated;
+
         if (!$this->defaultAccessChecker->checkEntityEdit($user, $entity, $data)) {
             return false;
         }
@@ -460,6 +468,14 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return $this->canRegularAdminModifyNote($user, $entity, $data);
         }
 
+        $hydrated = $this->hydrateNoteForAcl($entity, true);
+
+        if ($hydrated === null) {
+            return false;
+        }
+
+        $entity = $hydrated;
+
         if (!$this->defaultAccessChecker->checkEntityDelete($user, $entity, $data)) {
             return false;
         }
@@ -498,23 +514,29 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
 
     private function canRegularAdminModifyNote(User $user, Note $entity, ScopeData $data): bool
     {
-        $hydrated = $entity;
+        $hydrated = $this->hydrateNoteForAcl($entity, true);
+
+        if ($hydrated === null) {
+            return false;
+        }
 
         if (
             (
-                !$entity->has(Note::FIELD_TYPE) ||
-                !$entity->has('targetType') ||
-                !$entity->has('parentId') ||
-                !$entity->has('parentType') ||
-                !$entity->has('relatedId') ||
-                !$entity->has('relatedType') ||
-                !$entity->has('data') ||
-                !$entity->has('createdById')
+                !$hydrated->has(Note::FIELD_TYPE) ||
+                !$hydrated->has('targetType') ||
+                !$hydrated->has('parentId') ||
+                !$hydrated->has('parentType') ||
+                !$hydrated->has('relatedId') ||
+                !$hydrated->has('relatedType') ||
+                !$hydrated->has('isInternal') ||
+                !$hydrated->has('isGlobal') ||
+                !$hydrated->has('data') ||
+                !$hydrated->has('createdById')
             ) &&
-            $entity->hasId() &&
-            $entity->getId() !== ''
+            $hydrated->hasId() &&
+            $hydrated->getId() !== ''
         ) {
-            $loaded = $this->entityManager->getEntityById(Note::ENTITY_TYPE, $entity->getId());
+            $loaded = $this->entityManager->getEntityById(Note::ENTITY_TYPE, $hydrated->getId());
 
             if (!$loaded instanceof Note) {
                 return false;
@@ -647,7 +669,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         return array_map('strval', array_keys($idMap));
     }
 
-    private function hydrateNoteForAcl(Note $entity): ?Note
+    private function hydrateNoteForAcl(Note $entity, bool $forModify = false): ?Note
     {
         if (
             !$entity->isPartiallyLoaded() ||
@@ -657,7 +679,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return $entity;
         }
 
-        foreach ([
+        $requiredAttrs = [
             'type',
             'parentId',
             'parentType',
@@ -668,7 +690,13 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             'targetType',
             'isGlobal',
             'data',
-        ] as $attr) {
+        ];
+
+        if ($forModify) {
+            $requiredAttrs[] = Field::CREATED_AT;
+        }
+
+        foreach ($requiredAttrs as $attr) {
             if (!$entity->hasLoadedAttribute($attr)) {
                 $loaded = $this->entityManager->getEntityById(Note::ENTITY_TYPE, $entity->getId());
 
