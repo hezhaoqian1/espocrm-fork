@@ -226,6 +226,7 @@ class Wave214ImportEmlHardeningTest extends TestCase
     {
         $user = $this->createMock(User::class);
         $user->method('getId')->willReturn('u-attacker');
+        $user->method('isActive')->willReturn(true);
 
         $secretEmail = $this->createMock(Email::class);
         $secretEmail->method('getId')->willReturn('email-secret-999');
@@ -280,6 +281,8 @@ class Wave214ImportEmlHardeningTest extends TestCase
         }
 
         $att = $this->createMock(Attachment::class);
+        $att->method('getRole')->willReturn(Attachment::ROLE_ATTACHMENT);
+        $att->method('getRelatedType')->willReturn('ImportEml');
 
         // 1. Unreadable duplicate MUST throw Conflict WITHOUT leaking duplicate ID or #Email/view/<id>!
         $caughtSecret = null;
@@ -517,6 +520,7 @@ class Wave214ImportEmlHardeningTest extends TestCase
 
         $user = $this->createMock(User::class);
         $user->method('getId')->willReturn('u-attacker');
+        $user->method('isActive')->willReturn(true);
 
         $secretReplied = $this->createMock(Email::class);
         $secretReplied->method('getId')->willReturn('email-replied-secret');

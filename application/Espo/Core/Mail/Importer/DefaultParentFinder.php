@@ -219,7 +219,7 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
     {
         if (
             $acl->checkScope(Contact::ENTITY_TYPE, Table::ACTION_READ) &&
-            $acl->checkField(Contact::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ)
+            $this->isEmailAddressFieldAllowed($acl, Contact::ENTITY_TYPE)
         ) {
             $lastId = null;
 
@@ -251,7 +251,7 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
                         !$this->config->get('b2cMode') &&
                         $this->isEntityTypeAllowed(Account::ENTITY_TYPE) &&
                         $acl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ) &&
-                        $acl->checkField(Contact::ENTITY_TYPE, 'account', Table::ACTION_READ)
+                        $this->isLinkFieldAllowed($acl, Contact::ENTITY_TYPE, 'account', Table::ACTION_READ)
                     ) {
                         $contactAccount = $contact->getAccount();
 
@@ -281,7 +281,7 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
         if (
             $this->isEntityTypeAllowed(Account::ENTITY_TYPE) &&
             $acl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ) &&
-            $acl->checkField(Account::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ)
+            $this->isEmailAddressFieldAllowed($acl, Account::ENTITY_TYPE)
         ) {
             $lastId = null;
 
@@ -319,7 +319,7 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
         if (
             $this->isEntityTypeAllowed(Lead::ENTITY_TYPE) &&
             $acl->checkScope(Lead::ENTITY_TYPE, Table::ACTION_READ) &&
-            $acl->checkField(Lead::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ)
+            $this->isEmailAddressFieldAllowed($acl, Lead::ENTITY_TYPE)
         ) {
             $lastId = null;
 
@@ -365,7 +365,7 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
                 foreach ($entityTypeList as $entityType) {
                     if (
                         !$acl->checkScope($entityType, Table::ACTION_READ) ||
-                        !$acl->checkField($entityType, 'emailAddress', Table::ACTION_READ)
+                        !$this->isEmailAddressFieldAllowed($acl, $entityType)
                     ) {
                         continue;
                     }
@@ -431,7 +431,8 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
             $acl !== null &&
             (
                 !$acl->checkEntityRead($replied) ||
-                !$acl->checkField(Email::ENTITY_TYPE, Field::PARENT, Table::ACTION_READ)
+                !$this->isLinkFieldAllowed($acl, Email::ENTITY_TYPE, 'replied', Table::ACTION_READ) ||
+                !$this->isLinkFieldAllowed($acl, Email::ENTITY_TYPE, Field::PARENT, Table::ACTION_READ)
             )
         ) {
             return null;
@@ -544,7 +545,7 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
 
     private function getFromLead(Lead $lead, ?Acl $acl = null): ?Entity
     {
-        if ($acl !== null && !$acl->checkField(Lead::ENTITY_TYPE, 'status', Table::ACTION_READ)) {
+        if ($acl !== null && !$this->isFieldAllowed($acl, Lead::ENTITY_TYPE, 'status', Table::ACTION_READ)) {
             return null;
         }
 
@@ -552,7 +553,7 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
             return null;
         }
 
-        if ($acl === null || $acl->checkField(Lead::ENTITY_TYPE, 'createdAccount', Table::ACTION_READ)) {
+        if ($acl === null || $this->isLinkFieldAllowed($acl, Lead::ENTITY_TYPE, 'createdAccount', Table::ACTION_READ)) {
             $createdAccount = $lead->getCreatedAccount();
 
             if ($createdAccount !== null) {
@@ -573,7 +574,7 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
 
         if (
             $this->config->get('b2cMode') &&
-            ($acl === null || $acl->checkField(Lead::ENTITY_TYPE, 'createdContact', Table::ACTION_READ))
+            ($acl === null || $this->isLinkFieldAllowed($acl, Lead::ENTITY_TYPE, 'createdContact', Table::ACTION_READ))
         ) {
             $createdContact = $lead->getCreatedContact();
 
@@ -594,5 +595,68 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
         }
 
         return null;
+    }
+
+    private function isEmailAddressFieldAllowed(Acl $acl, string $scope): bool
+    {
+        if (!$this->isFieldAllowed($acl, $scope, 'emailAddress', Table::ACTION_READ)) {
+            return false;
+        }
+
+        if (in_array('emailAddresses', $acl->getScopeForbiddenLinkList($scope, Table::ACTION_READ), true)) {
+            return false;
+        }
+
+        return !in_array('emailAddressData', $acl->getScopeForbiddenAttributeList($scope, Table::ACTION_READ), true);
+    }
+
+    /**
+     * @param Table::ACTION_READ|Table::ACTION_EDIT $action
+     */
+    private function isFieldAllowed(Acl $acl, string $scope, string $field, string $action): bool
+    {
+        if (!$acl->checkField($scope, $field, $action)) {
+            return false;
+        }
+
+        if (in_array($field, $acl->getScopeForbiddenFieldList($scope, $action), true)) {
+            return false;
+        }
+
+        return !in_array($field, $acl->getScopeForbiddenAttributeList($scope, $action), true);
+    }
+
+    /**
+     * @param Table::ACTION_READ|Table::ACTION_EDIT $action
+     */
+    private function isLinkFieldAllowed(Acl $acl, string $scope, string $field, string $action): bool
+    {
+        if (!$acl->checkField($scope, $field, $action)) {
+            return false;
+        }
+
+        if (
+            in_array($field, $acl->getScopeForbiddenFieldList($scope, $action), true) ||
+            in_array($field, $acl->getScopeForbiddenLinkList($scope, $action), true)
+        ) {
+            return false;
+        }
+
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList($scope, $action);
+
+        foreach ([
+            $field,
+            $field . 'Id',
+            $field . 'Ids',
+            $field . 'Type',
+            $field . 'Name',
+            $field . 'Names',
+        ] as $attr) {
+            if (in_array($attr, $forbiddenAttrs, true)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

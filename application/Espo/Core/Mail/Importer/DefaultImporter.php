@@ -279,7 +279,7 @@ class DefaultImporter implements Importer, AclManagerAware
                         $importingUserAcl === null ||
                         !$this->isParentEntityTypeAllowed($parentFound->getEntityType()) ||
                         !$importingUserAcl->checkEntityRead($parentFound) ||
-                        !$importingUserAcl->checkField(Email::ENTITY_TYPE, Field::PARENT, Table::ACTION_EDIT)
+                        !$this->isLinkFieldAllowed($importingUserAcl, Email::ENTITY_TYPE, Field::PARENT, Table::ACTION_EDIT)
                     )
                 ) {
                     $parentFound = null;
@@ -345,7 +345,7 @@ class DefaultImporter implements Importer, AclManagerAware
 
         if ($duplicate) {
             try {
-                $this->copyAttributesToDuplicate($email, $duplicate);
+                $this->copyAttributesToDuplicate($email, $duplicate, $inlineAttachmentList);
                 $this->getEmailRepository()->fillAccount($duplicate, $importingUser !== null, $importingUserAcl);
 
                 $this->processDuplicate($duplicate, $data, $email->getGroupFolder()?->getId());
@@ -433,9 +433,20 @@ class DefaultImporter implements Importer, AclManagerAware
         return $email;
     }
 
-    private function copyAttributesToDuplicate(Email $email, Email $duplicate): void
-    {
-        $duplicate->setMultiple([
+    /**
+     * @param Attachment[] $ephemeralInlineAttachments
+     */
+    private function copyAttributesToDuplicate(
+        Email $email,
+        Email $duplicate,
+        array $ephemeralInlineAttachments = [],
+    ): void {
+        $duplicateBody = $duplicate->get('body');
+        $duplicateBodyPlain = $duplicate->get('bodyPlain');
+        $hasDuplicateBody = is_string($duplicateBody) && $duplicateBody !== '';
+        $hasDuplicateBodyPlain = is_string($duplicateBodyPlain) && $duplicateBodyPlain !== '';
+
+        $values = [
             'from' => $email->get('from'),
             'to' => $email->get('to'),
             'cc' => $email->get('cc'),
@@ -443,15 +454,55 @@ class DefaultImporter implements Importer, AclManagerAware
             'replyTo' => $email->get('replyTo'),
             'name' => $email->get(Field::NAME),
             'dateSent' => $email->get('dateSent'),
-            'body' => $email->get('body'),
-            'bodyPlain' => $email->get('bodyPlain'),
             'parentType' => $email->get('parentType'),
             'parentId' => $email->get('parentId'),
-            'isHtml' => $email->get('isHtml'),
             'messageId' => $email->get('messageId'),
             'fromString' => $email->get('fromString'),
             'replyToString' => $email->get('replyToString'),
-        ]);
+        ];
+
+        if (!$hasDuplicateBody) {
+            $body = $email->get('body');
+
+            if (is_string($body) && $body !== '' && $ephemeralInlineAttachments !== []) {
+                $ephemeralMap = [];
+
+                foreach ($ephemeralInlineAttachments as $attachment) {
+                    if ($attachment->hasId()) {
+                        $ephemeralMap[strtolower($attachment->getId())] = true;
+                    }
+                }
+
+                if ($ephemeralMap !== []) {
+                    $body = InlineAttachmentUtil::neutralizeEncoded($body);
+
+                    $body = InlineAttachmentUtil::replace(
+                        $body,
+                        static function (string $id) use ($ephemeralMap): ?string {
+                            if (isset($ephemeralMap[strtolower($id)])) {
+                                /** @noinspection SpellCheckingInspection */
+                                return "?entryPoint=%61ttachment&id=$id";
+                            }
+
+                            return null;
+                        },
+                        onlyQuoted: false
+                    );
+                }
+            }
+
+            $values['body'] = $body;
+        }
+
+        if (!$hasDuplicateBodyPlain) {
+            $values['bodyPlain'] = $email->get('bodyPlain');
+        }
+
+        if (!$hasDuplicateBody && !$hasDuplicateBodyPlain) {
+            $values['isHtml'] = $email->get('isHtml');
+        }
+
+        $duplicate->setMultiple($values);
     }
 
     private function processEmailWithParent(
@@ -489,8 +540,8 @@ class DefaultImporter implements Importer, AclManagerAware
         if ($importingUser !== null) {
             if (
                 $importingUserAcl === null ||
-                !$importingUserAcl->checkField(Email::ENTITY_TYPE, Field::TEAMS, Table::ACTION_EDIT) ||
-                !$importingUserAcl->checkField($parentType, Field::TEAMS, Table::ACTION_READ)
+                !$this->isLinkFieldAllowed($importingUserAcl, Email::ENTITY_TYPE, Field::TEAMS, Table::ACTION_EDIT) ||
+                !$this->isLinkFieldAllowed($importingUserAcl, $parentType, Field::TEAMS, Table::ACTION_READ)
             ) {
                 return;
             }
@@ -505,6 +556,56 @@ class DefaultImporter implements Importer, AclManagerAware
 
             $email->addTeamId($parentTeamId);
         }
+    }
+
+    /**
+     * @param Table::ACTION_READ|Table::ACTION_EDIT $action
+     */
+    private function isFieldAllowed(Acl $acl, string $scope, string $field, string $action): bool
+    {
+        if (!$acl->checkField($scope, $field, $action)) {
+            return false;
+        }
+
+        if (in_array($field, $acl->getScopeForbiddenFieldList($scope, $action), true)) {
+            return false;
+        }
+
+        return !in_array($field, $acl->getScopeForbiddenAttributeList($scope, $action), true);
+    }
+
+    /**
+     * @param Table::ACTION_READ|Table::ACTION_EDIT $action
+     */
+    private function isLinkFieldAllowed(Acl $acl, string $scope, string $field, string $action): bool
+    {
+        if (!$acl->checkField($scope, $field, $action)) {
+            return false;
+        }
+
+        if (
+            in_array($field, $acl->getScopeForbiddenFieldList($scope, $action), true) ||
+            in_array($field, $acl->getScopeForbiddenLinkList($scope, $action), true)
+        ) {
+            return false;
+        }
+
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList($scope, $action);
+
+        foreach ([
+            $field,
+            $field . 'Id',
+            $field . 'Ids',
+            $field . 'Type',
+            $field . 'Name',
+            $field . 'Names',
+        ] as $attr) {
+            if (in_array($attr, $forbiddenAttrs, true)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function isParentEntityTypeAllowed(string $entityType): bool
@@ -979,8 +1080,8 @@ class DefaultImporter implements Importer, AclManagerAware
             if (
                 $importingUserAcl === null ||
                 !$importingUserAcl->checkScope(Email::ENTITY_TYPE, Table::ACTION_READ) ||
-                !$importingUserAcl->checkField(Email::ENTITY_TYPE, 'replied', Table::ACTION_EDIT) ||
-                !$importingUserAcl->checkField(Email::ENTITY_TYPE, 'messageId', Table::ACTION_READ)
+                !$this->isLinkFieldAllowed($importingUserAcl, Email::ENTITY_TYPE, 'replied', Table::ACTION_EDIT) ||
+                !$this->isFieldAllowed($importingUserAcl, Email::ENTITY_TYPE, 'messageId', Table::ACTION_READ)
             ) {
                 return;
             }
@@ -1016,8 +1117,8 @@ class DefaultImporter implements Importer, AclManagerAware
 
         $canCopyTeams = $importingUser === null || (
             $importingUserAcl !== null &&
-            $importingUserAcl->checkField(Email::ENTITY_TYPE, Field::TEAMS, Table::ACTION_EDIT) &&
-            $importingUserAcl->checkField(Email::ENTITY_TYPE, Field::TEAMS, Table::ACTION_READ)
+            $this->isLinkFieldAllowed($importingUserAcl, Email::ENTITY_TYPE, Field::TEAMS, Table::ACTION_EDIT) &&
+            $this->isLinkFieldAllowed($importingUserAcl, Email::ENTITY_TYPE, Field::TEAMS, Table::ACTION_READ)
         );
 
         if (!$canCopyTeams) {

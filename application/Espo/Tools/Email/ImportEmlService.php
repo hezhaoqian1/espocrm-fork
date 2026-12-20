@@ -45,11 +45,16 @@ use Espo\Core\Mail\Parsers\MailMimeParser;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\User;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Exceptions\DeadlockException;
 use RuntimeException;
+use Throwable;
 
 class ImportEmlService implements AclManagerAware
 {
+    private const string IMPORT_EML_RELATED_TYPE = 'ImportEml';
+
     private ?AclManager $aclManager = null;
 
     public function __construct(
@@ -81,7 +86,7 @@ class ImportEmlService implements AclManagerAware
             $user !== null &&
             is_string($userId) &&
             $userId !== '' &&
-            $user->getId() !== $userId
+            $this->tryGetEntityId($user) !== $userId
         ) {
             throw new Forbidden('User mismatch.');
         }
@@ -98,10 +103,14 @@ class ImportEmlService implements AclManagerAware
             $effectiveUser = $loadedUser;
         }
 
+        $userAcl = null;
+
         if ($effectiveUser !== null) {
+            $effectiveUser = $this->hydrateUserForAcl($effectiveUser);
+
             if (
                 $effectiveUser->isPortal() ||
-                ($effectiveUser->has('isActive') && !$effectiveUser->isActive()) ||
+                !$effectiveUser->isActive() ||
                 $this->aclManager === null
             ) {
                 throw new Forbidden('User is not allowed to import EML.');
@@ -110,17 +119,33 @@ class ImportEmlService implements AclManagerAware
             $userAcl = $this->aclManager->createUserAcl($effectiveUser);
 
             if (
-                !$userAcl->checkScope('ImportEml') ||
+                !$userAcl->checkScope(self::IMPORT_EML_RELATED_TYPE) ||
                 !$userAcl->checkScope('Import') ||
                 !$userAcl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE)
             ) {
                 throw new Forbidden('User is not allowed to import EML.');
             }
 
+            $attachment = $this->hydrateAttachmentForAcl($attachment);
+
             if (
                 $attachment->isBeingUploaded() ||
                 !$userAcl->checkEntityRead($attachment) ||
                 !$userAcl->checkEntityDelete($attachment)
+            ) {
+                throw new Forbidden('User is not allowed to import this attachment.');
+            }
+
+            $parentType = $attachment->getParentType();
+            $parentId = $attachment->getParentId();
+            $relatedId = $attachment->getRelatedId();
+
+            if (
+                $attachment->getRole() !== Attachment::ROLE_ATTACHMENT ||
+                $attachment->getRelatedType() !== self::IMPORT_EML_RELATED_TYPE ||
+                ($parentType !== null && $parentType !== '') ||
+                ($parentId !== null && $parentId !== '') ||
+                ($relatedId !== null && $relatedId !== '')
             ) {
                 throw new Forbidden('User is not allowed to import this attachment.');
             }
@@ -157,14 +182,160 @@ class ImportEmlService implements AclManagerAware
         }
 
         if ($userId && !in_array($userId, $email->getUsers()->getIdList(), true)) {
-            $this->entityManager->getRDBRepositoryByClass(Email::class)
-                ->getRelation($email, 'users')
-                ->relateById($userId);
+            $canRelateUser = $effectiveUser === null ||
+                $email->get('createdById') === $effectiveUser->getId() ||
+                ($userAcl !== null && $userAcl->checkEntityEdit($email));
+
+            if ($canRelateUser) {
+                $this->entityManager->getRDBRepositoryByClass(Email::class)
+                    ->getRelation($email, 'users')
+                    ->relateById($userId);
+            }
         }
 
-        $this->entityManager->removeEntity($attachment);
+        $this->removeSourceAttachmentBestEffort($attachment);
 
         return $email;
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function hydrateUserForAcl(User $user): User
+    {
+        $id = $this->tryGetEntityId($user);
+
+        if ($id === null) {
+            return $user;
+        }
+
+        $requiredAttributes = ['isActive', 'type'];
+        $isPartial = $user->isPartiallyLoaded();
+        $missing = false;
+
+        foreach ($requiredAttributes as $attribute) {
+            if ($isPartial) {
+                if (!$user->hasLoadedAttribute($attribute) || !$user->hasLoadedFetchedAttribute($attribute)) {
+                    $missing = true;
+
+                    break;
+                }
+            } elseif (!$user->has($attribute)) {
+                $missing = true;
+
+                break;
+            }
+        }
+
+        if (!$missing) {
+            return $user;
+        }
+
+        $loaded = $this->entityManager->getEntityById(User::ENTITY_TYPE, $id);
+
+        if (!$loaded instanceof User) {
+            throw new Forbidden('User not found.');
+        }
+
+        $scopes = $user->getScopes();
+
+        if ($scopes !== null) {
+            $loaded->setScopes($scopes);
+        }
+
+        if ($user->isImpersonated()) {
+            $loaded->setIsImpersonated(true);
+        }
+
+        return $loaded;
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function hydrateAttachmentForAcl(Attachment $attachment): Attachment
+    {
+        $id = $this->tryGetEntityId($attachment);
+
+        if ($id === null) {
+            return $attachment;
+        }
+
+        $requiredAttributes = [
+            'isBeingUploaded',
+            'role',
+            'parentType',
+            'parentId',
+            'relatedType',
+            'relatedId',
+            'createdById',
+        ];
+        $isPartial = $attachment->isPartiallyLoaded();
+        $missing = false;
+
+        foreach ($requiredAttributes as $attribute) {
+            if ($isPartial) {
+                if (!$attachment->hasLoadedAttribute($attribute) || !$attachment->hasLoadedFetchedAttribute($attribute)) {
+                    $missing = true;
+
+                    break;
+                }
+            } elseif (!$attachment->has($attribute)) {
+                $missing = true;
+
+                break;
+            }
+        }
+
+        if (!$missing) {
+            return $attachment;
+        }
+
+        $loaded = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $id);
+
+        if (!$loaded instanceof Attachment) {
+            throw new Forbidden('Attachment not found.');
+        }
+
+        return $loaded;
+    }
+
+    private function tryGetEntityId(Entity $entity): ?string
+    {
+        if (!$entity->hasId()) {
+            return null;
+        }
+
+        try {
+            $id = $entity->getId();
+        } catch (RuntimeException) {
+            return null;
+        }
+
+        return $id !== '' ? $id : null;
+    }
+
+    private function removeSourceAttachmentBestEffort(Attachment $attachment): void
+    {
+        $txManager = $this->entityManager->getTransactionManager();
+        $inTx = $txManager->isStarted();
+
+        try {
+            if ($inTx) {
+                $txManager->run(function () use ($attachment): void {
+                    $this->entityManager->removeEntity($attachment);
+                });
+            } else {
+                $this->entityManager->removeEntity($attachment);
+            }
+        } catch (DeadlockException $e) {
+            if ($inTx) {
+                throw $e;
+            }
+        } catch (Throwable) {
+            // Best-effort cleanup after the imported Email has already been persisted;
+            // avoid surfacing transient storage/cleanup errors that trigger 409 retry lockouts.
+        }
     }
 
     /**
