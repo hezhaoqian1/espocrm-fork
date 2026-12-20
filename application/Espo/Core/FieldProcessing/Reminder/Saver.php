@@ -73,7 +73,17 @@ class Saver implements SaverInterface
         $dateAttribute = $this->getDateAttribute($entityType);
 
         if ($this->toRemove($entity)) {
-            $this->deleteAll($entity);
+            if (!$entity->isNew()) {
+                $this->deleteAll($entity);
+            }
+
+            return;
+        }
+
+        if ($this->isIgnoredStatus($entity)) {
+            if (!$entity->isNew() && $this->toProcess($entity, $dateAttribute)) {
+                $this->deleteAll($entity);
+            }
 
             return;
         }
@@ -87,7 +97,7 @@ class Saver implements SaverInterface
         $onlyRemindersFieldChanged = $this->onlyRemindersFieldChanged($entity, $dateAttribute);
 
         if ($onlyRemindersFieldChanged) {
-            $userIdList = $this->getUserIdList($entity);
+            $userIdList = $this->getUserIdList($entity, $params);
 
             if (!in_array($this->user->getId(), $userIdList, true)) {
                 return;
@@ -116,7 +126,7 @@ class Saver implements SaverInterface
         /** @var list<string> $userIdList */
         $userIdList = [];
 
-        foreach ($this->getUserIdList($entity) as $rawId) {
+        foreach ($this->getUserIdList($entity, $params) as $rawId) {
             /** @var mixed $rawId */
             if (is_string($rawId) && $rawId !== '' && !in_array($rawId, $userIdList, true)) {
                 $userIdList[] = $rawId;
@@ -133,13 +143,16 @@ class Saver implements SaverInterface
             [];
 
         $previousUserIdMap = $canPreserveExisting ?
-            $this->getPreviousUserIdMap($entity, $existingReminderMap) :
+            $this->getPreviousUserIdMap($entity, $existingReminderMap, $params) :
             [];
 
         $isDateChanged = $entity->isAttributeChanged($dateAttribute);
-        $isRemindersExplicitlyChanged =
+        $isRemindersExplicitlyWritten =
             $entity->has('reminders') &&
-            ($entity->isNew() || $entity->isAttributeChanged('reminders'));
+            $entity->isAttributeWritten('reminders');
+        $isRemindersExplicitlyChanged =
+            $isRemindersExplicitlyWritten ||
+            ($entity->has('reminders') && ($entity->isNew() || $entity->isAttributeChanged('reminders')));
 
         if ($canPreserveExisting && !$isDateChanged) {
             if (!$startString || $userIdList === []) {
@@ -154,8 +167,11 @@ class Saver implements SaverInterface
 
             foreach ($userIdList as $userId) {
                 $isExistingUser = isset($previousUserIdMap[$userId]);
+                $shouldOverwriteCurrentUser = $isExistingUser
+                    ? ($entity->has('reminders') && $entity->isAttributeChanged('reminders'))
+                    : $isRemindersExplicitlyChanged;
 
-                if ($userId === $this->user->getId() && $isRemindersExplicitlyChanged) {
+                if ($userId === $this->user->getId() && $shouldOverwriteCurrentUser) {
                     $this->deleteAllForUser($entity);
                     $this->createReminders($this->getReminderList($entity, $typeList), $entity, $userId, $start);
 
@@ -185,9 +201,12 @@ class Saver implements SaverInterface
 
         foreach ($userIdList as $userId) {
             $isExistingUser = $canPreserveExisting && isset($previousUserIdMap[$userId]);
+            $shouldOverwriteCurrentUser = $isExistingUser
+                ? ($entity->has('reminders') && $entity->isAttributeChanged('reminders'))
+                : $isRemindersExplicitlyChanged;
 
             if ($userId === $this->user->getId()) {
-                if ($isRemindersExplicitlyChanged) {
+                if ($shouldOverwriteCurrentUser) {
                     $reminderList = $this->getReminderList($entity, $typeList);
                 } elseif ($isExistingUser) {
                     $reminderList = $existingReminderMap[$userId] ?? [];
@@ -222,6 +241,7 @@ class Saver implements SaverInterface
                 'entityId' => $entity->getId(),
             ])
             ->order('seconds')
+            ->order('type')
             ->find();
 
         foreach ($collection as $reminder) {
@@ -236,7 +256,10 @@ class Saver implements SaverInterface
 
             if ($rawSeconds === null) {
                 $seconds = 0;
-            } elseif (is_int($rawSeconds) || (is_string($rawSeconds) && preg_match('/^-?\d+$/', $rawSeconds) === 1)) {
+            } elseif (
+                (is_int($rawSeconds) && $rawSeconds >= 0) ||
+                (is_string($rawSeconds) && preg_match('/^\d+$/', $rawSeconds) === 1)
+            ) {
                 $seconds = (int) $rawSeconds;
             } else {
                 continue;
@@ -263,7 +286,7 @@ class Saver implements SaverInterface
      * @param array<string, array{seconds: int, type: string}[]> $existingReminderMap
      * @return array<string, true>
      */
-    private function getPreviousUserIdMap(CoreEntity $entity, array $existingReminderMap): array
+    private function getPreviousUserIdMap(CoreEntity $entity, array $existingReminderMap, Params $params): array
     {
         $map = [];
 
@@ -272,31 +295,64 @@ class Saver implements SaverInterface
         }
 
         if ($entity->hasLinkMultipleField('users')) {
-            $sourceList = !$entity->isAttributeChanged('usersIds') ?
-                $this->getUserIdList($entity) :
-                $entity->getFetched('usersIds');
+            $sourceList = $this->resolvePreviousLinkMultipleUserIdList($entity, 'users', $params);
         } elseif ($entity->hasLinkMultipleField(Field::ASSIGNED_USERS)) {
-            $sourceList = !$entity->isAttributeChanged(Field::ASSIGNED_USERS . 'Ids') ?
-                $this->getUserIdList($entity) :
-                $entity->getFetched(Field::ASSIGNED_USERS . 'Ids');
+            $sourceList = $this->resolvePreviousLinkMultipleUserIdList($entity, Field::ASSIGNED_USERS, $params);
         } else {
             if (!$entity->isAttributeChanged('assignedUserId')) {
-                $sourceList = $this->getUserIdList($entity);
+                $sourceList = $this->getUserIdList($entity, $params);
             } else {
                 $fetched = $entity->getFetched('assignedUserId');
                 $sourceList = is_string($fetched) && $fetched !== '' ? [$fetched] : [];
             }
         }
 
-        if (is_array($sourceList)) {
-            foreach ($sourceList as $id) {
-                if (is_string($id) && $id !== '') {
-                    $map[$id] = true;
-                }
+        foreach ($sourceList as $id) {
+            if (is_string($id) && $id !== '') {
+                $map[$id] = true;
             }
         }
 
         return $map;
+    }
+
+    /**
+     * @return mixed[]
+     */
+    private function resolvePreviousLinkMultipleUserIdList(CoreEntity $entity, string $link, Params $params): array
+    {
+        $idListAttr = $link . 'Ids';
+
+        if (!$entity->isAttributeChanged($idListAttr)) {
+            return $this->getUserIdList($entity, $params);
+        }
+
+        if ($entity->has($idListAttr)) {
+            $specified = $entity->get($idListAttr);
+
+            // LinkMultipleSaver no-ops when specified ID list is non-array (e.g. null).
+            if (!is_array($specified)) {
+                return !$entity->isNew()
+                    ? $this->fetchPersistedRelationUserIdList($entity, $link)
+                    : [];
+            }
+
+            $fetched = $entity->getFetched($idListAttr);
+            $previous = is_array($fetched) ? $fetched : [];
+
+            if ((bool) $params->getOption('skipLinkMultipleRemove') && !$entity->isNew()) {
+                $specifiedStringIds = $this->filterNonEmptyStringIds($specified);
+                $persisted = $this->fetchPersistedRelationUserIdList($entity, $link);
+                $guaranteedPreExisting = array_values(array_diff($persisted, $specifiedStringIds));
+                $previous = array_merge($previous, $guaranteedPreExisting);
+            }
+
+            return $previous;
+        }
+
+        $fetched = $entity->getFetched($idListAttr);
+
+        return is_array($fetched) ? $fetched : [];
     }
 
     private function hadEmptyPreviousDate(CoreEntity $entity, string $dateAttribute): bool
@@ -411,7 +467,10 @@ class Saver implements SaverInterface
             ->where([
                 'entityId' => $entity->getId(),
                 'entityType' => $entity->getEntityType(),
-                'userId!=' => $keepUserIdList,
+                'OR' => [
+                    ['userId!=' => $keepUserIdList],
+                    ['userId' => null],
+                ],
             ])
             ->build();
 
@@ -421,14 +480,14 @@ class Saver implements SaverInterface
     /**
      * @return string[]
      */
-    private function getUserIdList(CoreEntity $entity): array
+    private function getUserIdList(CoreEntity $entity, Params $params): array
     {
         if ($entity->hasLinkMultipleField('users')) {
-            return $entity->getLinkMultipleIdList('users');
+            return $this->resolveLinkMultipleUserIdList($entity, 'users', $params);
         }
 
         if ($entity->hasLinkMultipleField(Field::ASSIGNED_USERS)) {
-            return $entity->getLinkMultipleIdList(Field::ASSIGNED_USERS);
+            return $this->resolveLinkMultipleUserIdList($entity, Field::ASSIGNED_USERS, $params);
         }
 
         $userIdList = [];
@@ -438,6 +497,83 @@ class Saver implements SaverInterface
         }
 
         return $userIdList;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function resolveLinkMultipleUserIdList(CoreEntity $entity, string $link, Params $params): array
+    {
+        $idListAttr = $link . 'Ids';
+        $skipLinkMultipleRemove = (bool) $params->getOption('skipLinkMultipleRemove');
+
+        if ($entity->has($idListAttr)) {
+            $specified = $entity->get($idListAttr);
+
+            // LinkMultipleSaver no-ops when specified ID list is non-array (e.g. null);
+            // preserve persisted DB attendees on existing entities instead of wiping all reminders.
+            if (!is_array($specified)) {
+                return !$entity->isNew()
+                    ? $this->fetchPersistedRelationUserIdList($entity, $link)
+                    : [];
+            }
+
+            $specifiedStringIds = $this->filterNonEmptyStringIds($specified);
+
+            if ($skipLinkMultipleRemove && !$entity->isNew()) {
+                return array_values(array_unique(array_merge(
+                    $this->fetchPersistedRelationUserIdList($entity, $link),
+                    $specifiedStringIds
+                )));
+            }
+
+            return $specifiedStringIds;
+        }
+
+        return $entity->getLinkMultipleIdList($link);
+    }
+
+    /**
+     * @param mixed[] $rawList
+     * @return list<string>
+     */
+    private function filterNonEmptyStringIds(array $rawList): array
+    {
+        $result = [];
+
+        foreach ($rawList as $rawId) {
+            if (is_string($rawId) && $rawId !== '' && !in_array($rawId, $result, true)) {
+                $result[] = $rawId;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function fetchPersistedRelationUserIdList(CoreEntity $entity, string $link): array
+    {
+        $idList = [];
+
+        $collection = $this->entityManager
+            ->getRDBRepository($entity->getEntityType())
+            ->getRelation($entity, $link)
+            ->select(['id'])
+            ->find();
+
+        foreach ($collection as $related) {
+            if ($related->hasId()) {
+                $id = $related->getId();
+
+                if ($id !== '' && !in_array($id, $idList, true)) {
+                    $idList[] = $id;
+                }
+            }
+        }
+
+        return $idList;
     }
 
     private function getStartString(CoreEntity $entity, string $dateAttribute): ?string
@@ -462,10 +598,9 @@ class Saver implements SaverInterface
     private function getReminderList(CoreEntity $entity, array $typeList): array
     {
         if ($entity->has('reminders')) {
-            /** @var ?stdClass[] $list */
             $list = $entity->get('reminders');
 
-            if ($list === null) {
+            if (!is_array($list)) {
                 return [];
             }
 
@@ -494,14 +629,17 @@ class Saver implements SaverInterface
             $param = 'defaultRemindersTask';
         }
 
-        /** @var stdClass[] $list */
         $list = $preferences->get($param) ?? [];
+
+        if (!is_array($list)) {
+            return [];
+        }
 
         return $this->sanitizeList($list, $typeList);
     }
 
     /**
-     * @param stdClass[] $list
+     * @param mixed[] $list
      * @param string[] $typeList
      * @return array{seconds: int, type: string}[]
      */
@@ -510,10 +648,19 @@ class Saver implements SaverInterface
         $result = [];
 
         foreach ($list as $item) {
-            $seconds = ($item->seconds ?? null);
-            $type = ($item->type ?? null);
+            if (!$item instanceof stdClass) {
+                continue;
+            }
 
-            if (!is_int($seconds) || !in_array($type, $typeList)) {
+            $seconds = $item->seconds ?? null;
+            $type = $item->type ?? null;
+
+            if (
+                !is_int($seconds) ||
+                $seconds < 0 ||
+                !is_string($type) ||
+                !in_array($type, $typeList, true)
+            ) {
                 continue;
             }
 
@@ -588,8 +735,12 @@ class Saver implements SaverInterface
             return false;
         }
 
-        $entityType = $entity->getEntityType();
+        return $this->isIgnoredStatus($entity);
+    }
 
+    private function isIgnoredStatus(CoreEntity $entity): bool
+    {
+        $entityType = $entity->getEntityType();
         $status = $entity->get('status');
 
         $ignoreStatusList = [
@@ -597,7 +748,7 @@ class Saver implements SaverInterface
             ...($this->metadata->get("scopes.$entityType.canceledStatusList") ?? []),
         ];
 
-        return in_array($status, $ignoreStatusList);
+        return is_string($status) && in_array($status, $ignoreStatusList, true);
     }
 
     private function toReCreate(CoreEntity $entity): bool
@@ -616,7 +767,9 @@ class Saver implements SaverInterface
             ...($this->metadata->get("scopes.$entityType.canceledStatusList") ?? []),
         ];
 
-        return in_array($statusFetched, $ignoreStatusList) && !in_array($status, $ignoreStatusList);
+        return is_string($statusFetched) &&
+            in_array($statusFetched, $ignoreStatusList, true) &&
+            (!is_string($status) || !in_array($status, $ignoreStatusList, true));
     }
 
     /**

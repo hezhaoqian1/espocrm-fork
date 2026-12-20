@@ -148,7 +148,7 @@ class DateRange
     /**
      * @return array{?Date, ?Date}
      */
-    public function getRange(?DateTimeZone $timeZone = null): array
+    public function getRange(): array
     {
         if ($this->type === self::TYPE_EVER) {
             return [null, null];
@@ -158,8 +158,7 @@ class DateRange
             return [$this->from, $this->to];
         }
 
-        $effectiveTz = $timeZone ?? $this->timeZone;
-        $today = $this->resolveToday($effectiveTz);
+        $today = $this->resolveToday($this->timeZone);
         $fiscalYearShift = $this->fiscalYearShift;
 
         switch ($this->type) {

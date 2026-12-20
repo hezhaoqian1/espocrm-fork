@@ -103,6 +103,41 @@ class DefaultRestorer implements Restorer
     private const array EXACT_ONE_ARG_ORM_FUNCTIONS = [
         'ABS',
         'CURRENCY_RATE',
+        'IS_NULL',
+        'IS_NOT_NULL',
+        'NOT',
+        'DATE',
+        'MONTH',
+        'DAY',
+        'YEAR',
+        'WEEK',
+        'WEEK_0',
+        'WEEK_1',
+        'QUARTER',
+        'DAYOFMONTH',
+        'DAYOFWEEK',
+        'DAYOFWEEK_NUMBER',
+        'MONTH_NUMBER',
+        'DATE_NUMBER',
+        'YEAR_NUMBER',
+        'HOUR_NUMBER',
+        'HOUR',
+        'MINUTE_NUMBER',
+        'MINUTE',
+        'QUARTER_NUMBER',
+        'WEEK_NUMBER',
+        'WEEK_NUMBER_0',
+        'WEEK_NUMBER_1',
+        'LOWER',
+        'UPPER',
+        'TRIM',
+        'LENGTH',
+        'CHAR_LENGTH',
+        'FLOOR',
+        'CEIL',
+        'MD5',
+        'BINARY',
+        'UNIX_TIMESTAMP',
     ];
 
     /** @var string[] */
@@ -670,6 +705,23 @@ class DefaultRestorer implements Restorer
         /** @var array<string, true> $usedAliases */
         $usedAliases = [strtolower($fromTable) => true];
 
+        // BaseQueryComposer::getBelongsToJoinsPart() automatically LEFT JOINs every non-noJoin
+        // BELONGS_TO / HAS_ONE relation when select is unset; reject case-variant collisions
+        // (MariaDB Error 1066) and foreign-alias hijacks against those auto-joined aliases.
+        /** @var array<string, string> $autoJoinedByLower */
+        $autoJoinedByLower = [];
+
+        foreach ($foreignEntityDefs->getRelationList() as $autoRel) {
+            $autoRelType = $autoRel->getType();
+
+            if (
+                ($autoRelType === Entity::BELONGS_TO || $autoRelType === Entity::HAS_ONE) &&
+                !$autoRel->getParam(RelationParam::NO_JOIN)
+            ) {
+                $autoJoinedByLower[strtolower($autoRel->getName())] = $autoRel->getName();
+            }
+        }
+
         foreach ($joinList as $join) {
             if (is_string($join)) {
                 if ($join === '' || !$foreignEntityDefs->hasRelation($join)) {
@@ -688,7 +740,14 @@ class DefaultRestorer implements Restorer
                     return null;
                 }
 
-                if ($relDefs->getType() === Entity::MANY_MANY && isset($usedAliases[$lowerJoin . 'middle'])) {
+                if (isset($autoJoinedByLower[$lowerJoin]) && $autoJoinedByLower[$lowerJoin] !== $join) {
+                    return null;
+                }
+
+                if (
+                    $relDefs->getType() === Entity::MANY_MANY &&
+                    (isset($usedAliases[$lowerJoin . 'middle']) || isset($autoJoinedByLower[$lowerJoin . 'middle']))
+                ) {
                     return null;
                 }
 
@@ -757,7 +816,10 @@ class DefaultRestorer implements Restorer
                     return null;
                 }
 
-                if ($relDefs->getType() === Entity::MANY_MANY && isset($usedAliases[$lowerAlias . 'middle'])) {
+                if (
+                    $relDefs->getType() === Entity::MANY_MANY &&
+                    (isset($usedAliases[$lowerAlias . 'middle']) || isset($autoJoinedByLower[$lowerAlias . 'middle']))
+                ) {
                     return null;
                 }
 
@@ -778,6 +840,13 @@ class DefaultRestorer implements Restorer
                 if (!array_key_exists(2, $join) || !is_array($join[2]) || $join[2] === []) {
                     return null;
                 }
+            }
+
+            if (
+                isset($autoJoinedByLower[$lowerAlias]) &&
+                !($relDefs !== null && $target === $autoJoinedByLower[$lowerAlias] && $alias === $target)
+            ) {
+                return null;
             }
 
             $isManyMany = $relDefs !== null && $relDefs->getType() === Entity::MANY_MANY;
@@ -1102,7 +1171,10 @@ class DefaultRestorer implements Restorer
             return false;
         }
 
-        if (in_array($upper, self::EXACT_ONE_ARG_ORM_FUNCTIONS, true)) {
+        if (
+            in_array($upper, self::EXACT_ONE_ARG_ORM_FUNCTIONS, true) ||
+            preg_match('/^(?:YEAR|QUARTER)_(?:[0-9]|1[01])$/', $upper) === 1
+        ) {
             if ($argCount !== 1) {
                 return false;
             }
@@ -1114,7 +1186,17 @@ class DefaultRestorer implements Restorer
             return true;
         }
 
-        if (in_array($upper, self::EXACT_TWO_ARG_ORM_FUNCTIONS, true) && $argCount !== 2) {
+        if ($upper === 'ROUND') {
+            return $argCount <= 2;
+        }
+
+        if (
+            (
+                in_array($upper, Functions::COMPARISON_FUNCTION_LIST, true) ||
+                in_array($upper, self::EXACT_TWO_ARG_ORM_FUNCTIONS, true)
+            ) &&
+            $argCount !== 2
+        ) {
             return false;
         }
 
@@ -1124,7 +1206,6 @@ class DefaultRestorer implements Restorer
 
         if (
             (
-                in_array($upper, Functions::COMPARISON_FUNCTION_LIST, true) ||
                 in_array($upper, Functions::MATH_OPERATION_FUNCTION_LIST, true) ||
                 in_array($upper, self::MIN_TWO_ARG_ORM_FUNCTIONS, true)
             ) &&

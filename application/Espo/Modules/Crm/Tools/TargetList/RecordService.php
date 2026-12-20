@@ -29,15 +29,20 @@
 
 namespace Espo\Modules\Crm\Tools\TargetList;
 
+use Closure;
 use Espo\Core\Acl;
 use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
 use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\HookManager;
 use Espo\Core\InjectableFactory;
+use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Portal\Acl as PortalAcl;
+use Espo\Core\Portal\AclManager as PortalAclManager;
 use Espo\Core\Record\Access\LinkCheck;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
@@ -47,6 +52,7 @@ use Espo\ORM\Defs\RelationDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
 use RuntimeException;
 use stdClass;
 
@@ -81,6 +87,8 @@ class RecordService
      */
     public function unlinkAll(string $id, string $link): void
     {
+        $effectiveUser = $this->resolveAlignedUser();
+
         if (!$this->acl->checkScope(TargetList::ENTITY_TYPE, Table::ACTION_EDIT)) {
             throw new Forbidden();
         }
@@ -137,7 +145,7 @@ class RecordService
 
         $entity = $this->getEntity($id);
 
-        $linkCheck = $this->createLinkCheck();
+        $linkCheck = $this->createLinkCheck($effectiveUser);
         $linkCheck?->processUnlink($entity, $link);
 
         $foreignEntityType ??= $entity->getRelationParam($link, RelationParam::ENTITY);
@@ -171,18 +179,26 @@ class RecordService
             ->getRelation($entity, $link);
 
         $lastId = null;
+        $anyUnlinked = false;
 
         while (true) {
-            $finder = $relation
+            $batchSelectBuilder = SelectBuilder::create()
+                ->from($foreignEntityType)
                 ->order(Attribute::ID)
                 ->limit(0, self::UNLINK_BATCH_SIZE);
 
+            if ($isManyToMany) {
+                $batchSelectBuilder->withDeleted();
+            }
+
             if ($lastId !== null) {
-                $finder = $finder->where([Attribute::ID . '>' => $lastId]);
+                $batchSelectBuilder->where([Attribute::ID . '>' => $lastId]);
             }
 
             /** @var iterable<Entity> $foreignCollection */
-            $foreignCollection = $finder->find();
+            $foreignCollection = $relation
+                ->clone($batchSelectBuilder->build())
+                ->find();
 
             $count = 0;
             $authorizedIdList = [];
@@ -226,11 +242,23 @@ class RecordService
                     ->where($where)
                     ->build();
 
-                $this->entityManager->getQueryExecutor()->execute($updateQuery);
-            } elseif (!$isManyToMany) {
-                foreach ($authorizedEntityList as $authorizedEntity) {
-                    $relation->unrelate($authorizedEntity);
-                }
+                $this->entityManager->getTransactionManager()->run(
+                    function () use ($updateQuery): void {
+                        $this->entityManager->getQueryExecutor()->execute($updateQuery);
+                    }
+                );
+
+                $anyUnlinked = true;
+            } elseif (!$isManyToMany && $authorizedEntityList !== []) {
+                $this->entityManager->getTransactionManager()->run(
+                    static function () use ($relation, $authorizedEntityList): void {
+                        foreach ($authorizedEntityList as $authorizedEntity) {
+                            $relation->unrelate($authorizedEntity, [SaveOption::API => true]);
+                        }
+                    }
+                );
+
+                $anyUnlinked = true;
             }
 
             if ($count < self::UNLINK_BATCH_SIZE) {
@@ -238,20 +266,80 @@ class RecordService
             }
         }
 
-        $this->hookManager->process(TargetList::ENTITY_TYPE, 'afterUnlinkAll', $entity, [], ['link' => $link]);
+        if ($anyUnlinked) {
+            $this->hookManager->process(TargetList::ENTITY_TYPE, 'afterUnlinkAll', $entity, [], ['link' => $link]);
+        }
     }
 
-    private function createLinkCheck(): ?LinkCheck
+    /**
+     * Verify explicit User and Acl alignment (including Portal vs Internal separation).
+     *
+     * @throws Forbidden
+     */
+    private function resolveAlignedUser(): ?User
     {
-        if ($this->injectableFactory === null) {
+        /** @var ?User $aclUser */
+        $aclUser = Closure::bind(
+            function (): ?User {
+                /** @phpstan-ignore property.notFound */
+                return $this->user ?? null;
+            },
+            $this->acl,
+            Acl::class
+        )();
+
+        if (
+            $this->user !== null &&
+            $aclUser !== null &&
+            $this->user !== $aclUser &&
+            (
+                !$this->user->hasId() ||
+                !$aclUser->hasId() ||
+                $this->user->getId() !== $aclUser->getId()
+            )
+        ) {
+            throw new Forbidden();
+        }
+
+        $effectiveUser = $this->user ?? $aclUser;
+
+        if ($effectiveUser !== null && $effectiveUser->isPortal() !== ($this->acl instanceof PortalAcl)) {
+            throw new Forbidden();
+        }
+
+        return $effectiveUser;
+    }
+
+    private function createLinkCheck(?User $effectiveUser): ?LinkCheck
+    {
+        if ($this->injectableFactory === null || $effectiveUser === null) {
             return null;
         }
 
         $bindingBuilder = BindingContainerBuilder::create()
-            ->bindInstance(Acl::class, $this->acl);
+            ->bindInstance(Acl::class, $this->acl)
+            ->bindInstance(User::class, $effectiveUser);
 
-        if ($this->user !== null) {
-            $bindingBuilder->bindInstance(User::class, $this->user);
+        if ($this->acl instanceof PortalAcl) {
+            $bindingBuilder->bindInstance(PortalAcl::class, $this->acl);
+        }
+
+        /** @var ?AclManager $aclManager */
+        $aclManager = Closure::bind(
+            function (): ?AclManager {
+                /** @phpstan-ignore property.notFound */
+                return $this->aclManager ?? null;
+            },
+            $this->acl,
+            Acl::class
+        )();
+
+        if ($aclManager !== null) {
+            $bindingBuilder->bindInstance(AclManager::class, $aclManager);
+
+            if ($aclManager instanceof PortalAclManager) {
+                $bindingBuilder->bindInstance(PortalAclManager::class, $aclManager);
+            }
         }
 
         return $this->injectableFactory->createWithBinding(
@@ -333,6 +421,7 @@ class RecordService
     {
         if (
             in_array($link, $this->acl->getScopeForbiddenLinkList($scope, Table::ACTION_EDIT), true) ||
+            in_array($link, $this->acl->getScopeForbiddenLinkList($scope, Table::ACTION_READ), true) ||
             in_array($link, $this->acl->getScopeForbiddenFieldList($scope, Table::ACTION_READ), true)
         ) {
             throw new Forbidden();

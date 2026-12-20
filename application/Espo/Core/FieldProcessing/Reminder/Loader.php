@@ -31,6 +31,7 @@ namespace Espo\Core\FieldProcessing\Reminder;
 
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Reminder;
+use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\Core\FieldProcessing\Loader as LoaderInterface;
 use Espo\Core\FieldProcessing\Loader\Params;
@@ -64,7 +65,11 @@ class Loader implements LoaderInterface
 
         $list = $this->fetchReminderDataList($entity);
 
-        $entity->set('reminders', $list);
+        if ($entity instanceof BaseEntity) {
+            $entity->restoreLoadedAttributeNotWritten('reminders', $list);
+        } else {
+            $entity->set('reminders', $list);
+        }
 
         if (!$entity->isNew() && !$entity->hasFetched('reminders')) {
             $entity->setFetched('reminders', $list);
@@ -89,6 +94,7 @@ class Loader implements LoaderInterface
             ])
             ->distinct()
             ->order('seconds')
+            ->order('type')
             ->find();
 
         foreach ($collection as $reminder) {

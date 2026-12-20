@@ -48,11 +48,14 @@ class Valid implements Validator
 
     public function validate(Entity $entity, string $field, Data $data): ?Failure
     {
-        /** @var ?mixed[] $list */
         $list = $entity->get($field);
 
         if ($list === null) {
             return null;
+        }
+
+        if (!is_array($list)) {
+            return Failure::create();
         }
 
         $typeList = $this->ormDefs
@@ -76,7 +79,7 @@ class Valid implements Validator
                 return Failure::create();
             }
 
-            if (!in_array($type, $typeList)) {
+            if (!is_string($type) || !in_array($type, $typeList, true)) {
                 return Failure::create();
             }
         }

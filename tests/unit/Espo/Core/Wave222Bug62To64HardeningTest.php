@@ -81,6 +81,7 @@ use Espo\ORM\Repository\RDBRelation;
 use Espo\ORM\Repository\RDBRelationSelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
+use Espo\ORM\TransactionManager;
 use PDOStatement;
 use PHPUnit\Framework\TestCase;
 use stdClass;
@@ -271,7 +272,10 @@ class Wave222Bug62To64HardeningTest extends TestCase
         // Attendee-only change (dateStart unchanged) must NOT wipe/recreate existing user-a's row (preserves isSubmitted/ID).
         $this->assertCount(1, $executedDeletes);
         $deleteWhere = $executedDeletes[0]->getRaw()['whereClause'] ?? [];
-        $this->assertSame(['user-a', 'user-b', 'user-c'], $deleteWhere['userId!='] ?? null);
+        $this->assertSame(
+            [['userId!=' => ['user-a', 'user-b', 'user-c']], ['userId' => null]],
+            $deleteWhere['OR'] ?? null
+        );
 
         $byUser = [];
         foreach ($executedInserts as $row) {
@@ -989,6 +993,7 @@ class Wave222Bug62To64HardeningTest extends TestCase
 
         $relation = $this->createMock(RDBRelation::class);
         $relation->method('order')->willReturn($relSelectBuilder);
+        $relation->method('clone')->willReturn($relSelectBuilder);
 
         $tlRepo = $this->createMock(RDBRepository::class);
         $tlRepo->method('getById')->with('tl-1')->willReturn($targetList);
@@ -1004,11 +1009,15 @@ class Wave222Bug62To64HardeningTest extends TestCase
             }
         );
 
+        $txMgr = $this->createMock(TransactionManager::class);
+        $txMgr->method('run')->willReturnCallback(static fn (\Closure $fn): mixed => $fn());
+
         $em = $this->createMock(EntityManager::class);
         $em->method('getDefs')->willReturn($defs);
         $em->method('getRDBRepositoryByClass')->with(TargetList::class)->willReturn($tlRepo);
         $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $em->method('getQueryExecutor')->willReturn($queryExecutor);
+        $em->method('getTransactionManager')->willReturn($txMgr);
 
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturnCallback(
