@@ -663,6 +663,8 @@ function Invoke-QaComposer {
                     '-d' 'opcache.restrict_api=' `
                     '-d' 'date.timezone=UTC' `
                     '-d' 'session.auto_start=0' `
+                    '-d' 'display_errors=0' `
+                    '-d' 'display_startup_errors=0' `
                     '-d' "sys_temp_dir=$compTmpDir" `
                     '-d' 'session.save_handler=files' `
                     '-d' "session.save_path=$compTmpDir" `
@@ -2306,7 +2308,28 @@ function Invoke-QaSecretRedaction {
         $sanitized = [regex]::Replace($sanitized, '(?i)([''"](?:password|dbPassword|adminPassword|token|accessToken|refreshToken|apiKey|secretKey|secret|clientSecret)[''"]\s*=>\s*")([^"\\\r\n]*(?:\\.[^"\\\r\n]*)*)(")', "`$1$regexRepl`$3")
         $sanitized = [regex]::Replace($sanitized, '(?i)(\b[a-z][a-z0-9+.\-]{0,31}://[^/\s:@\[\]]+:)([^/\s@]+)(@)', "`$1$regexRepl`$3")
         $sanitized = [regex]::Replace($sanitized, '(?i)(\b(?:mysql|mariadb|postgres|postgresql|redis|amqps?|mongodb(?:\+srv)?|smtps?|imaps?)://[^/\s:@\[\]]+:)([^\s@?#]+)(@)', "`$1$regexRepl`$3")
-        $sanitized = [regex]::Replace($sanitized, '(?i)(\b[a-z][a-z0-9+.\-]{0,31}://[^/\s:@\[\]]+:)((?!(?:[0-9]{1,5}/))[^\s@?#=]+)(@[A-Za-z0-9.\-\[\]]+(?::[0-9]{1,5})?(?=[/\s"''`,;?#)\]}]|$))', "`$1$regexRepl`$3")
+        $uriSlashRepl = $Replacement
+        $sanitized = [regex]::Replace(
+            $sanitized,
+            '(?i)(\b[a-z][a-z0-9+.\-]{0,31}://)([^/\s:@\[\]]+)(:)([^\s@?#=]+)(@[A-Za-z0-9.\-\[\]]+(?::[0-9]{1,5})?)(?=[/\s"''`,;?#)\]}]|$)',
+            [System.Text.RegularExpressions.MatchEvaluator]{
+                param([System.Text.RegularExpressions.Match]$m)
+                $schemePrefix = $m.Groups[1].Value
+                $userOrHost = $m.Groups[2].Value
+                $colon = $m.Groups[3].Value
+                $passOrPortPath = $m.Groups[4].Value
+                $atHost = $m.Groups[5].Value
+                # Skip benign http://host:port/path/user@domain URLs where the left side is a host (IPv4/localhost/dotted)
+                # followed by <port>/... and @domain has no explicit :port.
+                $looksLikeHost = ($userOrHost -ieq 'localhost') -or ($userOrHost -match '^\d{1,3}(?:\.\d{1,3}){3}$') -or ($userOrHost -match '\.')
+                $startsWithPortSlash = $passOrPortPath -match '^[0-9]{1,5}/'
+                $atHostHasPort = $atHost -match ':[0-9]{1,5}$'
+                if ($looksLikeHost -and $startsWithPortSlash -and (-not $atHostHasPort)) {
+                    return $m.Value
+                }
+                return ($schemePrefix + $userOrHost + $colon + $uriSlashRepl + $atHost)
+            }
+        )
     }
 
     $longList = @($Secrets | Where-Object { -not [string]::IsNullOrEmpty($_) } | Select-Object -Unique)
@@ -2594,6 +2617,47 @@ function Protect-QaSecretText {
     $longVals = @($Secrets | Where-Object { -not [string]::IsNullOrEmpty($_) -and $_.Length -ge 4 })
     $shortVals = @($Secrets | Where-Object { -not [string]::IsNullOrEmpty($_) -and $_.Length -lt 4 })
     return Invoke-QaSecretRedaction -Text $Text -Secrets $longVals -ShortSecrets $shortVals -Replacement '<REDACTED>' -RedactGenericPatterns
+}
+
+function Protect-QaObjectSecrets {
+    param(
+        [AllowNull()]$InputObject,
+        [string[]]$Secrets = @(),
+        [int]$Depth = 0,
+        [int]$MaxDepth = 16
+    )
+
+    if ($null -eq $InputObject -or $Depth -gt $MaxDepth) {
+        return $InputObject
+    }
+    if ($InputObject -is [string]) {
+        return Protect-QaSecretText -Text $InputObject -Secrets $Secrets
+    }
+    if ($InputObject.GetType().IsPrimitive -or $InputObject -is [decimal] -or $InputObject -is [datetime] -or $InputObject -is [datetimeoffset] -or $InputObject -is [guid] -or $InputObject -is [timespan] -or $InputObject -is [enum]) {
+        return $InputObject
+    }
+    if ($InputObject -is [System.Collections.IDictionary]) {
+        $cloneDict = [ordered]@{}
+        foreach ($key in $InputObject.Keys) {
+            $cloneDict[$key] = Protect-QaObjectSecrets -InputObject $InputObject[$key] -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth
+        }
+        return $cloneDict
+    }
+    if ($InputObject -is [System.Collections.IEnumerable]) {
+        $cloneList = [System.Collections.Generic.List[object]]::new()
+        foreach ($elem in $InputObject) {
+            $cloneList.Add((Protect-QaObjectSecrets -InputObject $elem -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth))
+        }
+        return ,($cloneList.ToArray())
+    }
+    if ($InputObject -is [PSCustomObject]) {
+        $cloneObj = [ordered]@{}
+        foreach ($prop in $InputObject.PSObject.Properties) {
+            $cloneObj[$prop.Name] = Protect-QaObjectSecrets -InputObject $prop.Value -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth
+        }
+        return [PSCustomObject]$cloneObj
+    }
+    return $InputObject
 }
 
 function Get-QaLogTailSafe {
@@ -3009,7 +3073,17 @@ function Enter-QaLiveBuildLock {
         if ($null -ne $stream) {
             try { $stream.Dispose() } catch {}
         }
-        throw "Another QA process holds the live build lock '$lockPath'. Wait for it to finish before running $CallerName ($($_.Exception.Message))."
+        $ex = $_.Exception
+        $innerEx = if ($null -ne $ex.InnerException) { $ex.InnerException } else { $ex }
+        $isLockContention = ($innerEx -is [System.IO.IOException]) -and (
+            ($innerEx.HResult -eq -2147024864) -or
+            ($innerEx.HResult -eq -2147024863) -or
+            ($innerEx.Message -match '(?i)being used by another process|sharing violation|lock violation|Resource temporarily unavailable')
+        )
+        if ($isLockContention) {
+            throw "Another QA process holds the live build lock '$lockPath'. Wait for it to finish before running $CallerName ($($innerEx.Message))."
+        }
+        throw "Failed to acquire live build lock '$lockPath' for $CallerName ($($innerEx.GetType().Name): $($innerEx.Message))."
     }
 
     return [PSCustomObject]@{
@@ -3027,13 +3101,16 @@ function Exit-QaLiveBuildLock {
         return
     }
     $stream = if ($LockHandle.PSObject.Properties['Stream']) { $LockHandle.Stream } else { $null }
-    $lockPath = if ($LockHandle.PSObject.Properties['LockPath']) { [string]$LockHandle.LockPath } else { '' }
     if ($null -ne $stream) {
+        try {
+            $relBytes = [System.Text.Encoding]::UTF8.GetBytes("released pid=$PID`n")
+            $stream.SetLength(0)
+            $stream.Write($relBytes, 0, $relBytes.Length)
+            $stream.Flush()
+        }
+        catch {}
         try { $stream.Dispose() } catch {}
         $LockHandle.Stream = $null
-    }
-    if (-not [string]::IsNullOrWhiteSpace($lockPath) -and (Test-Path -LiteralPath $lockPath -PathType Leaf)) {
-        try { Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue } catch {}
     }
 }
 

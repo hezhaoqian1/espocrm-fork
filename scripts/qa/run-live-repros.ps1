@@ -1130,7 +1130,8 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($outParent)) {
             New-Item -ItemType Directory -Path $outParent -Force | Out-Null
         }
-        $safeOutJson = Protect-QaSecretText -Text ($outPayload | ConvertTo-Json -Depth 12) -Secrets $rlrRedactSecrets
+        $safeOutPayload = Protect-QaObjectSecrets -InputObject $outPayload -Secrets $rlrRedactSecrets
+        $safeOutJson = $safeOutPayload | ConvertTo-Json -Depth 12
         [System.IO.File]::WriteAllText($resolvedOutputJson, $safeOutJson, [System.Text.UTF8Encoding]::new($false))
         Write-Host ''
         Write-Host "[OUTPUT] JSON report written to: $resolvedOutputJson" -ForegroundColor Cyan

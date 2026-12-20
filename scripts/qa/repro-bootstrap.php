@@ -263,8 +263,9 @@ if ($realOverrideDir !== null || $realOverrideIntegDir !== null || $deniedIntegR
         &$registeredLoadersRef,
         &$missingClassesProp,
     ): void {
-        if ($realOverrideDir !== null && str_starts_with($class, 'Espo\\')) {
-            if (str_starts_with($class, 'Espo\\Custom\\')) {
+        $classLower = strtolower($class);
+        if ($realOverrideDir !== null && str_starts_with($classLower, 'espo\\')) {
+            if (str_starts_with($classLower, 'espo\\custom\\')) {
                 if ($overrideCustomDir !== null) {
                     $relCustom = substr($class, 12);
                     $candidateCustom = $overrideCustomDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $relCustom) . '.php';
@@ -275,7 +276,7 @@ if ($realOverrideDir !== null || $realOverrideIntegDir !== null || $deniedIntegR
 
                 return;
             }
-            if (str_starts_with($class, 'Espo\\Modules\\')) {
+            if (str_starts_with($classLower, 'espo\\modules\\')) {
                 $relMod = substr($class, 13);
                 if ($overrideModulesDir !== null) {
                     $candidateCustomMod = $overrideModulesDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $relMod) . '.php';
@@ -301,7 +302,7 @@ if ($realOverrideDir !== null || $realOverrideIntegDir !== null || $deniedIntegR
             return;
         }
 
-        if (str_starts_with(strtolower($class), 'tests\\integration\\')) {
+        if (str_starts_with($classLower, 'tests\\integration\\')) {
             $rel = substr($class, 18);
             $relSlash = str_replace('\\', '/', $rel) . '.php';
             if ($realOverrideIntegDir !== null) {
@@ -314,11 +315,14 @@ if ($realOverrideDir !== null || $realOverrideIntegDir !== null || $deniedIntegR
             }
             if ($deniedIntegRelMap !== [] && $missingClassesProp !== null && $isDeniedIntegRel(strtolower($relSlash))) {
                 foreach ($registeredLoadersRef as $ldr) {
-                    /** @var array<string, bool> $mc */
                     $mc = $missingClassesProp->getValue($ldr);
-                    if (!isset($mc[$class])) {
+                    if (is_array($mc)) {
+                        if (!isset($mc[$class])) {
+                            $mc[$class] = true;
+                            $missingClassesProp->setValue($ldr, $mc);
+                        }
+                    } elseif ($mc instanceof ArrayAccess) {
                         $mc[$class] = true;
-                        $missingClassesProp->setValue($ldr, $mc);
                     }
                 }
             }
@@ -427,7 +431,8 @@ if ($realOverrideDir !== null) {
             $updatedClassMap = $classMap;
             $classMapChanged = false;
             foreach ($classMap as $cls => $_path) {
-                if (str_starts_with($cls, 'Espo\\Custom\\')) {
+                $clsLower = strtolower($cls);
+                if (str_starts_with($clsLower, 'espo\\custom\\')) {
                     $relCustom = substr($cls, 12);
                     $mappedCustom = $overrideCustomDir !== null
                         ? $overrideCustomDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $relCustom) . '.php'
@@ -438,7 +443,7 @@ if ($realOverrideDir !== null) {
                         unset($updatedClassMap[$cls]);
                     }
                     $classMapChanged = true;
-                } elseif (str_starts_with($cls, 'Espo\\Modules\\')) {
+                } elseif (str_starts_with($clsLower, 'espo\\modules\\')) {
                     $relMod = substr($cls, 13);
                     $mappedCustomMod = $overrideModulesDir !== null
                         ? $overrideModulesDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $relMod) . '.php'
@@ -452,7 +457,7 @@ if ($realOverrideDir !== null) {
                         unset($updatedClassMap[$cls]);
                     }
                     $classMapChanged = true;
-                } elseif (str_starts_with($cls, 'Espo\\')) {
+                } elseif (str_starts_with($clsLower, 'espo\\')) {
                     $rel = substr($cls, 5);
                     $mappedPath = $realOverrideDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $rel) . '.php';
                     if (is_file($mappedPath)) {
@@ -599,7 +604,89 @@ if ($realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
                     }
                 }
             }
-            $missingClassesProp->setValue($loader, $mc);
+            /** @implements ArrayAccess<string, bool> */
+            $caseInsensitiveMissing = new class ($mc, $isDeniedIntegRel, $realOverrideIntegDir) implements ArrayAccess {
+                /** @var array<string, bool> */
+                private array $exact = [];
+                /** @var array<string, bool> */
+                private array $lower = [];
+                /** @var callable(string): bool */
+                private $isDeniedIntegRel;
+                private ?string $overrideIntegDir;
+
+                /**
+                 * @param array<string, bool> $initial
+                 * @param callable(string): bool $isDeniedIntegRel
+                 */
+                public function __construct(array $initial, callable $isDeniedIntegRel, ?string $overrideIntegDir)
+                {
+                    $this->exact = $initial;
+                    foreach ($initial as $k => $v) {
+                        if ($v) {
+                            $this->lower[strtolower($k)] = true;
+                        }
+                    }
+                    $this->isDeniedIntegRel = $isDeniedIntegRel;
+                    $this->overrideIntegDir = $overrideIntegDir;
+                }
+
+                public function offsetExists(mixed $offset): bool
+                {
+                    if (!is_string($offset)) {
+                        return false;
+                    }
+                    if (isset($this->exact[$offset])) {
+                        return true;
+                    }
+                    $low = strtolower($offset);
+                    if (isset($this->lower[$low])) {
+                        return true;
+                    }
+                    if (str_starts_with($low, 'tests\\integration\\')) {
+                        $rel = substr($offset, 18);
+                        $relSlashLower = strtolower(str_replace('\\', '/', $rel) . '.php');
+                        if (($this->isDeniedIntegRel)($relSlashLower)) {
+                            $overrideCand = $this->overrideIntegDir !== null
+                                ? $this->overrideIntegDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $rel) . '.php'
+                                : null;
+                            if ($overrideCand === null || !is_file($overrideCand)) {
+                                $this->exact[$offset] = true;
+                                $this->lower[$low] = true;
+
+                                return true;
+                            }
+                        }
+                    }
+
+                    return false;
+                }
+
+                public function offsetGet(mixed $offset): bool
+                {
+                    return $this->offsetExists($offset);
+                }
+
+                public function offsetSet(mixed $offset, mixed $value): void
+                {
+                    if (!is_string($offset)) {
+                        return;
+                    }
+                    if ($value) {
+                        $this->exact[$offset] = true;
+                        $this->lower[strtolower($offset)] = true;
+                    } else {
+                        unset($this->exact[$offset], $this->lower[strtolower($offset)]);
+                    }
+                }
+
+                public function offsetUnset(mixed $offset): void
+                {
+                    if (is_string($offset)) {
+                        unset($this->exact[$offset], $this->lower[strtolower($offset)]);
+                    }
+                }
+            };
+            $missingClassesProp->setValue($loader, $caseInsensitiveMissing);
         }
     }
 }

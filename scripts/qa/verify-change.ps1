@@ -2886,6 +2886,10 @@ function Invoke-VcPhpUnitSingle {
     $phpArgs.Add('-d')
     $phpArgs.Add('session.auto_start=0')
     $phpArgs.Add('-d')
+    $phpArgs.Add('display_errors=0')
+    $phpArgs.Add('-d')
+    $phpArgs.Add('display_startup_errors=0')
+    $phpArgs.Add('-d')
     $phpArgs.Add("sys_temp_dir=$singleTmpDir")
     $phpArgs.Add('-d')
     $phpArgs.Add('session.save_handler=files')
@@ -3226,6 +3230,10 @@ function Invoke-VcIntegrationParallel {
             $psi.ArgumentList.Add('date.timezone=UTC')
             $psi.ArgumentList.Add('-d')
             $psi.ArgumentList.Add('session.auto_start=0')
+            $psi.ArgumentList.Add('-d')
+            $psi.ArgumentList.Add('display_errors=0')
+            $psi.ArgumentList.Add('-d')
+            $psi.ArgumentList.Add('display_startup_errors=0')
             $psi.ArgumentList.Add('-d')
             $psi.ArgumentList.Add("sys_temp_dir=$wTmpDir")
             $psi.ArgumentList.Add('-d')
@@ -5148,7 +5156,8 @@ try {
             }
             fullUnit             = $unitSummary
         }
-        [System.IO.File]::WriteAllText($resolvedOutputJson, ($jsonObj | ConvertTo-Json -Depth 8), [System.Text.UTF8Encoding]::new($false))
+        $safeJsonObj = Protect-QaObjectSecrets -InputObject $jsonObj -Secrets $vcRedactSecrets
+        [System.IO.File]::WriteAllText($resolvedOutputJson, ($safeJsonObj | ConvertTo-Json -Depth 8), [System.Text.UTF8Encoding]::new($false))
         Write-VcLog "Summary JSON written: $resolvedOutputJson" 'Cyan'
     }
 

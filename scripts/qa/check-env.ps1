@@ -627,7 +627,7 @@ else {
             [Environment]::SetEnvironmentVariable('TMP', $composerProbeTmp, 'Process')
             [Environment]::SetEnvironmentVariable('TMPDIR', $composerProbeTmp, 'Process')
             $cVer = if ($toolchain.ComposerBin -match '(?i)\.phar$') {
-                @(& $toolchain.PhpBin '-d' 'opcache.enable_cli=0' '-d' 'opcache.restrict_api=' '-d' 'date.timezone=UTC' '-d' 'session.auto_start=0' '-d' 'session.save_handler=files' '-d' "sys_temp_dir=$composerProbeTmp" '-d' "session.save_path=$composerProbeTmp" $toolchain.ComposerBin '--version' '--no-ansi' 2>&1)
+                @(& $toolchain.PhpBin '-d' 'opcache.enable_cli=0' '-d' 'opcache.restrict_api=' '-d' 'date.timezone=UTC' '-d' 'session.auto_start=0' '-d' 'display_errors=0' '-d' 'display_startup_errors=0' '-d' 'session.save_handler=files' '-d' "sys_temp_dir=$composerProbeTmp" '-d' "session.save_path=$composerProbeTmp" $toolchain.ComposerBin '--version' '--no-ansi' 2>&1)
             }
             else {
                 @(& $toolchain.ComposerBin '--version' '--no-ansi' 2>&1)

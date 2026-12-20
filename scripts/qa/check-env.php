@@ -29,8 +29,19 @@
 
 declare(strict_types=1);
 
-$rawDisplayErrorsAtStart = function_exists('ini_get') ? ini_get('display_errors') : false;
-$rawDisplayStartupErrorsAtStart = function_exists('ini_get') ? ini_get('display_startup_errors') : false;
+function qaIniGetSafe(string $option): string|false
+{
+    /** @phpstan-ignore function.alreadyNarrowedType */
+    if (!function_exists('ini_get')) {
+        return false;
+    }
+
+    return ini_get($option);
+}
+
+$rawDisplayErrorsAtStart = qaIniGetSafe('display_errors');
+$rawDisplayStartupErrorsAtStart = qaIniGetSafe('display_startup_errors');
+/** @phpstan-ignore function.alreadyNarrowedType */
 if (function_exists('ini_set')) {
     @ini_set('display_errors', '0');
 }
@@ -1405,7 +1416,7 @@ function qaParseIniSignedInt(string $raw): ?int
 
 function qaIsClassDisabledInIni(string $className): bool
 {
-    $raw = ini_get('disable_classes');
+    $raw = qaIniGetSafe('disable_classes');
     if (!is_string($raw) || trim($raw) === '') {
         return false;
     }
@@ -2182,7 +2193,7 @@ if (!extension_loaded('exif') || !function_exists('exif_read_data')) {
     $missingCapabilities[] = 'exif(exif_read_data)';
     $capabilityRemediations[] = "Ensure ext-exif is enabled and exif_read_data is not in disable_functions in {$iniLabel} (required by Image orientation/EXIF handling)";
 }
-$disabledClassesRaw = ini_get('disable_classes');
+$disabledClassesRaw = qaIniGetSafe('disable_classes');
 $disabledClasses = [];
 if (is_string($disabledClassesRaw) && trim($disabledClassesRaw) !== '') {
     foreach (explode(',', $disabledClassesRaw) as $dc) {
@@ -2610,6 +2621,7 @@ $requiredCoreRuntimeFuncs = [
     'get_declared_classes',
     'get_declared_interfaces',
     'get_declared_traits',
+    'ini_get',
 ];
 $missingCoreRuntimeFuncs = [];
 foreach ($requiredCoreRuntimeFuncs as $coreFn) {
@@ -2646,9 +2658,9 @@ $checks[] = [
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType/PNG/JPG/GIF/WEBP(imagettftext/imagepng/imagecreatetruecolor/imagecreatefrompng/imagecreatefromjpeg/imagecreatefromgif/imagecreatefromwebp/imagejpeg/imagegif/imagewebp/imagesavealpha/imagecolorallocatealpha/imagefill/imagecolordeallocate/imagedestroy/imagealphablending/imagettfbbox/imagecopyresampled/imagerotate/imagefilledrectangle) + exif(exif_read_data) + classes(ZipArchive/finfo/FILEINFO_MIME_TYPE/Dom\\HTMLDocument/Dom\\HTMLElement/Dom\\NodeList/Dom\\Attr/Dom\\NamedNodeMap/Dom\\HTMLCollection/Dom\\Text/Dom\\Comment/Dom\\DocumentFragment/PDO/PDOStatement/DOMDocument/DOMXPath/SimpleXMLElement/Phar/XMLWriter/XMLReader/DateTimeZone/DateTimeImmutable/DateTime/DateInterval/DatePeriod/DateInvalidTimeZoneException/DateMalformedStringException/DateMalformedIntervalStringException/Random\\RandomException/ReflectionClass/ReflectionMethod/ReflectionProperty/ReflectionObject/ReflectionFunction/RecursiveDirectoryIterator/RecursiveIteratorIterator/FilesystemIterator/SplFileInfo/Closure/OpenSSLCertificate/OpenSSLAsymmetricKey/PDOException/RuntimeException/GdImage/CurlHandle/Socket/InflateContext/DeflateContext/InvalidArgumentException/LogicException/ValueError/DivisionByZeroError/TypeError/ErrorException/UnexpectedValueException/DomainException/RangeException/OutOfBoundsException/SplFileObject/SplTempFileObject/DirectoryIterator/FilterIterator/RecursiveFilterIterator/IteratorIterator/AppendIterator/RegexIterator/RecursiveRegexIterator/DOMElement/DOMAttr/DOMCharacterData/DOMText/DOMDocumentFragment/DOMNode/DOMNodeList/DOMException/ReflectionParameter/ReflectionNamedType/ReflectionUnionType/ReflectionIntersectionType/ReflectionClassConstant/ReflectionAttribute/ReflectionException/ReflectionEnum/ReflectionEnumUnitCase/ReflectionEnumBackedCase/JsonException/stdClass/Exception/Error/AssertionError/Attribute/Directory/BadMethodCallException/ArrayIterator/ArrayObject/EmptyIterator/SplFixedArray/SplObjectStorage/WeakMap/WeakReference/Generator) + curl(curl_init/curl_setopt/curl_setopt_array/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close/curl_version) + dns(dns_get_record) + openssl(openssl_encrypt/openssl_decrypt/openssl_random_pseudo_bytes/openssl_pkey_get_private/openssl_pkey_get_public/openssl_pkey_get_details/openssl_sign/openssl_verify/openssl_x509_read/openssl_x509_parse/openssl_get_cert_locations) + net(inet_pton/inet_ntop) + password(password_hash/password_verify) + random(random_bytes/random_int) + runtime(getopt/php_ini_loaded_file/get_cfg_var/json_encode/json_decode/preg_replace_callback/flock/ini_set/mb_convert_encoding/hash_hmac/get_included_files/realpath/is_dir/preg_match/fclose/filter_var/is_file/is_readable/filesize/file_get_contents/is_writable/file_put_contents/unlink/sys_get_temp_dir/preg_replace/set_error_handler/getenv/fopen/fread/fwrite/mkdir/rmdir/rename/copy/scandir/getcwd/preg_match_all/stream_context_create/spl_autoload_register/php_uname/date_default_timezone_get/version_compare/defined/method_exists/dirname/array_is_list/chr/mb_strlen/mb_check_encoding/mb_strtolower/mb_substr/spl_autoload_unregister/preg_split/preg_quote/restore_error_handler/ctype_digit/ctype_alpha/hash_equals/hash_file/mb_strpos/mb_strtoupper/mb_stripos/mb_trim/mb_str_split/mb_str_pad/mb_ereg_replace/intdiv/chdir/set_include_path/hrtime/ob_start/ob_get_level/ob_end_clean/ob_get_clean/hash/bin2hex/clearstatcache/file_exists/filemtime/parse_url/http_response_code/ord/sprintf/base64_encode/base64_decode/parse_str/http_build_query/header/readfile/pathinfo/basename/fputcsv/fgetcsv/serialize/unserialize/tmpfile/stream_get_meta_data/var_export/gmdate/md5/uniqid/strtr/time/microtime/set_exception_handler/restore_exception_handler/rawurldecode/round/php_ini_scanned_files/usleep/libxml_use_internal_errors/json_last_error/urlencode/urldecode/glob/memory_get_usage/memory_get_peak_usage/class_alias/class_implements/property_exists/call_user_func/error_reporting/libxml_clear_errors/libxml_get_errors/stream_select/stream_set_blocking/fseek/fflush/ftruncate/register_shutdown_function/error_get_last/vsprintf/file/iterator_to_array/rewind/sleep/dir/usort/ksort/str_ends_with/filter_has_var/str_starts_with/str_contains/interface_exists/trait_exists/enum_exists/define/strpos/strrpos/stripos/strcasecmp/get_class/is_scalar/substr_count/get_declared_classes/get_declared_interfaces/get_declared_traits) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire/session_destroy/session_id/session_write_close) available'
+        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType/PNG/JPG/GIF/WEBP(imagettftext/imagepng/imagecreatetruecolor/imagecreatefrompng/imagecreatefromjpeg/imagecreatefromgif/imagecreatefromwebp/imagejpeg/imagegif/imagewebp/imagesavealpha/imagecolorallocatealpha/imagefill/imagecolordeallocate/imagedestroy/imagealphablending/imagettfbbox/imagecopyresampled/imagerotate/imagefilledrectangle) + exif(exif_read_data) + classes(ZipArchive/finfo/FILEINFO_MIME_TYPE/Dom\\HTMLDocument/Dom\\HTMLElement/Dom\\NodeList/Dom\\Attr/Dom\\NamedNodeMap/Dom\\HTMLCollection/Dom\\Text/Dom\\Comment/Dom\\DocumentFragment/PDO/PDOStatement/DOMDocument/DOMXPath/SimpleXMLElement/Phar/XMLWriter/XMLReader/DateTimeZone/DateTimeImmutable/DateTime/DateInterval/DatePeriod/DateInvalidTimeZoneException/DateMalformedStringException/DateMalformedIntervalStringException/Random\\RandomException/ReflectionClass/ReflectionMethod/ReflectionProperty/ReflectionObject/ReflectionFunction/RecursiveDirectoryIterator/RecursiveIteratorIterator/FilesystemIterator/SplFileInfo/Closure/OpenSSLCertificate/OpenSSLAsymmetricKey/PDOException/RuntimeException/GdImage/CurlHandle/Socket/InflateContext/DeflateContext/InvalidArgumentException/LogicException/ValueError/DivisionByZeroError/TypeError/ErrorException/UnexpectedValueException/DomainException/RangeException/OutOfBoundsException/SplFileObject/SplTempFileObject/DirectoryIterator/FilterIterator/RecursiveFilterIterator/IteratorIterator/AppendIterator/RegexIterator/RecursiveRegexIterator/DOMElement/DOMAttr/DOMCharacterData/DOMText/DOMDocumentFragment/DOMNode/DOMNodeList/DOMException/ReflectionParameter/ReflectionNamedType/ReflectionUnionType/ReflectionIntersectionType/ReflectionClassConstant/ReflectionAttribute/ReflectionException/ReflectionEnum/ReflectionEnumUnitCase/ReflectionEnumBackedCase/JsonException/stdClass/Exception/Error/AssertionError/Attribute/Directory/BadMethodCallException/ArrayIterator/ArrayObject/EmptyIterator/SplFixedArray/SplObjectStorage/WeakMap/WeakReference/Generator) + curl(curl_init/curl_setopt/curl_setopt_array/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close/curl_version) + dns(dns_get_record) + openssl(openssl_encrypt/openssl_decrypt/openssl_random_pseudo_bytes/openssl_pkey_get_private/openssl_pkey_get_public/openssl_pkey_get_details/openssl_sign/openssl_verify/openssl_x509_read/openssl_x509_parse/openssl_get_cert_locations) + net(inet_pton/inet_ntop) + password(password_hash/password_verify) + random(random_bytes/random_int) + runtime(getopt/php_ini_loaded_file/get_cfg_var/json_encode/json_decode/preg_replace_callback/flock/ini_set/mb_convert_encoding/hash_hmac/get_included_files/realpath/is_dir/preg_match/fclose/filter_var/is_file/is_readable/filesize/file_get_contents/is_writable/file_put_contents/unlink/sys_get_temp_dir/preg_replace/set_error_handler/getenv/fopen/fread/fwrite/mkdir/rmdir/rename/copy/scandir/getcwd/preg_match_all/stream_context_create/spl_autoload_register/php_uname/date_default_timezone_get/version_compare/defined/method_exists/dirname/array_is_list/chr/mb_strlen/mb_check_encoding/mb_strtolower/mb_substr/spl_autoload_unregister/preg_split/preg_quote/restore_error_handler/ctype_digit/ctype_alpha/hash_equals/hash_file/mb_strpos/mb_strtoupper/mb_stripos/mb_trim/mb_str_split/mb_str_pad/mb_ereg_replace/intdiv/chdir/set_include_path/hrtime/ob_start/ob_get_level/ob_end_clean/ob_get_clean/hash/bin2hex/clearstatcache/file_exists/filemtime/parse_url/http_response_code/ord/sprintf/base64_encode/base64_decode/parse_str/http_build_query/header/readfile/pathinfo/basename/fputcsv/fgetcsv/serialize/unserialize/tmpfile/stream_get_meta_data/var_export/gmdate/md5/uniqid/strtr/time/microtime/set_exception_handler/restore_exception_handler/rawurldecode/round/php_ini_scanned_files/usleep/libxml_use_internal_errors/json_last_error/urlencode/urldecode/glob/memory_get_usage/memory_get_peak_usage/class_alias/class_implements/property_exists/call_user_func/error_reporting/libxml_clear_errors/libxml_get_errors/stream_select/stream_set_blocking/fseek/fflush/ftruncate/register_shutdown_function/error_get_last/vsprintf/file/iterator_to_array/rewind/sleep/dir/usort/ksort/str_ends_with/filter_has_var/str_starts_with/str_contains/interface_exists/trait_exists/enum_exists/define/strpos/strrpos/stripos/strcasecmp/get_class/is_scalar/substr_count/get_declared_classes/get_declared_interfaces/get_declared_traits/ini_get) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire/session_destroy/session_id/session_write_close) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType/PNG/JPG/GIF/WEBP (imagettftext, imagepng, imagecreatetruecolor, imagecreatefrompng/jpeg/gif/webp, imagejpeg/gif/webp, imagesavealpha, imagecolorallocatealpha, imagefill, imagecolordeallocate, imagedestroy, imagealphablending, imagettfbbox, imagecopyresampled, imagerotate, imagefilledrectangle), exif_read_data, ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, Dom\\HTMLElement, Dom\\NodeList, Dom\\Attr, Dom\\NamedNodeMap, Dom\\HTMLCollection, Dom\\Text, Dom\\Comment, Dom\\DocumentFragment, PDO, PDOStatement, DOMDocument, DOMXPath, SimpleXMLElement, Phar, XMLWriter, XMLReader, DateTimeZone, DateTimeImmutable, DateTime, DateInterval, DatePeriod, DateInvalidTimeZoneException, DateMalformedStringException, DateMalformedIntervalStringException, Random\\RandomException, ReflectionClass, ReflectionMethod, ReflectionProperty, ReflectionObject, ReflectionFunction, RecursiveDirectoryIterator, RecursiveIteratorIterator, FilesystemIterator, SplFileInfo, Closure, OpenSSLCertificate, OpenSSLAsymmetricKey, PDOException, RuntimeException, GdImage, CurlHandle, Socket, InflateContext, DeflateContext, InvalidArgumentException, LogicException, ValueError, DivisionByZeroError, TypeError, ErrorException, UnexpectedValueException, DomainException, RangeException, OutOfBoundsException, SplFileObject, SplTempFileObject, DirectoryIterator, FilterIterator, RecursiveFilterIterator, IteratorIterator, AppendIterator, RegexIterator, RecursiveRegexIterator, DOMElement, DOMAttr, DOMCharacterData, DOMText, DOMDocumentFragment, DOMNode, DOMNodeList, DOMException, ReflectionParameter, ReflectionNamedType, ReflectionUnionType, ReflectionIntersectionType, ReflectionClassConstant, ReflectionAttribute, ReflectionException, ReflectionEnum, ReflectionEnumUnitCase, ReflectionEnumBackedCase, JsonException, stdClass, Exception, Error, AssertionError, Attribute, Directory, BadMethodCallException, ArrayIterator, ArrayObject, EmptyIterator, SplFixedArray, SplObjectStorage, WeakMap, WeakReference, Generator, curl_init/setopt/setopt_array/exec/errno/error/getinfo/reset/close/version, dns_get_record, openssl_encrypt/decrypt/random_pseudo_bytes/pkey_get_private/pkey_get_public/pkey_get_details/sign/verify, openssl_x509_read, openssl_x509_parse, openssl_get_cert_locations, inet_pton, inet_ntop, password_hash, password_verify, random_bytes, random_int, getopt, php_ini_loaded_file, get_cfg_var, json_encode, json_decode, preg_replace_callback, flock, ini_set, mb_convert_encoding, hash_hmac, get_included_files, realpath, is_dir, preg_match, fclose, filter_var, is_file, is_readable, filesize, file_get_contents, is_writable, file_put_contents, unlink, sys_get_temp_dir, preg_replace, set_error_handler, getenv, fopen, fread, fwrite, mkdir, rmdir, rename, copy, scandir, getcwd, preg_match_all, stream_context_create, spl_autoload_register, php_uname, date_default_timezone_get, version_compare, defined, method_exists, dirname, array_is_list, chr, mb_strlen, mb_check_encoding, mb_strtolower, mb_substr, spl_autoload_unregister, preg_split, preg_quote, restore_error_handler, ctype_digit, ctype_alpha, hash_equals, hash_file, mb_strpos, mb_strtoupper, mb_stripos, mb_trim, mb_str_split, mb_str_pad, mb_ereg_replace, intdiv, chdir, set_include_path, hrtime, ob_start, ob_get_level, ob_end_clean, ob_get_clean, hash, bin2hex, clearstatcache, file_exists, filemtime, parse_url, http_response_code, ord, sprintf, base64_encode, base64_decode, parse_str, http_build_query, header, readfile, pathinfo, basename, fputcsv, fgetcsv, serialize, unserialize, tmpfile, stream_get_meta_data, var_export, gmdate, md5, uniqid, strtr, time, microtime, set_exception_handler, restore_exception_handler, rawurldecode, round, php_ini_scanned_files, usleep, libxml_use_internal_errors, json_last_error, urlencode, urldecode, glob, memory_get_usage, memory_get_peak_usage, class_alias, class_implements, property_exists, call_user_func, error_reporting, libxml_clear_errors, libxml_get_errors, stream_select, stream_set_blocking, fseek, fflush, ftruncate, register_shutdown_function, error_get_last, vsprintf, file, iterator_to_array, rewind, sleep, dir, usort, ksort, str_ends_with, filter_has_var, str_starts_with, str_contains, interface_exists, trait_exists, enum_exists, define, strpos, strrpos, stripos, strcasecmp, get_class, is_scalar, substr_count, get_declared_classes, get_declared_interfaces, get_declared_traits, session_start/status/unset/cache_limiter/cache_expire/destroy/id/write_close',
+    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType/PNG/JPG/GIF/WEBP (imagettftext, imagepng, imagecreatetruecolor, imagecreatefrompng/jpeg/gif/webp, imagejpeg/gif/webp, imagesavealpha, imagecolorallocatealpha, imagefill, imagecolordeallocate, imagedestroy, imagealphablending, imagettfbbox, imagecopyresampled, imagerotate, imagefilledrectangle), exif_read_data, ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, Dom\\HTMLElement, Dom\\NodeList, Dom\\Attr, Dom\\NamedNodeMap, Dom\\HTMLCollection, Dom\\Text, Dom\\Comment, Dom\\DocumentFragment, PDO, PDOStatement, DOMDocument, DOMXPath, SimpleXMLElement, Phar, XMLWriter, XMLReader, DateTimeZone, DateTimeImmutable, DateTime, DateInterval, DatePeriod, DateInvalidTimeZoneException, DateMalformedStringException, DateMalformedIntervalStringException, Random\\RandomException, ReflectionClass, ReflectionMethod, ReflectionProperty, ReflectionObject, ReflectionFunction, RecursiveDirectoryIterator, RecursiveIteratorIterator, FilesystemIterator, SplFileInfo, Closure, OpenSSLCertificate, OpenSSLAsymmetricKey, PDOException, RuntimeException, GdImage, CurlHandle, Socket, InflateContext, DeflateContext, InvalidArgumentException, LogicException, ValueError, DivisionByZeroError, TypeError, ErrorException, UnexpectedValueException, DomainException, RangeException, OutOfBoundsException, SplFileObject, SplTempFileObject, DirectoryIterator, FilterIterator, RecursiveFilterIterator, IteratorIterator, AppendIterator, RegexIterator, RecursiveRegexIterator, DOMElement, DOMAttr, DOMCharacterData, DOMText, DOMDocumentFragment, DOMNode, DOMNodeList, DOMException, ReflectionParameter, ReflectionNamedType, ReflectionUnionType, ReflectionIntersectionType, ReflectionClassConstant, ReflectionAttribute, ReflectionException, ReflectionEnum, ReflectionEnumUnitCase, ReflectionEnumBackedCase, JsonException, stdClass, Exception, Error, AssertionError, Attribute, Directory, BadMethodCallException, ArrayIterator, ArrayObject, EmptyIterator, SplFixedArray, SplObjectStorage, WeakMap, WeakReference, Generator, curl_init/setopt/setopt_array/exec/errno/error/getinfo/reset/close/version, dns_get_record, openssl_encrypt/decrypt/random_pseudo_bytes/pkey_get_private/pkey_get_public/pkey_get_details/sign/verify, openssl_x509_read, openssl_x509_parse, openssl_get_cert_locations, inet_pton, inet_ntop, password_hash, password_verify, random_bytes, random_int, getopt, php_ini_loaded_file, get_cfg_var, json_encode, json_decode, preg_replace_callback, flock, ini_set, mb_convert_encoding, hash_hmac, get_included_files, realpath, is_dir, preg_match, fclose, filter_var, is_file, is_readable, filesize, file_get_contents, is_writable, file_put_contents, unlink, sys_get_temp_dir, preg_replace, set_error_handler, getenv, fopen, fread, fwrite, mkdir, rmdir, rename, copy, scandir, getcwd, preg_match_all, stream_context_create, spl_autoload_register, php_uname, date_default_timezone_get, version_compare, defined, method_exists, dirname, array_is_list, chr, mb_strlen, mb_check_encoding, mb_strtolower, mb_substr, spl_autoload_unregister, preg_split, preg_quote, restore_error_handler, ctype_digit, ctype_alpha, hash_equals, hash_file, mb_strpos, mb_strtoupper, mb_stripos, mb_trim, mb_str_split, mb_str_pad, mb_ereg_replace, intdiv, chdir, set_include_path, hrtime, ob_start, ob_get_level, ob_end_clean, ob_get_clean, hash, bin2hex, clearstatcache, file_exists, filemtime, parse_url, http_response_code, ord, sprintf, base64_encode, base64_decode, parse_str, http_build_query, header, readfile, pathinfo, basename, fputcsv, fgetcsv, serialize, unserialize, tmpfile, stream_get_meta_data, var_export, gmdate, md5, uniqid, strtr, time, microtime, set_exception_handler, restore_exception_handler, rawurldecode, round, php_ini_scanned_files, usleep, libxml_use_internal_errors, json_last_error, urlencode, urldecode, glob, memory_get_usage, memory_get_peak_usage, class_alias, class_implements, property_exists, call_user_func, error_reporting, libxml_clear_errors, libxml_get_errors, stream_select, stream_set_blocking, fseek, fflush, ftruncate, register_shutdown_function, error_get_last, vsprintf, file, iterator_to_array, rewind, sleep, dir, usort, ksort, str_ends_with, filter_has_var, str_starts_with, str_contains, interface_exists, trait_exists, enum_exists, define, strpos, strrpos, stripos, strcasecmp, get_class, is_scalar, substr_count, get_declared_classes, get_declared_interfaces, get_declared_traits, ini_get, session_start/status/unset/cache_limiter/cache_expire/destroy/id/write_close',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 
@@ -2776,7 +2788,7 @@ $checks[] = [
 ];
 
 // 4. php.ini: memory_limit
-$rawMemoryLimit = (string) ini_get('memory_limit');
+$rawMemoryLimit = (string) qaIniGetSafe('memory_limit');
 $memoryBytes = parseIniBytes($rawMemoryLimit);
 $minMemoryBytes = 256 * 1024 * 1024;
 $recMemoryBytes = 1024 * 1024 * 1024;
@@ -2802,7 +2814,7 @@ $checks[] = [
 ];
 
 // 5. php.ini: post_max_size
-$rawPostMax = (string) ini_get('post_max_size');
+$rawPostMax = (string) qaIniGetSafe('post_max_size');
 $postMaxBytes = parseIniBytes($rawPostMax);
 $minPostBytes = 20 * 1024 * 1024;
 $postOk = ($postMaxBytes === 0) || ($postMaxBytes !== null && $postMaxBytes >= $minPostBytes);
@@ -2817,7 +2829,7 @@ $checks[] = [
 ];
 
 // 6. php.ini: upload_max_filesize (unlike post_max_size, 0 means 0 bytes allowed, not unlimited)
-$rawUploadMax = (string) ini_get('upload_max_filesize');
+$rawUploadMax = (string) qaIniGetSafe('upload_max_filesize');
 $uploadMaxBytes = parseIniBytes($rawUploadMax);
 $minUploadBytes = 20 * 1024 * 1024;
 $uploadOk = ($uploadMaxBytes !== null && $uploadMaxBytes >= $minUploadBytes);
@@ -2852,7 +2864,7 @@ $checks[] = evaluatePhpWebTimeoutIni(
 );
 
 // 7. php.ini: date.timezone (explicitly set, valid IANA identifier, UTC recommended)
-$rawTimezone = trim((string) ini_get('date.timezone'));
+$rawTimezone = trim((string) qaIniGetSafe('date.timezone'));
 $dateTimeZoneAvailable = class_exists('DateTimeZone', false) && !in_array('datetimezone', $disabledClasses, true);
 $validIdentifiers = $dateTimeZoneAvailable ? DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC) : [];
 if (!$dateTimeZoneAvailable) {
@@ -2893,7 +2905,7 @@ $checks[] = [
 ];
 
 // 7a. php.ini: allow_url_fopen (required by Composer HTTPS/Packagist transport)
-$rawAllowUrlFopen = ini_get('allow_url_fopen');
+$rawAllowUrlFopen = qaIniGetSafe('allow_url_fopen');
 $allowUrlFopenOn = qaParseBoolIni($rawAllowUrlFopen);
 $checks[] = [
     'name' => 'PHP allow_url_fopen',
@@ -2905,12 +2917,12 @@ $checks[] = [
 ];
 
 // 7a2. php.ini: file_uploads, max_file_uploads & enable_post_data_reading (required for HTTP multipart uploads & form POST)
-$rawFileUploads = ini_get('file_uploads');
+$rawFileUploads = qaIniGetSafe('file_uploads');
 $fileUploadsOn = qaParseBoolIni($rawFileUploads);
-$rawMaxFileUploads = trim((string) ini_get('max_file_uploads'));
+$rawMaxFileUploads = trim((string) qaIniGetSafe('max_file_uploads'));
 $maxFileUploadsVal = qaParseIniSignedInt($rawMaxFileUploads);
 $maxFileUploadsOk = $maxFileUploadsVal !== null && $maxFileUploadsVal >= 20;
-$rawEnablePostReading = ini_get('enable_post_data_reading');
+$rawEnablePostReading = qaIniGetSafe('enable_post_data_reading');
 $enablePostReadingOn = qaParseBoolIni($rawEnablePostReading);
 $uploadIniIssues = [];
 if (!$fileUploadsOn) {
@@ -2935,11 +2947,11 @@ $checks[] = [
 // 7a3. php.ini: CLI & cli-server OPcache (restrict_api emits un-silenced E_WARNING on opcache_invalidate()
 //      even when enable=0/enable_cli=0; enable_cli=1 + validate_timestamps=0 / file_cache_only breaks cache invalidation)
 $opcacheLoaded = extension_loaded('Zend OPcache');
-$rawOpcacheEnable = $opcacheLoaded ? ini_get('opcache.enable') : false;
-$rawOpcacheCli = $opcacheLoaded ? ini_get('opcache.enable_cli') : false;
-$rawOpcacheValidate = $opcacheLoaded ? ini_get('opcache.validate_timestamps') : false;
-$rawOpcacheRestrictApi = $opcacheLoaded ? trim((string) ini_get('opcache.restrict_api')) : '';
-$rawOpcacheFileCacheOnly = $opcacheLoaded ? ini_get('opcache.file_cache_only') : false;
+$rawOpcacheEnable = $opcacheLoaded ? qaIniGetSafe('opcache.enable') : false;
+$rawOpcacheCli = $opcacheLoaded ? qaIniGetSafe('opcache.enable_cli') : false;
+$rawOpcacheValidate = $opcacheLoaded ? qaIniGetSafe('opcache.validate_timestamps') : false;
+$rawOpcacheRestrictApi = $opcacheLoaded ? trim((string) qaIniGetSafe('opcache.restrict_api')) : '';
+$rawOpcacheFileCacheOnly = $opcacheLoaded ? qaIniGetSafe('opcache.file_cache_only') : false;
 $opcacheEnabled = $opcacheLoaded && qaParseBoolIni($rawOpcacheEnable);
 $opcacheCliSettingOn = $opcacheLoaded && qaParseBoolIni($rawOpcacheCli);
 $opcacheCliActive = $opcacheEnabled && $opcacheCliSettingOn;
@@ -3126,9 +3138,9 @@ function qaValidatePemCaBundleDir(string $dir): ?string
     return 'contains no OpenSSL subject-hashed X.509 PEM certificate (<8-hex>.0; run openssl rehash or set SSL_CERT_FILE / openssl.cafile / curl.cainfo)';
 }
 
-$rawOpenSslCaFile = trim((string) ini_get('openssl.cafile'));
-$rawOpenSslCaPath = trim((string) ini_get('openssl.capath'));
-$rawCurlCaInfo = trim((string) ini_get('curl.cainfo'));
+$rawOpenSslCaFile = trim((string) qaIniGetSafe('openssl.cafile'));
+$rawOpenSslCaPath = trim((string) qaIniGetSafe('openssl.capath'));
+$rawCurlCaInfo = trim((string) qaIniGetSafe('curl.cainfo'));
 $envSslCertFile = qaGetenvSafe('SSL_CERT_FILE');
 $rawSslCertFile = is_string($envSslCertFile) ? trim($envSslCertFile) : '';
 $envSslCertDir = qaGetenvSafe('SSL_CERT_DIR');
@@ -3321,9 +3333,9 @@ function qaProbePhpTempDir(string $dir, string $label): ?string
     return null;
 }
 
-$rawSysTempDirIni = trim((string) ini_get('sys_temp_dir'));
+$rawSysTempDirIni = trim((string) qaIniGetSafe('sys_temp_dir'));
 $resolvedSysTempDir = function_exists('sys_get_temp_dir') ? trim(sys_get_temp_dir()) : '';
-$rawUploadTempDirIni = trim((string) ini_get('upload_tmp_dir'));
+$rawUploadTempDirIni = trim((string) qaIniGetSafe('upload_tmp_dir'));
 $tempErrors = [];
 $tempDetails = [];
 
@@ -3363,8 +3375,8 @@ if ($rawUploadTempDirIni !== '') {
     }
 }
 
-$rawSessionHandler = strtolower(trim((string) ini_get('session.save_handler')));
-$rawSessionSavePath = trim((string) ini_get('session.save_path'));
+$rawSessionHandler = strtolower(trim((string) qaIniGetSafe('session.save_handler')));
+$rawSessionSavePath = trim((string) qaIniGetSafe('session.save_path'));
 if (($rawSessionHandler === '' || $rawSessionHandler === 'files') && $rawSessionSavePath !== '') {
     // Strip optional PHP session.save_path "N;" or "N;MODE;" prefix before probing directory.
     if (function_exists('preg_replace')) {
@@ -3545,7 +3557,7 @@ $checks[] = [
 ];
 
 // 7e. PHP open_basedir & auto_prepend_file / auto_append_file checks
-$openBasedirRaw = ini_get('open_basedir');
+$openBasedirRaw = qaIniGetSafe('open_basedir');
 $openBasedirVal = is_string($openBasedirRaw) ? trim($openBasedirRaw) : '';
 $openBasedirStatus = 'PASS';
 $openBasedirDisplay = 'none (unrestricted)';
@@ -3566,8 +3578,8 @@ $checks[] = [
     'remediation' => $openBasedirRem,
 ];
 
-$autoPrependRaw = ini_get('auto_prepend_file');
-$autoAppendRaw = ini_get('auto_append_file');
+$autoPrependRaw = qaIniGetSafe('auto_prepend_file');
+$autoAppendRaw = qaIniGetSafe('auto_append_file');
 $autoPrependVal = is_string($autoPrependRaw) ? trim($autoPrependRaw) : '';
 $autoAppendVal = is_string($autoAppendRaw) ? trim($autoAppendRaw) : '';
 $autoPrependOk = ($autoPrependVal === '' && $autoAppendVal === '');
@@ -3585,14 +3597,14 @@ $checks[] = [
 ];
 
 // 7f. PHP CLI Runtime INI (variables_order includes GPCS & register_argc_argv = On)
-$variablesOrderRaw = trim((string) ini_get('variables_order'));
+$variablesOrderRaw = trim((string) qaIniGetSafe('variables_order'));
 $missingVarOrderChars = [];
 foreach (['G', 'P', 'C', 'S'] as $reqVoChar) {
     if (qaStriposSafe($variablesOrderRaw, $reqVoChar) === false) {
         $missingVarOrderChars[] = $reqVoChar;
     }
 }
-$regArgvRaw = ini_get('register_argc_argv');
+$regArgvRaw = qaIniGetSafe('register_argc_argv');
 $regArgvOn = qaParseBoolIni($regArgvRaw);
 $cliRuntimeIniIssues = [];
 if (count($missingVarOrderChars) > 0) {
@@ -3616,9 +3628,9 @@ $checks[] = [
 ];
 
 // 7g. PHP Charset & Query Encoding (default_charset = UTF-8, arg_separator.output = &, arg_separator.input includes &)
-$defaultCharsetRaw = trim((string) ini_get('default_charset'));
-$argSepOutRaw = (string) ini_get('arg_separator.output');
-$argSepInRaw = (string) ini_get('arg_separator.input');
+$defaultCharsetRaw = trim((string) qaIniGetSafe('default_charset'));
+$argSepOutRaw = (string) qaIniGetSafe('arg_separator.output');
+$argSepInRaw = (string) qaIniGetSafe('arg_separator.input');
 $charsetEncodingIssues = [];
 if (qaStrcasecmpSafe($defaultCharsetRaw, 'UTF-8') !== 0) {
     $charsetEncodingIssues[] = 'default_charset=' . ($defaultCharsetRaw !== '' ? $defaultCharsetRaw : '(empty)') . ' (expected UTF-8)';
@@ -3644,8 +3656,8 @@ $checks[] = [
 ];
 
 // 7h. PHP Float Precision (precision = -1 or >= 14 & serialize_precision = -1 or >= 14)
-$precisionRaw = trim((string) ini_get('precision'));
-$serPrecisionRaw = trim((string) ini_get('serialize_precision'));
+$precisionRaw = trim((string) qaIniGetSafe('precision'));
+$serPrecisionRaw = trim((string) qaIniGetSafe('serialize_precision'));
 $precisionVal = qaParseIniSignedInt($precisionRaw);
 $serPrecisionVal = qaParseIniSignedInt($serPrecisionRaw);
 $precisionOk = $precisionVal !== null && ($precisionVal === -1 || $precisionVal >= 14);
@@ -3672,7 +3684,7 @@ $checks[] = [
 ];
 
 // 7i. PHP filter.default (must be empty or unsafe_raw; non-raw filters silently HTML-encode $_GET/$_POST/$_COOKIE)
-$rawFilterDefault = trim((string) ini_get('filter.default'));
+$rawFilterDefault = trim((string) qaIniGetSafe('filter.default'));
 $filterDefaultOk = ($rawFilterDefault === '' || qaStrcasecmpSafe($rawFilterDefault, 'unsafe_raw') === 0);
 $checks[] = [
     'name' => 'PHP filter.default',
@@ -3686,27 +3698,27 @@ $checks[] = [
 ];
 
 // 7j. PHP Runtime Safety INI (zlib.output_compression, short_open_tag, unserialize_max_depth, max_input_vars, pcre.recursion_limit, pcre.backtrack_limit)
-$rawZlibComp = ini_get('zlib.output_compression');
+$rawZlibComp = qaIniGetSafe('zlib.output_compression');
 $zlibCompTrim = is_string($rawZlibComp) ? trim($rawZlibComp) : '';
 $zlibCompLow = strtolower($zlibCompTrim);
 $zlibExplicitOff = $zlibCompTrim === '' || in_array($zlibCompLow, ['off', 'false', 'no'], true);
 $zlibCompBytes = $zlibExplicitOff ? 0 : parseIniBytes($zlibCompTrim);
 $zlibCompOn = !$zlibExplicitOff && (qaParseBoolIni($rawZlibComp) || $zlibCompBytes === null || $zlibCompBytes !== 0);
-$rawShortOpen = ini_get('short_open_tag');
+$rawShortOpen = qaIniGetSafe('short_open_tag');
 $shortOpenOn = qaParseBoolIni($rawShortOpen);
-$rawUnserializeDepth = trim((string) ini_get('unserialize_max_depth'));
+$rawUnserializeDepth = trim((string) qaIniGetSafe('unserialize_max_depth'));
 $unserializeDepthVal = qaParseIniSignedInt($rawUnserializeDepth);
 $unserializeDepthOk = $unserializeDepthVal !== null && ($unserializeDepthVal === 0 || $unserializeDepthVal >= 1024);
-$rawMaxInputVars = trim((string) ini_get('max_input_vars'));
+$rawMaxInputVars = trim((string) qaIniGetSafe('max_input_vars'));
 $maxInputVarsVal = qaParseIniSignedInt($rawMaxInputVars);
 $maxInputVarsOk = $maxInputVarsVal !== null && $maxInputVarsVal >= 1000;
-$rawMaxInputNesting = trim((string) ini_get('max_input_nesting_level'));
+$rawMaxInputNesting = trim((string) qaIniGetSafe('max_input_nesting_level'));
 $maxInputNestingVal = qaParseIniSignedInt($rawMaxInputNesting);
 $maxInputNestingOk = $maxInputNestingVal !== null && $maxInputNestingVal >= 16;
-$rawPcreRec = trim((string) ini_get('pcre.recursion_limit'));
+$rawPcreRec = trim((string) qaIniGetSafe('pcre.recursion_limit'));
 $pcreRecVal = qaParseIniSignedInt($rawPcreRec);
 $pcreRecOk = $pcreRecVal !== null && $pcreRecVal >= 10000;
-$rawPcreBacktrack = trim((string) ini_get('pcre.backtrack_limit'));
+$rawPcreBacktrack = trim((string) qaIniGetSafe('pcre.backtrack_limit'));
 $pcreBacktrackVal = qaParseIniSignedInt($rawPcreBacktrack);
 $pcreBacktrackOk = $pcreBacktrackVal !== null && $pcreBacktrackVal >= 100000;
 $safetyIniIssues = [];

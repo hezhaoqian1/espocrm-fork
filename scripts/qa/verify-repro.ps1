@@ -1139,6 +1139,10 @@ function Invoke-ReproPhpUnit {
     $phpunitArgs.Add('-d')
     $phpunitArgs.Add('session.auto_start=0')
     $phpunitArgs.Add('-d')
+    $phpunitArgs.Add('display_errors=0')
+    $phpunitArgs.Add('-d')
+    $phpunitArgs.Add('display_startup_errors=0')
+    $phpunitArgs.Add('-d')
     $phpunitArgs.Add("sys_temp_dir=$reproTmpDir")
     $phpunitArgs.Add('-d')
     $phpunitArgs.Add('session.save_handler=files')
@@ -1574,7 +1578,8 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($outParent)) {
         New-Item -ItemType Directory -Path $outParent -Force | Out-Null
     }
-    $safeProofJson = Protect-QaSecretText -Text ($proofObj | ConvertTo-Json -Depth 8) -Secrets @($DbPassword)
+    $safeProofObj = Protect-QaObjectSecrets -InputObject $proofObj -Secrets @($DbPassword)
+    $safeProofJson = $safeProofObj | ConvertTo-Json -Depth 8
     [System.IO.File]::WriteAllText($OutputJson, $safeProofJson, [System.Text.UTF8Encoding]::new($false))
     Write-Host "Proof JSON written: $OutputJson" -ForegroundColor Cyan
 
