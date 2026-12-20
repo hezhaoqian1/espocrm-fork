@@ -29,6 +29,7 @@
 
 namespace Espo\Tools\Export;
 
+use Espo\Core\Acl;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\FieldProcessing\Loader\Params as LoaderParams;
 use Espo\Core\Record\Service as RecordService;
@@ -57,12 +58,17 @@ class Collection implements IteratorAggregate
         private RecordService $recordService,
         private ProcessorParams $processorParams,
         private bool $applyAccessControl = true,
+        private ?Acl $acl = null,
     ) {}
 
     public function getIterator(): Traversable
     {
         return (function () {
             foreach ($this->collection as $entity) {
+                if ($this->applyAccessControl && $this->acl !== null && !$this->acl->checkEntityRead($entity)) {
+                    continue;
+                }
+
                 $this->prepareEntity($entity);
 
                 yield $entity;

@@ -62,6 +62,10 @@ class AssignmentCheck implements SaveHook
             return;
         }
 
+        if ($this->user->isPortal()) {
+            throw new Forbidden('Not permitted to post standalone notes.');
+        }
+
         $userTeamIdList = $this->user->getTeamIdList();
 
         $userIdList = $entity->getLinkMultipleIdList('users');
@@ -110,6 +114,16 @@ class AssignmentCheck implements SaveHook
 
         $messagePermission = $this->acl->getPermissionLevel(Permission::MESSAGE);
         $portalPermission = $this->acl->getPermissionLevel(Permission::PORTAL);
+
+        if (
+            !in_array(
+                $messagePermission,
+                [AclTable::LEVEL_ALL, AclTable::LEVEL_TEAM, AclTable::LEVEL_NO],
+                true
+            )
+        ) {
+            $messagePermission = AclTable::LEVEL_NO;
+        }
 
         if ($messagePermission === AclTable::LEVEL_NO) {
             if (

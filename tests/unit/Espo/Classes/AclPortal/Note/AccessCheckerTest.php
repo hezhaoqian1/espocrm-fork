@@ -203,10 +203,8 @@ class AccessCheckerTest extends TestCase
         $scopeData = ScopeData::fromRaw((object) ['create' => Table::LEVEL_YES]);
 
         $defaultChecker = $this->createMock(DefaultAccessChecker::class);
-        $defaultChecker->expects($this->once())
-            ->method('checkEntityCreate')
-            ->with($user, $standalone, $scopeData)
-            ->willReturn(false);
+        $defaultChecker->expects($this->never())
+            ->method('checkEntityCreate');
 
         $entityManager = $this->createMock(EntityManager::class);
         $this->configureValidRdbEntityTypes(

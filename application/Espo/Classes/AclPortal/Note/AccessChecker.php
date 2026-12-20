@@ -85,10 +85,6 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         $hasParentId = is_string($parentId) && $parentId !== '';
         $hasParentType = is_string($parentType) && $parentType !== '';
 
-        if (!$hasParentId && !$hasParentType) {
-            return $this->defaultAccessChecker->checkEntityCreate($user, $entity, $data);
-        }
-
         if (!$hasParentId || !$hasParentType || !$this->isValidRdbParentType($parentType)) {
             return false;
         }
@@ -111,6 +107,12 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
      */
     public function checkEntityRead(User $user, Entity $entity, ScopeData $data): bool
     {
+        $entity = $this->hydrateNoteForAcl($entity);
+
+        if ($entity === null) {
+            return false;
+        }
+
         if ($entity->isInternal()) {
             return false;
         }
@@ -160,7 +162,9 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return false;
         }
 
-        if ($entity->getCreatedById() === $user->getId()) {
+        $creatorId = $entity->getCreatedById();
+
+        if (is_string($creatorId) && $creatorId !== '' && $creatorId === $user->getId()) {
             return true;
         }
 
@@ -368,6 +372,38 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         }
 
         return true;
+    }
+
+    private function hydrateNoteForAcl(Note $entity): ?Note
+    {
+        if (
+            !$entity->isPartiallyLoaded() ||
+            !$entity->hasId() ||
+            $entity->getId() === ''
+        ) {
+            return $entity;
+        }
+
+        foreach ([
+            'type',
+            'parentId',
+            'parentType',
+            'relatedId',
+            'relatedType',
+            'createdById',
+            'isInternal',
+            'targetType',
+            'isGlobal',
+            'data',
+        ] as $attr) {
+            if (!$entity->hasLoadedAttribute($attr)) {
+                $loaded = $this->entityManager->getEntityById(Note::ENTITY_TYPE, $entity->getId());
+
+                return $loaded instanceof Note ? $loaded : null;
+            }
+        }
+
+        return $entity;
     }
 
     private function isValidRdbParentType(string $parentType): bool

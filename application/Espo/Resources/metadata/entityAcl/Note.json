@@ -5,6 +5,9 @@
         },
         "users": {
             "readOnly": true
+        },
+        "portals": {
+            "readOnly": true
         }
     }
 }

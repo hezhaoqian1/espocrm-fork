@@ -185,6 +185,7 @@ class ExportTest extends TestCase
             $acl = $this->createMock(Acl::class);
             $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
             $acl->method('getScopeRestrictedAttributeList')->willReturn([]);
+            $acl->method('checkEntityRead')->willReturn(true);
 
             $user = $this->createMock(User::class);
             $user->method('getId')->willReturn('u-1');

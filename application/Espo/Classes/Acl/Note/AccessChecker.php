@@ -117,6 +117,12 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return true;
         }
 
+        $entity = $this->hydrateNoteForAcl($entity);
+
+        if ($entity === null) {
+            return false;
+        }
+
         $noteType = $entity->getType();
         $dataEmailId = $entity->getData()->emailId ?? null;
         $hasDataEmailId = is_string($dataEmailId) && $dataEmailId !== '';
@@ -639,6 +645,38 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         }
 
         return array_map('strval', array_keys($idMap));
+    }
+
+    private function hydrateNoteForAcl(Note $entity): ?Note
+    {
+        if (
+            !$entity->isPartiallyLoaded() ||
+            !$entity->hasId() ||
+            $entity->getId() === ''
+        ) {
+            return $entity;
+        }
+
+        foreach ([
+            'type',
+            'parentId',
+            'parentType',
+            'relatedId',
+            'relatedType',
+            'createdById',
+            'isInternal',
+            'targetType',
+            'isGlobal',
+            'data',
+        ] as $attr) {
+            if (!$entity->hasLoadedAttribute($attr)) {
+                $loaded = $this->entityManager->getEntityById(Note::ENTITY_TYPE, $entity->getId());
+
+                return $loaded instanceof Note ? $loaded : null;
+            }
+        }
+
+        return $entity;
     }
 
     private function isValidRdbParentType(string $parentType): bool

@@ -143,6 +143,7 @@ class Export
             recordService: $recordService,
             processorParams: $processorParams,
             applyAccessControl: $params->applyAccessControl(),
+            acl: $this->acl,
         );
 
         $stream = $processor->process($processorParams, $exportCollection);

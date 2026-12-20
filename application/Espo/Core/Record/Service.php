@@ -84,6 +84,7 @@ use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Collection;
 use Espo\ORM\Query\Part\WhereClause;
 use Espo\ORM\Type\AttributeType;
+use Espo\Services\Note as NoteRecordService;
 use Espo\Tools\Stream\Service as StreamService;
 use Espo\Entities\User;
 
@@ -1059,8 +1060,32 @@ class Service implements Crud,
 
         $recordService = $this->recordServiceContainer->get($foreignEntityType);
 
-        $disableCount = $this->metadata
-            ->get("recordDefs.$this->entityType.relationships.$link.countDisabled") ?? false;
+        $disableCount = (bool) ($this->metadata
+            ->get("recordDefs.$this->entityType.relationships.$link.countDisabled") ?? false);
+
+        if (
+            !$skipAcl &&
+            $recordService instanceof NoteRecordService &&
+            !(
+                $this->user->isSuperAdmin() &&
+                $this->user->isEffectiveAdmin() &&
+                !$this->user->isPortal() &&
+                $this->acl->checkAdmin()
+            )
+        ) {
+            $preparedSearchParams = $this->prepareLinkSearchParams(
+                $recordService->prepareSearchParams($searchParams),
+                $link
+            );
+
+            return $recordService->findRelated(
+                $this->entityManager->getRDBRepository($this->entityType)->getRelation($entity, $link),
+                $preparedSearchParams,
+                $disableCount,
+                $this->user,
+                $this->acl,
+            );
+        }
 
         $maxSize = $searchParams->getMaxSize();
 
