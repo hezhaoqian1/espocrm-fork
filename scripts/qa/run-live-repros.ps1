@@ -806,7 +806,11 @@ function Get-QaGitHeadShort {
     return 'unknown'
 }
 
+$mariaDbAttempted = $false
+$mariaDbAttemptedAtUtc = $null
+
 try {
+    Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
     $gitHead = Get-QaGitHeadShort -RepoRootPath $repoRoot
     Write-Host "=== EspoCRM Live-HEAD Bug Reproduction Suite (version=$espoVersion, HEAD=$gitHead) ===" -ForegroundColor Cyan
 
@@ -821,6 +825,8 @@ try {
     }
     else {
         Write-Host "[DB] Starting isolated QA MariaDB on 127.0.0.1:$DbPort..." -ForegroundColor Cyan
+        $mariaDbAttempted = $true
+        $mariaDbAttemptedAtUtc = [DateTime]::UtcNow
         $mariaDbHandle = Start-QaMariaDb `
             -Toolchain $toolchain `
             -Port $DbPort `
@@ -1200,12 +1206,18 @@ finally {
             if (-not [string]::IsNullOrWhiteSpace($resolvedOutputJson) -and (Test-Path -LiteralPath $resolvedOutputJson -PathType Leaf)) {
                 $rlrExtraFiles.Add($resolvedOutputJson)
             }
+            $rlrMariaDiag = Resolve-QaMariaDbFailureDiagLogs -TmpRoot $defaults.TmpRoot -DbPort $DbPort -MariaDbHandle $mariaDbHandle -Attempted $mariaDbAttempted -AttemptedAtUtc $mariaDbAttemptedAtUtc
+            foreach ($rlrMariaExtra in @($rlrMariaDiag.ExtraFiles)) {
+                if (-not [string]::IsNullOrWhiteSpace($rlrMariaExtra) -and -not $rlrExtraFiles.Contains($rlrMariaExtra)) {
+                    $rlrExtraFiles.Add($rlrMariaExtra)
+                }
+            }
             $rlrDumpDbs = if ($dbReady) { @($DbName) } else { @() }
             $rlrArtDir = Save-QaFailureArtifacts `
                 -RepoRoot $repoRoot `
                 -RunId "live-repros-$runId" `
                 -ConsoleLogPath $(if (Test-Path -LiteralPath $rlrConsoleLogPath -PathType Leaf) { $rlrConsoleLogPath } else { '' }) `
-                -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
+                -MariaDbErrorLog $rlrMariaDiag.ErrorLog `
                 -ExtraLogDirs @((Join-Path $reproInstallDir 'data\logs')) `
                 -ExtraFiles @($rlrExtraFiles) `
                 -Toolchain $toolchain `

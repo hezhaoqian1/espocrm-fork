@@ -271,7 +271,9 @@ function Format-VcMarkdownReport {
     $safeTargetSubject = Protect-QaSecretText -Text ([string]$TargetSubject) -Secrets $RedactSecrets
     $null = $sb.AppendLine("| Base Ref | ``$safeBaseRef`` (``$BaseShort``) — $($safeBaseSubject -replace '\|', '\|') |")
     $null = $sb.AppendLine("| Target Ref | ``$safeTargetRef`` (``$TargetShort``) — $($safeTargetSubject -replace '\|', '\|') |")
-    $null = $sb.AppendLine("| PHP / MariaDB | PHP $PhpVersion / $MariaDbVersion |")
+    $safePhpVersion = (Protect-QaSecretText -Text ([string]$PhpVersion) -Secrets $RedactSecrets) -replace '\|', '\|'
+    $safeMariaDbVersion = (Protect-QaSecretText -Text ([string]$MariaDbVersion) -Secrets $RedactSecrets) -replace '\|', '\|'
+    $null = $sb.AppendLine("| PHP / MariaDB | PHP $safePhpVersion / $safeMariaDbVersion |")
     $null = $sb.AppendLine("| Parallel Workers | $Workers |")
     $null = $sb.AppendLine("| Wall-Clock Duration | **${TotalWallSec}s** (vs 826.37s sequential full baseline) |")
     if (-not [string]::IsNullOrWhiteSpace($SavedArtifactDir)) {
@@ -388,7 +390,11 @@ function Format-VcMarkdownReport {
             $null = $sb.AppendLine('| Bug ID | BaseRef (`' + $BaseShort + '`) | TargetRef (`' + $TargetShort + '`) | Verdict |')
             $null = $sb.AppendLine('| --- | :---: | :---: | :---: |')
             foreach ($lr in @($LiveBugCompareResults)) {
-                $null = $sb.AppendLine("| ``$($lr.BugId)`` | $($lr.BaseStatus) | $($lr.TargetStatus) | **$($lr.Verdict)** |")
+                $safeLrBugId = (Protect-QaSecretText -Text ([string]$lr.BugId) -Secrets $RedactSecrets) -replace '\|', '\|'
+                $safeLrBase = (Protect-QaSecretText -Text ([string]$lr.BaseStatus) -Secrets $RedactSecrets) -replace '\|', '\|'
+                $safeLrTarget = (Protect-QaSecretText -Text ([string]$lr.TargetStatus) -Secrets $RedactSecrets) -replace '\|', '\|'
+                $safeLrVerdict = (Protect-QaSecretText -Text ([string]$lr.Verdict) -Secrets $RedactSecrets) -replace '\|', '\|'
+                $null = $sb.AppendLine("| ``$safeLrBugId`` | $safeLrBase | $safeLrTarget | **$safeLrVerdict** |")
             }
             $null = $sb.AppendLine('')
         }
@@ -400,7 +406,8 @@ function Format-VcMarkdownReport {
         $null = $sb.AppendLine('| Worker | Files | Passed / Total | Failed | Errors | Elapsed (s) |')
         $null = $sb.AppendLine('| --- | ---: | ---: | ---: | ---: | ---: |')
         foreach ($wr in @($AffectedIntegSummary.WorkerRuns)) {
-            $null = $sb.AppendLine("| ``$($wr.Name)`` | $($wr.Files) | $($wr.Passed) / $($wr.Total) | $($wr.Failed) | $($wr.Errors) | $($wr.ElapsedSec) |")
+            $safeWrName = (Protect-QaSecretText -Text ([string]$wr.Name) -Secrets $RedactSecrets) -replace '\|', '\|'
+            $null = $sb.AppendLine("| ``$safeWrName`` | $($wr.Files) | $($wr.Passed) / $($wr.Total) | $($wr.Failed) | $($wr.Errors) | $($wr.ElapsedSec) |")
         }
         $null = $sb.AppendLine('')
     }
@@ -456,20 +463,44 @@ function Invoke-VcGit {
 function Export-VcGitBlob {
     param(
         [Parameter(Mandatory = $true)][string]$GitSpec,
-        [Parameter(Mandatory = $true)][string]$DestinationPath
+        [Parameter(Mandatory = $true)][string]$DestinationPath,
+        [string]$PackageRoot = ''
     )
+    $normPkgRoot = ''
+    if (-not [string]::IsNullOrWhiteSpace($PackageRoot)) {
+        $normPkgRoot = [System.IO.Path]::GetFullPath($PackageRoot).TrimEnd('\', '/')
+        $normDest = [System.IO.Path]::GetFullPath($DestinationPath).TrimEnd('\', '/')
+        if (-not $normDest.StartsWith($normPkgRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to export git blob outside PackageRoot: destination '$DestinationPath' is outside '$PackageRoot'."
+        }
+    }
     if (Test-Path -LiteralPath $DestinationPath -PathType Container) {
-        Remove-Item -LiteralPath $DestinationPath -Recurse -Force
+        Remove-QaDirectorySafe -Path $DestinationPath
     }
     $parent = Split-Path -Parent $DestinationPath
     if (-not [string]::IsNullOrWhiteSpace($parent)) {
-        $cursor = $parent
+        $cursor = [System.IO.Path]::GetFullPath($parent).TrimEnd('\', '/')
         while (-not [string]::IsNullOrWhiteSpace($cursor)) {
+            if (-not [string]::IsNullOrWhiteSpace($normPkgRoot)) {
+                if (
+                    [string]::Equals($cursor, $normPkgRoot, [System.StringComparison]::OrdinalIgnoreCase) -or
+                    (-not $cursor.StartsWith($normPkgRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase))
+                ) {
+                    break
+                }
+            }
             if (Test-Path -LiteralPath $cursor -PathType Container) {
                 break
             }
             if (Test-Path -LiteralPath $cursor -PathType Leaf) {
-                Remove-Item -LiteralPath $cursor -Force
+                try {
+                    $cAttrs = [System.IO.File]::GetAttributes($cursor)
+                    if (($cAttrs -band ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System)) -ne 0) {
+                        [System.IO.File]::SetAttributes($cursor, [System.IO.FileAttributes]::Normal)
+                    }
+                }
+                catch {}
+                Remove-Item -LiteralPath $cursor -Force -ErrorAction Stop
                 break
             }
             $nextCursor = Split-Path -Parent $cursor
@@ -477,6 +508,17 @@ function Export-VcGitBlob {
             $cursor = $nextCursor
         }
         New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+    if (Test-Path -LiteralPath $DestinationPath -PathType Leaf) {
+        try {
+            $dAttrs = [System.IO.File]::GetAttributes($DestinationPath)
+            if (($dAttrs -band ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System)) -ne 0) {
+                [System.IO.File]::SetAttributes($DestinationPath, [System.IO.FileAttributes]::Normal)
+            }
+        }
+        catch {
+            # Best effort before FileStream::Create; FileStream will surface any real permission failure.
+        }
     }
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = 'git'
@@ -972,7 +1014,7 @@ function Build-VcOverlayPackage {
         }
     }
     foreach ($blobEntry in $vcBlobEntries) {
-        Export-VcGitBlob -GitSpec "${RefSha}:$($blobEntry.Rel)" -DestinationPath $blobEntry.Dest
+        Export-VcGitBlob -GitSpec "${RefSha}:$($blobEntry.Rel)" -DestinationPath $blobEntry.Dest -PackageRoot $DestinationDir
         Format-QaOverlayExportedFile -RelativePath $blobEntry.Rel -DestinationPath $blobEntry.Dest -EspoVersion $EspoVersion
         $appliedCount++
     }
@@ -1107,7 +1149,7 @@ function Initialize-VcUnitWorkDir {
                 continue
             }
         }
-        Export-VcGitBlob -GitSpec "${effectiveTestRef}:$($uBlob.Rel)" -DestinationPath $uBlob.Dest
+        Export-VcGitBlob -GitSpec "${effectiveTestRef}:$($uBlob.Rel)" -DestinationPath $uBlob.Dest -PackageRoot $DestinationDir
     }
 }
 
@@ -3186,7 +3228,8 @@ function Invoke-VcPhpUnitSingle {
         'TEST_DATABASE_CHARSET',
         'TEST_INSTALL_PATH',
         'TEST_CONFIG_PATH',
-        'TEST_DISABLE_CLEAN_SNAPSHOT'
+        'TEST_DISABLE_CLEAN_SNAPSHOT',
+        'MYSQL_PWD'
     )
     $saved = @{}
     foreach ($k in $envKeys) {
@@ -3288,6 +3331,7 @@ function Invoke-VcPhpUnitSingle {
             Remove-Item Env:TEST_CONFIG_PATH -ErrorAction SilentlyContinue
         }
         Remove-Item Env:TEST_DISABLE_CLEAN_SNAPSHOT -ErrorAction SilentlyContinue
+        Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
 
         $PSNativeCommandUseErrorActionPreference = $false
         $rawOut = @(& $PhpExe @phpArgs 2>&1)
@@ -3523,6 +3567,7 @@ function Invoke-VcIntegrationParallel {
             $psi.Environment['TEST_INSTALL_PATH'] = $wInstallRel
             $psi.Environment['TEST_CONFIG_PATH'] = $wConfigAbs
             [void]$psi.Environment.Remove('TEST_DISABLE_CLEAN_SNAPSHOT')
+            [void]$psi.Environment.Remove('MYSQL_PWD')
             if (-not [string]::IsNullOrWhiteSpace($OverrideAppDir)) {
                 $psi.Environment['ESPO_QA_OVERRIDE_APP_DIR'] = $OverrideAppDir
             }
@@ -3944,7 +3989,14 @@ if (-not (Test-Path -LiteralPath $phpunitBin -PathType Leaf)) {
 }
 
 $origPath = $env:PATH
+$envKeysToSave = @('MYSQL_PWD')
+$savedEnv = @{}
+foreach ($k in $envKeysToSave) {
+    $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
+}
 $mariaDbHandle = $null
+$mariaDbAttempted = $false
+$mariaDbAttemptedAtUtc = $null
 $headBackupDir = ''
 $targetPkgDir = Join-Path $defaults.TmpRoot "espocrm-qa-vc-target-$runId"
 $basePkgDir = Join-Path $defaults.TmpRoot "espocrm-qa-vc-base-$runId"
@@ -4005,12 +4057,18 @@ $saveVcFailureArtifacts = {
         else {
             @()
         }
+        $vcMariaDiag = Resolve-QaMariaDbFailureDiagLogs -TmpRoot $defaults.TmpRoot -DbPort $DbPort -MariaDbHandle $mariaDbHandle -Attempted $mariaDbAttempted -AttemptedAtUtc $mariaDbAttemptedAtUtc
+        foreach ($vcMariaExtra in @($vcMariaDiag.ExtraFiles)) {
+            if (-not [string]::IsNullOrWhiteSpace($vcMariaExtra) -and -not $vcWorkerLogs.Contains($vcMariaExtra)) {
+                $vcWorkerLogs.Add($vcMariaExtra)
+            }
+        }
         $script:vcSavedArtifactDir = Save-QaFailureArtifacts `
             -RepoRoot $repoRoot `
             -RunId "change-verify-$runId" `
             -JunitFiles @($vcJunitList) `
             -ConsoleLogPath $consoleLogPath `
-            -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
+            -MariaDbErrorLog $vcMariaDiag.ErrorLog `
             -ExtraLogDirs @($vcExtraDirs) `
             -ExtraFiles @($vcWorkerLogs) `
             -Toolchain $toolchain `
@@ -4033,6 +4091,7 @@ $overallPass = $false
 $liveBuildLock = $null
 
 try {
+    Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
     $extraPhpArgs = @(Get-QaPhpDisableShellExecArgs -Toolchain $toolchain)
 
     # Resolve refs
@@ -4276,6 +4335,8 @@ try {
             Write-VcLog "Using existing MariaDB on ${DbHost}:$DbPort (version=$($dbReq.Version), time_zone=$($dbReq.SessionTimeZone), charset=$($dbReq.CharacterSetServer), maxPacket=$($dbReq.MaxAllowedPacket), InnoDB=$($dbReq.InnoDbSupport))." 'Green'
         }
         else {
+            $mariaDbAttempted = $true
+            $mariaDbAttemptedAtUtc = [DateTime]::UtcNow
             $mariaDbHandle = Start-QaMariaDb `
                 -Toolchain $toolchain `
                 -Port $DbPort `
@@ -4320,14 +4381,14 @@ try {
             $testDataChanged = [System.Collections.Generic.List[string]]::new()
             foreach ($sRel in $supportPaths) {
                 $sDest = Join-Path $targetTestsRoot ($sRel -replace '/', '\')
-                Export-VcGitBlob -GitSpec "${targetSha}:${sRel}" -DestinationPath $sDest
+                Export-VcGitBlob -GitSpec "${targetSha}:${sRel}" -DestinationPath $sDest -PackageRoot $targetTestsRoot
                 if ($sRel -match '^tests/integration/testData/') {
                     $testDataChanged.Add($sRel)
                 }
             }
             foreach ($hsRel in $headSupportPaths) {
                 $hsDest = Join-Path $targetTestsRoot ($hsRel -replace '/', '\')
-                Export-VcGitBlob -GitSpec "${headSha}:${hsRel}" -DestinationPath $hsDest
+                Export-VcGitBlob -GitSpec "${headSha}:${hsRel}" -DestinationPath $hsDest -PackageRoot $targetTestsRoot
             }
             $activeIntegTestsOverrideDir = Join-Path $targetTestsRoot 'tests\integration'
             Write-VcLog "Exported $($supportPaths.Count) TargetRef + $($headSupportPaths.Count) clean-HEAD non-*Test.php integration support file(s) into isolated PSR-4 override." 'DarkGray'
@@ -4339,7 +4400,7 @@ try {
     foreach ($uRel in $changedUnitTests) {
         if ($needsTargetOverlay) {
             $dest = Join-Path $targetTestsRoot ($uRel -replace '/', '\')
-            Export-VcGitBlob -GitSpec "${targetSha}:${uRel}" -DestinationPath $dest
+            Export-VcGitBlob -GitSpec "${targetSha}:${uRel}" -DestinationPath $dest -PackageRoot $targetTestsRoot
             $exportedUnitFiles.Add($dest)
         }
         else {
@@ -4349,7 +4410,7 @@ try {
     foreach ($iRel in $changedIntegrationTests) {
         if ($needsTargetOverlay) {
             $dest = Join-Path $targetTestsRoot ($iRel -replace '/', '\')
-            Export-VcGitBlob -GitSpec "${targetSha}:${iRel}" -DestinationPath $dest
+            Export-VcGitBlob -GitSpec "${targetSha}:${iRel}" -DestinationPath $dest -PackageRoot $targetTestsRoot
             $exportedIntegFiles.Add($dest)
         }
         else {
@@ -4387,7 +4448,7 @@ try {
             if (-not $isUnitRepro) {
                 if ($reproTargetObjType -eq 'blob') {
                     $destRepro = Join-Path $targetTestsRoot ($reproRelPath -replace '/', '\')
-                    Export-VcGitBlob -GitSpec "${targetSha}:${reproRelPath}" -DestinationPath $destRepro
+                    Export-VcGitBlob -GitSpec "${targetSha}:${reproRelPath}" -DestinationPath $destRepro -PackageRoot $targetTestsRoot
                     $effectiveReproTestTarget = $destRepro
                     $reproExportedFromTarget = $true
                     Write-VcLog "Exported -ReproTestPath '$reproRelPath' from TargetRef ($targetShort)." 'DarkGray'
@@ -4398,7 +4459,7 @@ try {
                         if ([string]::IsNullOrWhiteSpace($tf)) { continue }
                         $tfRel = $tf.Trim().Replace('\', '/')
                         $destTf = Join-Path $targetTestsRoot ($tfRel -replace '/', '\')
-                        Export-VcGitBlob -GitSpec "${targetSha}:${tfRel}" -DestinationPath $destTf
+                        Export-VcGitBlob -GitSpec "${targetSha}:${tfRel}" -DestinationPath $destTf -PackageRoot $targetTestsRoot
                     }
                     $effectiveReproTestTarget = Join-Path $targetTestsRoot ($reproRelPath -replace '/', '\')
                     $reproExportedFromTarget = $true
@@ -4453,7 +4514,7 @@ try {
         Initialize-VcUnitWorkDir -PackageSourceDir $liveBuildDir -DestinationDir $unitWorkDir -RefSha $targetSha -HeadSha $headSha -TestOverlayRefSha $targetSha -PreserveRelPath $(if ($isUnitRepro) { $reproRelPath } else { '' })
         if ($isUnitRepro -and $reproExportedFromTarget -and -not [string]::IsNullOrWhiteSpace($reproRelPath)) {
             if ($reproTargetObjType -eq 'blob') {
-                Export-VcGitBlob -GitSpec "${targetSha}:${reproRelPath}" -DestinationPath (Join-Path $unitWorkDir ($reproRelPath -replace '/', '\'))
+                Export-VcGitBlob -GitSpec "${targetSha}:${reproRelPath}" -DestinationPath (Join-Path $unitWorkDir ($reproRelPath -replace '/', '\')) -PackageRoot $unitWorkDir
                 Write-VcLog "Exported unit -ReproTestPath '$reproRelPath' from TargetRef ($targetShort) into isolated unit workdir." 'DarkGray'
             }
             elseif ($reproTargetObjType -eq 'tree') {
@@ -4461,7 +4522,7 @@ try {
                 foreach ($tf in $treeFiles) {
                     if ([string]::IsNullOrWhiteSpace($tf)) { continue }
                     $tfRel = $tf.Trim().Replace('\', '/')
-                    Export-VcGitBlob -GitSpec "${targetSha}:${tfRel}" -DestinationPath (Join-Path $unitWorkDir ($tfRel -replace '/', '\'))
+                    Export-VcGitBlob -GitSpec "${targetSha}:${tfRel}" -DestinationPath (Join-Path $unitWorkDir ($tfRel -replace '/', '\')) -PackageRoot $unitWorkDir
                 }
                 Write-VcLog "Exported unit -ReproTestPath directory '$reproRelPath' from TargetRef ($targetShort) into isolated unit workdir." 'DarkGray'
             }
@@ -4752,12 +4813,12 @@ try {
     }
     foreach ($expRel in @($check3Selection.ExportRelPaths)) {
         $dest = Join-Path $targetTestsRoot ($expRel -replace '/', '\')
-        Export-VcGitBlob -GitSpec "${targetSha}:${expRel}" -DestinationPath $dest
+        Export-VcGitBlob -GitSpec "${targetSha}:${expRel}" -DestinationPath $dest -PackageRoot $targetTestsRoot
         $check3Files.Add($dest)
     }
     foreach ($headExpRel in @($check3Selection.ExportFromHeadRelPaths)) {
         $dest = Join-Path $targetTestsRoot ($headExpRel -replace '/', '\')
-        Export-VcGitBlob -GitSpec "${headSha}:${headExpRel}" -DestinationPath $dest
+        Export-VcGitBlob -GitSpec "${headSha}:${headExpRel}" -DestinationPath $dest -PackageRoot $targetTestsRoot
         $check3Files.Add($dest)
     }
 
@@ -5318,6 +5379,9 @@ finally {
     }
     catch {
         Write-VcLog "[WARN] Failed restoring PATH: $($_.Exception.Message)" 'Yellow'
+    }
+    foreach ($k in $envKeysToSave) {
+        [Environment]::SetEnvironmentVariable($k, $savedEnv[$k], 'Process')
     }
 }
 

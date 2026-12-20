@@ -1456,7 +1456,8 @@ if ($failedCases.Count -gt 0 -or $overallStatus -eq 'FAIL') {
         $allArtLogs = @(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -Filter '*.log' -File -Force -ErrorAction SilentlyContinue |
             Where-Object {
                 $_.Name -notmatch '^(console|mariadb-error|php-server-(stdout|stderr))(-\d+)?\.log$' -and
-                $_.Name -notmatch '^worker-.*-(stdout|stderr)(-\d+)?\.log$'
+                $_.Name -notmatch '^worker-.*-(stdout|stderr)(-\d+)?\.log$' -and
+                $_.Name -notmatch '^espocrm-qa-mariadb-\d+-(error|stderr|stdout|init)(-\d+)?\.log$'
             })
         $snapshotArtLogs = @($allArtLogs | Where-Object {
             $_.DirectoryName -match '(^|[\\/])failed-logs-'

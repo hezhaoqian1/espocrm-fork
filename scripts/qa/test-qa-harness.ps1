@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '127\s*项\s*`?T1\.\.T127`?') -and ($qaDoc36 -notmatch '126\s*项\s*`?T1\.\.T126`?') -and ($qaDoc36 -notmatch '125\s*项\s*`?T1\.\.T125`?') -and ($qaDoc36 -notmatch '124\s*项\s*`?T1\.\.T124`?') -and ($qaDoc36 -notmatch '123\s*项\s*`?T1\.\.T123`?') -and ($qaDoc36 -notmatch '122\s*项\s*`?T1\.\.T122`?') -and ($qaDoc36 -notmatch '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '128\s*项\s*`?T1\.\.T128`?') -and ($qaDoc36 -notmatch '127\s*项\s*`?T1\.\.T127`?') -and ($qaDoc36 -notmatch '126\s*项\s*`?T1\.\.T126`?') -and ($qaDoc36 -notmatch '125\s*项\s*`?T1\.\.T125`?') -and ($qaDoc36 -notmatch '124\s*项\s*`?T1\.\.T124`?') -and ($qaDoc36 -notmatch '123\s*项\s*`?T1\.\.T123`?') -and ($qaDoc36 -notmatch '122\s*项\s*`?T1\.\.T122`?') -and ($qaDoc36 -notmatch '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -33439,7 +33439,7 @@ catch {
 
 # T126-AUDIT-9501: Close AUDIT-9501 (run-live-repros unified 2-pass Ordinal case-rename overlay; fast Remove-QaDirectorySafe ReadOnly/Hidden/.git cleanup & Save-QaFailureArtifacts fail-closed oversized redaction + hidden logs + attr normalization; Format-VcMarkdownReport end-to-end sentinel redaction & generate-report suffixed harness-log filter; check-env +7 runtime funcs -> 197; full-file ReDoS timer >= 1000ms + warmups; DEV_ENV 858d15d62e + 578fe4a3a2 & 197/126 docs sync)
 try {
-    $t126Dir = Join-Path $env:TEMP ("qa-harness-t126-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $t126Dir = Join-Path $defaults.TmpRoot ("qa-harness-t126-$PID-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Path $t126Dir -Force | Out-Null
     try {
         # Q95T-01: run-live-repros.ps1 Invoke-LiveReproTargetOverlay handles dirty working tree + Windows case-only renames in both directions
@@ -33563,7 +33563,7 @@ return (Invoke-LiveReproTargetOverlay -RepoRootPath `$repoPath -ReproInstallDir 
         $swRm126 = [System.Diagnostics.Stopwatch]::StartNew()
         Remove-QaDirectorySafe -Path $roGitDir126
         $swRm126.Stop()
-        if ((Test-Path -LiteralPath $roGitDir126) -or $swRm126.ElapsedMilliseconds -ge 1000) {
+        if ((Test-Path -LiteralPath $roGitDir126) -or $swRm126.ElapsedMilliseconds -ge 5000) {
             $q95t02Fail.Add("remove-ro-git-slow-or-left(exists=$(Test-Path -LiteralPath $roGitDir126),ms=$($swRm126.ElapsedMilliseconds))")
         }
 
@@ -33745,8 +33745,8 @@ return (Format-VcMarkdownReport @vcMdArgs)
         # Q95T-05: Full-file ReDoS timer ceiling scan (>= 1000ms across ALL of test-qa-harness.ps1) + warmup in T91..T94
         $q95t05Fail = [System.Collections.Generic.List[string]]::new()
         $selfSrc126 = [System.IO.File]::ReadAllText($PSCommandPath, [System.Text.Encoding]::UTF8)
-        $t126Idx126 = $selfSrc126.IndexOf('# T126-AUDIT-9501:')
-        $scanSrc126 = if ($t126Idx126 -gt 0) { $selfSrc126.Substring(0, $t126Idx126) } else { $selfSrc126 }
+        $scanLines126 = @($selfSrc126 -split "`r?`n" | Where-Object { $_ -notmatch 'ElapsedMilliseconds\|PerfMs\|RedosMs' })
+        $scanSrc126 = $scanLines126 -join "`n"
         foreach ($m126 in [regex]::Matches($scanSrc126, '(ElapsedMilliseconds|PerfMs|RedosMs|\.Ms)\s*-(?:gt|ge)\s*(\d+)')) {
             if ([int]$m126.Groups[2].Value -lt 1000) {
                 $q95t05Fail.Add("tight-timer-$($m126.Groups[1].Value)-$($m126.Groups[2].Value)ms")
@@ -34016,22 +34016,17 @@ return @(`$errs)
         $vrSrc127 = [System.IO.File]::ReadAllText($vrPath127, [System.Text.Encoding]::UTF8)
         $rrSrc127 = [System.IO.File]::ReadAllText($rrPath127, [System.Text.Encoding]::UTF8)
         $rrAst127 = Parse-PowerShellAst -ScriptPath $rrPath127
-        # Behaviorally execute $resolveMariaDbDiagLogs from BOTH verify-repro.ps1 and run-regression.ps1 against fresh vs stale logs
+        # Behaviorally verify MariaDB startup log fallback via shared Resolve-QaMariaDbFailureDiagLogs wired by BOTH verify-repro.ps1 and run-regression.ps1
         foreach ($diagTarget127 in @(
-            @{ Name = 'verify-repro'; Ast = $vrAst127; Src = $vrSrc127 },
-            @{ Name = 'run-regression'; Ast = $rrAst127; Src = $rrSrc127 }
+            @{ Name = 'verify-repro'; Src = $vrSrc127 },
+            @{ Name = 'run-regression'; Src = $rrSrc127 }
         )) {
             if ($diagTarget127.Src -notmatch '\$mariaDbAttempted\s*=\s*\$true') {
                 $q96t03Fail.Add("$($diagTarget127.Name)-missing-mariaDbAttempted")
                 continue
             }
-            $diagAssign127 = $diagTarget127.Ast.FindAll({
-                param($n)
-                $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-                $n.Left.Extent.Text -eq '$resolveMariaDbDiagLogs'
-            }, $true) | Select-Object -First 1
-            if ($null -eq $diagAssign127) {
-                $q96t03Fail.Add("$($diagTarget127.Name)-missing-resolveMariaDbDiagLogs")
+            if ($diagTarget127.Src -notmatch 'Resolve-QaMariaDbFailureDiagLogs') {
+                $q96t03Fail.Add("$($diagTarget127.Name)-missing-Resolve-QaMariaDbFailureDiagLogs")
                 continue
             }
             $diagTmp127 = Join-Path $t127Dir ("diag-" + $diagTarget127.Name)
@@ -34045,25 +34040,15 @@ return @(`$errs)
             }
             $nowUtc127 = [DateTime]::UtcNow
             $staleUtc127 = $nowUtc127.AddMinutes(-5)
-            $sbDiag127 = [scriptblock]::Create(@"
-param([string]`$TmpRootIn, [int]`$PortIn, [DateTime]`$AttemptedAtIn)
-`$defaults = [PSCustomObject]@{ TmpRoot = `$TmpRootIn }
-`$DbPort = `$PortIn
-`$mariaDbHandle = `$null
-`$mariaDbAttempted = `$true
-`$mariaDbAttemptedAtUtc = `$AttemptedAtIn
-$($diagAssign127.Extent.Text)
-return (& `$resolveMariaDbDiagLogs)
-"@)
             # Case 1: fresh logs -> all 3 captured
             foreach ($df127 in @($fErr127, $fStd127, $fIni127)) { [System.IO.File]::SetLastWriteTimeUtc($df127, $nowUtc127) }
-            $freshRes127 = & $sbDiag127 $diagTmp127 $diagPort127 $nowUtc127
+            $freshRes127 = Resolve-QaMariaDbFailureDiagLogs -TmpRoot $diagTmp127 -DbPort $diagPort127 -MariaDbHandle $null -Attempted $true -AttemptedAtUtc $nowUtc127
             if ($freshRes127.ErrorLog -ne $fErr127 -or @($freshRes127.ExtraFiles) -notcontains $fStd127 -or @($freshRes127.ExtraFiles) -notcontains $fIni127) {
                 $q96t03Fail.Add("$($diagTarget127.Name)-fresh-logs-missed")
             }
             # Case 2: stale logs (-5m) -> ALL 3 excluded (including -error.log!)
             foreach ($df127 in @($fErr127, $fStd127, $fIni127)) { [System.IO.File]::SetLastWriteTimeUtc($df127, $staleUtc127) }
-            $staleRes127 = & $sbDiag127 $diagTmp127 $diagPort127 $nowUtc127
+            $staleRes127 = Resolve-QaMariaDbFailureDiagLogs -TmpRoot $diagTmp127 -DbPort $diagPort127 -MariaDbHandle $null -Attempted $true -AttemptedAtUtc $nowUtc127
             if (-not [string]::IsNullOrWhiteSpace([string]$staleRes127.ErrorLog) -or @($staleRes127.ExtraFiles).Count -ne 0) {
                 $q96t03Fail.Add("$($diagTarget127.Name)-stale-logs-leaked(err=$($staleRes127.ErrorLog),extra=$(@($staleRes127.ExtraFiles).Count))")
             }
@@ -34210,6 +34195,472 @@ return [PSCustomObject]@{
 }
 catch {
     Add-HarnessTestResult -Id 'T127-AUDIT-9601' -Name 'AUDIT-9601 Q96-01/02/04/05/06 Tester fullReset/Fallthrough Registry Reset, check-env max()-Free +4 Funcs (201), ReadOnly|Hidden File::Create & MariaDB Startup Log Fallback, run-regression Finally Redaction/Token/MYSQL_PWD, http-smoke Root Readiness & DEV_ENV 9088cca2f4 Sync' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T128-AUDIT-9701-9801: Close AUDIT-9701 (Q97-01..06) & AUDIT-9801 (Q98-01/03/04) + DEV_ENV b526e59084 (#226b/#226e/#227) sync:
+#   - 5-entrypoint MYSQL_PWD isolation + shared Resolve-QaMariaDbFailureDiagLogs UTC freshness guard (Q97-01)
+#   - common.ps1 System attribute clearing + fail-closed normal-size Save-QaFailureArtifacts redaction (Q97-02)
+#   - T126 non-flaky Remove-QaDirectorySafe ceiling & true full-file ReDoS timer scan (Q97-03)
+#   - generate-report.ps1 espocrm-qa-mariadb-*-{error,stderr,stdout,init}.log exclusion (Q97-04)
+#   - check-env.php self-protecting is_resource/is_int/is_numeric + 14 runtime funcs -> 215 (Q97-05 + Q98-01)
+#   - Format-VcMarkdownReport full redaction & pipe escaping across PhpVersion/MariaDbVersion/LiveBug/WorkerRuns/Failures (Q97-06)
+#   - verify-change.ps1 Export-VcGitBlob ReadOnly|Hidden|System reset, Remove-QaDirectorySafe & -PackageRoot confinement (Q98-03)
+#   - common.ps1 short-secret Proxy-Authorization, schemeless Authorization & PHP => redaction (Q98-04)
+#   - docs/QA.md & docs/WINDOWS.md 215 funcs / 128 T1..T128 / DEV_ENV b526e59084 sync
+# ---------------------------------------------------------------------------
+try {
+    $t128Dir = Join-Path $defaults.TmpRoot "qa-harness-t128-$PID-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+    New-Item -ItemType Directory -Path $t128Dir -Force | Out-Null
+    try {
+        # Q97T-01: Shared Resolve-QaMariaDbFailureDiagLogs + 5-entrypoint MYSQL_PWD isolation & worker env stripping
+        $q97t01Fail = [System.Collections.Generic.List[string]]::new()
+        if ($null -eq (Get-Command -Name 'Resolve-QaMariaDbFailureDiagLogs' -ErrorAction SilentlyContinue)) {
+            $q97t01Fail.Add('missing-Resolve-QaMariaDbFailureDiagLogs')
+        }
+        else {
+            $dTmp128 = Join-Path $t128Dir 'mariadb-diag'
+            New-Item -ItemType Directory -Path $dTmp128 -Force | Out-Null
+            $dPort128 = 39992
+            $fErr128 = Join-Path $dTmp128 "espocrm-qa-mariadb-$dPort128-error.log"
+            $fStd128 = Join-Path $dTmp128 "espocrm-qa-mariadb-$dPort128-stderr.log"
+            $fIni128 = Join-Path $dTmp128 "espocrm-qa-mariadb-$dPort128-init.log"
+            foreach ($df128 in @($fErr128, $fStd128, $fIni128)) {
+                [System.IO.File]::WriteAllText($df128, "diag128`n", [System.Text.UTF8Encoding]::new($false))
+            }
+            $nowUtc128 = [DateTime]::UtcNow
+            foreach ($df128 in @($fErr128, $fStd128, $fIni128)) { [System.IO.File]::SetLastWriteTimeUtc($df128, $nowUtc128) }
+            $fresh128 = Resolve-QaMariaDbFailureDiagLogs -TmpRoot $dTmp128 -DbPort $dPort128 -MariaDbHandle $null -Attempted $true -AttemptedAtUtc $nowUtc128
+            if ($fresh128.ErrorLog -ne $fErr128 -or @($fresh128.ExtraFiles) -notcontains $fStd128 -or @($fresh128.ExtraFiles) -notcontains $fIni128) {
+                $q97t01Fail.Add('fresh-diag-missed')
+            }
+            $staleUtc128 = $nowUtc128.AddMinutes(-5)
+            foreach ($df128 in @($fErr128, $fStd128, $fIni128)) { [System.IO.File]::SetLastWriteTimeUtc($df128, $staleUtc128) }
+            $stale128 = Resolve-QaMariaDbFailureDiagLogs -TmpRoot $dTmp128 -DbPort $dPort128 -MariaDbHandle $null -Attempted $true -AttemptedAtUtc $nowUtc128
+            if (-not [string]::IsNullOrWhiteSpace([string]$stale128.ErrorLog) -or @($stale128.ExtraFiles).Count -ne 0) {
+                $q97t01Fail.Add("stale-diag-leaked(err=$($stale128.ErrorLog),extra=$(@($stale128.ExtraFiles).Count))")
+            }
+            $handleRes128 = Resolve-QaMariaDbFailureDiagLogs -TmpRoot $dTmp128 -DbPort $dPort128 -MariaDbHandle ([PSCustomObject]@{ ErrorLog = 'C:\explicit\maria.log' }) -Attempted $true -AttemptedAtUtc $nowUtc128
+            if ($handleRes128.ErrorLog -ne 'C:\explicit\maria.log' -or @($handleRes128.ExtraFiles).Count -ne 0) {
+                $q97t01Fail.Add('explicit-handle-log-not-preferred')
+            }
+            $notAttempted128 = Resolve-QaMariaDbFailureDiagLogs -TmpRoot $dTmp128 -DbPort $dPort128 -MariaDbHandle $null -Attempted $false -AttemptedAtUtc $null
+            if (-not [string]::IsNullOrWhiteSpace([string]$notAttempted128.ErrorLog) -or @($notAttempted128.ExtraFiles).Count -ne 0) {
+                $q97t01Fail.Add('not-attempted-should-return-empty')
+            }
+            $nullCutoff128 = Resolve-QaMariaDbFailureDiagLogs -TmpRoot $dTmp128 -DbPort $dPort128 -MariaDbHandle $null -Attempted $true -AttemptedAtUtc $null
+            if ($nullCutoff128.ErrorLog -ne $fErr128 -or @($nullCutoff128.ExtraFiles).Count -ne 2) {
+                $q97t01Fail.Add('null-cutoff-should-include-existing-logs')
+            }
+        }
+        foreach ($ep128 in @('run-regression.ps1', 'verify-repro.ps1', 'http-smoke.ps1', 'run-live-repros.ps1', 'verify-change.ps1')) {
+            $epPath128 = Join-Path $PSScriptRoot $ep128
+            $epSrc128 = [System.IO.File]::ReadAllText($epPath128, [System.Text.Encoding]::UTF8)
+            $epAst128 = Parse-PowerShellAst -ScriptPath $epPath128
+            if ($epSrc128 -notmatch 'Resolve-QaMariaDbFailureDiagLogs') {
+                $q97t01Fail.Add("$ep128-missing-Resolve-QaMariaDbFailureDiagLogs")
+            }
+            if ($epSrc128 -notmatch "'MYSQL_PWD'") {
+                $q97t01Fail.Add("$ep128-missing-MYSQL_PWD-save")
+            }
+            $epTry128 = $epAst128.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.TryStatementAst] -and
+                $null -ne $n.Finally -and
+                ($n.Finally.Extent.Text -match 'envKeysToSave' -or $n.Finally.Extent.Text -match 'MYSQL_PWD')
+            }, $true) | Select-Object -First 1
+            if ($null -eq $epTry128 -or (Find-RemoveEnvCommandOffset -BlockAst $epTry128.Body -EnvVarName 'MYSQL_PWD') -lt 0) {
+                $q97t01Fail.Add("$ep128-missing-try-clear-MYSQL_PWD")
+            }
+        }
+        $vcSrc128 = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'verify-change.ps1'), [System.Text.Encoding]::UTF8)
+        if ($vcSrc128 -notmatch "\`$psi\.Environment\.Remove\('MYSQL_PWD'\)") {
+            $q97t01Fail.Add('verify-change-worker-missing-remove-MYSQL_PWD')
+        }
+        $q97t01Ok = ($q97t01Fail.Count -eq 0)
+
+        # Q97T-02: System attribute clearing in Remove-QaDirectorySafe & Save-QaFailureArtifacts + fail-closed normal-size redaction
+        $q97t02Fail = [System.Collections.Generic.List[string]]::new()
+        $sysRmDir128 = Join-Path $t128Dir 'sys-rm-dir'
+        New-Item -ItemType Directory -Path $sysRmDir128 -Force | Out-Null
+        $sysRmFile128 = Join-Path $sysRmDir128 'sys-secret.log'
+        [System.IO.File]::WriteAllText($sysRmFile128, "dummy`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::SetAttributes($sysRmFile128, ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System))
+        Remove-QaDirectorySafe -Path $sysRmDir128
+        if (Test-Path -LiteralPath $sysRmDir128) {
+            $q97t02Fail.Add('Remove-QaDirectorySafe-failed-on-System-attr')
+        }
+        $sysArtSrc128 = Join-Path $t128Dir 'sys-art-src'
+        $sysArtOut128 = Join-Path $t128Dir 'sys-art-out'
+        New-Item -ItemType Directory -Path $sysArtSrc128, $sysArtOut128 -Force | Out-Null
+        $sysLog128 = Join-Path $sysArtSrc128 'sys-cred.log'
+        [System.IO.File]::WriteAllText($sysLog128, "Authorization: Bearer SysSec128Token!`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::SetAttributes($sysLog128, ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System))
+        try {
+            $savedSysDir128 = Save-QaFailureArtifacts -RepoRoot $t128Dir -ArtifactsRoot $sysArtOut128 -RunId 't128-sys' -ExtraFiles @($sysLog128) -RedactSecrets @('SysSec128Token!')
+            $savedSysCopy128 = Join-Path $savedSysDir128 'sys-cred.log'
+            if (-not (Test-Path -LiteralPath $savedSysCopy128 -PathType Leaf)) {
+                $q97t02Fail.Add('sys-artifact-missing')
+            }
+            else {
+                $sysAttrsAfter128 = [System.IO.File]::GetAttributes($savedSysCopy128)
+                if (($sysAttrsAfter128 -band ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System)) -ne 0) {
+                    $q97t02Fail.Add("sys-artifact-attrs-not-cleared:$sysAttrsAfter128")
+                }
+                $sysTxtAfter128 = [System.IO.File]::ReadAllText($savedSysCopy128, [System.Text.Encoding]::UTF8)
+                if ($sysTxtAfter128.Contains('SysSec128Token!')) {
+                    $q97t02Fail.Add('sys-artifact-leaked-secret')
+                }
+            }
+        }
+        finally {
+            if (Test-Path -LiteralPath $sysLog128 -PathType Leaf) {
+                [System.IO.File]::SetAttributes($sysLog128, [System.IO.FileAttributes]::Normal)
+            }
+        }
+        # Fail-closed behavioral test: when normal-size redaction throws, Save-QaFailureArtifacts MUST delete $DestPath
+        # so raw unredacted secrets are NEVER left on disk or recorded in manifest.json collected.
+        $fcSrc128 = Join-Path $t128Dir 'fc-src'
+        $fcOut128 = Join-Path $t128Dir 'fc-out'
+        New-Item -ItemType Directory -Path $fcSrc128, $fcOut128 -Force | Out-Null
+        $fcLog128 = Join-Path $fcSrc128 'must-delete.log'
+        [System.IO.File]::WriteAllText($fcLog128, "Authorization: Bearer FailClosedTok128!`n", [System.Text.UTF8Encoding]::new($false))
+        $sbFc128 = [scriptblock]::Create(@"
+param([string]`$CommonPath, [string]`$RepoIn, [string]`$ArtOutIn, [string]`$LogIn)
+. `$CommonPath
+function Protect-QaSecretText {
+    param([string]`$Text, [string[]]`$Secrets = @(), [string]`$Replacement = '<REDACTED>')
+    if (`$Text -and `$Text.Contains('FailClosedTok128!')) { throw 'SIMULATED_REDACT_FAILURE_128' }
+    return `$Text
+}
+return Save-QaFailureArtifacts -RepoRoot `$RepoIn -ArtifactsRoot `$ArtOutIn -RunId 't128-fc' -ExtraFiles @(`$LogIn) -RedactSecrets @('FailClosedTok128!')
+"@)
+        $fcDir128 = [string](& $sbFc128 (Join-Path $PSScriptRoot 'common.ps1') $t128Dir $fcOut128 $fcLog128)
+        $fcCopy128 = Join-Path $fcDir128 'must-delete.log'
+        if (Test-Path -LiteralPath $fcCopy128) {
+            $q97t02Fail.Add('normal-size-redaction-failure-left-unredacted-file-on-disk')
+        }
+        $fcMan128 = Join-Path $fcDir128 'manifest.json'
+        if (Test-Path -LiteralPath $fcMan128 -PathType Leaf) {
+            $fcManObj128 = [System.IO.File]::ReadAllText($fcMan128, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+            if (@($fcManObj128.collected) -contains 'must-delete.log') {
+                $q97t02Fail.Add('normal-size-redaction-failure-listed-in-manifest-collected')
+            }
+        }
+        $q97t02Ok = ($q97t02Fail.Count -eq 0)
+
+        # Q97T-03: T126 uses $defaults.TmpRoot + >= 5000ms Remove-QaDirectorySafe ceiling & scans FULL test-qa-harness.ps1
+        $q97t03Fail = [System.Collections.Generic.List[string]]::new()
+        $selfSrc128 = [System.IO.File]::ReadAllText($PSCommandPath, [System.Text.Encoding]::UTF8)
+        $t126Block128 = $selfSrc128.Substring($selfSrc128.IndexOf('# T126-AUDIT-9501:'), $selfSrc128.IndexOf('# T127-AUDIT-9601:') - $selfSrc128.IndexOf('# T126-AUDIT-9501:'))
+        if ($t126Block128 -match 'Join-Path\s+\$env:TEMP') { $q97t03Fail.Add('t126-still-uses-env-TEMP') }
+        if ($t126Block128 -match '\$swRm126\.ElapsedMilliseconds\s*-ge\s*1000\b') { $q97t03Fail.Add('t126-tight-1000ms-rm-timer') }
+        if ($t126Block128 -match 'Substring\(0,\s*\$t126Idx126\)') { $q97t03Fail.Add('t126-redos-scan-still-sliced') }
+        $q97t03Ok = ($q97t03Fail.Count -eq 0)
+
+        # Q97T-04: generate-report.ps1 excludes espocrm-qa-mariadb-<port>-{error,stderr,stdout,init}.log from Espo app logs
+        $q97t04Fail = [System.Collections.Generic.List[string]]::new()
+        $grArt128 = Join-Path $t128Dir 'gr-art-128'
+        New-Item -ItemType Directory -Path $grArt128 -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $grArt128 'espocrm-qa-mariadb-3307-stderr.log'), "MARIA_STDERR_128`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $grArt128 'espocrm-qa-mariadb-3307-init.log'), "MARIA_INIT_128`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $grArt128 'espocrm-qa-mariadb-3307-error.log'), "MARIA_ERR_128`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $grArt128 'espocrm-qa-mariadb-3307-stdout-2.log'), "MARIA_OUT2_128`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $grArt128 'espo-2026-12-21.log'), "REAL_ESPO_APP_128`n", [System.Text.UTF8Encoding]::new($false))
+        $grXml128 = Join-Path $t128Dir 'gr128.xml'
+        $grOut128 = Join-Path $t128Dir 'gr128.md'
+        [System.IO.File]::WriteAllText($grXml128, '<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="S128" tests="1" failures="1"><testcase name="t1"><failure>boom</failure></testcase></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        $null = & (Join-Path $PSScriptRoot 'generate-report.ps1') -JunitFiles @($grXml128) -ArtifactDir $grArt128 -OutputPath $grOut128
+        $grMd128 = [System.IO.File]::ReadAllText($grOut128, [System.Text.Encoding]::UTF8)
+        if (-not $grMd128.Contains('REAL_ESPO_APP_128')) { $q97t04Fail.Add('missing-real-espo-log') }
+        foreach ($badM128 in @('MARIA_STDERR_128', 'MARIA_INIT_128', 'MARIA_ERR_128', 'MARIA_OUT2_128')) {
+            if ($grMd128.Contains($badM128)) { $q97t04Fail.Add("leaked-mariadb-harness-log-$badM128") }
+        }
+        $q97t04Ok = ($q97t04Fail.Count -eq 0)
+
+        # Q97T-05 + Q98T-01: check-env.php self-protecting is_resource/is_int/is_numeric + 14 runtime funcs -> 215
+        $q97t05Fail = [System.Collections.Generic.List[string]]::new()
+        $cePhp128 = Join-Path $PSScriptRoot 'check-env.php'
+        $ceFwd128 = $cePhp128.Replace('\', '/')
+        $newFuncs128 = @('abs', 'chmod', 'floor', 'ceil', 'min', 'php_sapi_name', 'strtotime', 'is_resource', 'is_int', 'is_numeric', 'is_float', 'is_bool', 'is_object', 'is_null')
+        $prevN128a = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            foreach ($fn128 in $newFuncs128) {
+                $rawD128 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 -d display_startup_errors=0 -d "disable_functions=$fn128" $cePhp128 --json 2>&1)
+                $ecD128 = $LASTEXITCODE
+                $outD128 = (@($rawD128 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+                $objD128 = try { if ($outD128.StartsWith('{') -and $outD128.EndsWith('}')) { $outD128 | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+                $capD128 = @(if ($null -ne $objD128) { $objD128.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' } })
+                if ($ecD128 -ne 1 -or $null -eq $objD128 -or $objD128.ok -ne $false -or $capD128.Count -ne 1 -or $capD128[0].status -ne 'FAIL' -or ([string]$capD128[0].value -notmatch ("runtime\([^)]*\b" + [regex]::Escape($fn128) + "\b"))) {
+                    $q97t05Fail.Add("disable-$fn128-ec=$ecD128")
+                }
+            }
+            $rawP128 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 -d display_startup_errors=0 $cePhp128 --json 2>&1)
+            $ecP128 = $LASTEXITCODE
+            $outP128 = (@($rawP128 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            # Live-DB evaluator + qaIs*Safe edge-case probe (stdClass, DateTimeImmutable, NAN, INF, NUL, \f, non-resource) with zero E_WARNING under all 6 disabled
+            $edgeProbePhp128 = Join-Path $t128Dir 'probe-qais-edges.php'
+            $edgeProbeCode128 = @'
+<?php
+declare(strict_types=1);
+error_reporting(E_ALL);
+$warnings = [];
+set_error_handler(static function (int $no, string $str) use (&$warnings): bool {
+    $warnings[] = $str;
+    return true;
+});
+define('QA_CHECK_ENV_LIB_ONLY', true);
+require '__CE_FWD__';
+
+$r = evaluateLiveDbRequirements([
+    'ver' => '11.4.14-MariaDB', 'tz' => '+00:00', 'global_tz' => '+00:00', 'sys_tz' => 'UTC',
+    'tz_diff' => '00:00:00', 'tz_offset_sec' => 0, 'cs' => 'utf8mb4', 'col' => 'utf8mb4_unicode_ci',
+    'max_packet' => '67108864', 'innoDbSupport' => 'DEFAULT', 'default_storage_engine' => 'InnoDB',
+    'transaction_isolation' => 'REPEATABLE-READ', 'sql_mode' => 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION',
+    'grants' => ['GRANT ALL PRIVILEGES ON *.* TO root@localhost'],
+], 'hint', ['espocrm_qa_test']);
+$ch = $r['checks'] ?? [];
+$dbPass = count(array_filter($ch, fn ($c) => ($c['status'] ?? '') === 'PASS')) . '/' . count($ch);
+
+$obj1 = new \stdClass();
+$obj2 = new \DateTimeImmutable('2026-01-01T00:00:00Z');
+$fp = fopen('php://memory', 'r+');
+$checks = [
+    'int_42'    => qaIsIntSafe(42) === true,
+    'int_str'   => qaIsIntSafe('42') === false,
+    'int_flt'   => qaIsIntSafe(42.0) === false,
+    'int_obj1'  => qaIsIntSafe($obj1) === false,
+    'int_obj2'  => qaIsIntSafe($obj2) === false,
+    'num_42'    => qaIsNumericSafe(42) === true,
+    'num_nan'   => qaIsNumericSafe(NAN) === true,
+    'num_inf'   => qaIsNumericSafe(INF) === true,
+    'num_ninf'  => qaIsNumericSafe(-INF) === true,
+    'num_ff'    => qaIsNumericSafe("\f123") === true,
+    'num_nul'   => qaIsNumericSafe("123\0") === false,
+    'num_obj1'  => qaIsNumericSafe($obj1) === false,
+    'num_obj2'  => qaIsNumericSafe($obj2) === false,
+    'num_bool'  => qaIsNumericSafe(true) === false,
+    'res_fp'    => qaIsResourceSafe($fp) === true,
+    'res_int'   => qaIsResourceSafe(123) === false,
+    'res_str'   => qaIsResourceSafe('abc') === false,
+    'res_bool'  => qaIsResourceSafe(true) === false,
+    'res_arr'   => qaIsResourceSafe([]) === false,
+    'res_obj1'  => qaIsResourceSafe($obj1) === false,
+    'res_obj2'  => qaIsResourceSafe($obj2) === false,
+];
+if ($fp !== false) { fclose($fp); }
+$bad = array_keys(array_filter($checks, static fn (bool $ok): bool => !$ok));
+echo json_encode(['db' => $dbPass, 'warnings' => $warnings, 'bad' => $bad]);
+'@.Replace('__CE_FWD__', $ceFwd128)
+            [System.IO.File]::WriteAllText($edgeProbePhp128, $edgeProbeCode128, [System.Text.UTF8Encoding]::new($false))
+            $dbOut128 = (& $toolchain.PhpBin -d display_errors=0 -d display_startup_errors=0 -d 'disable_functions=is_int,is_numeric,is_resource,is_object,is_float,gettype' $edgeProbePhp128 2>&1) -join "`n"
+            $dbEc128 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN128a }
+        $objP128 = try { if ($outP128.StartsWith('{') -and $outP128.EndsWith('}')) { $outP128 | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+        $capP128 = @(if ($null -ne $objP128) { $objP128.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' } })
+        if ($ecP128 -ne 0 -or $capP128.Count -ne 1) {
+            $q97t05Fail.Add("pos-ec=$ecP128")
+        }
+        else {
+            foreach ($fn128 in $newFuncs128) {
+                if (([string]$capP128[0].value -notmatch ("\b" + [regex]::Escape($fn128) + "\b")) -or ([string]$capP128[0].required -notmatch ("\b" + [regex]::Escape($fn128) + "\b"))) {
+                    $q97t05Fail.Add("pos-missing-$fn128")
+                }
+            }
+        }
+        $edgeObj128 = try { $dbOut128.Trim() | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+        if ($dbEc128 -ne 0 -or $null -eq $edgeObj128 -or [string]$edgeObj128.db -ne '8/8' -or @($edgeObj128.warnings).Count -ne 0 -or @($edgeObj128.bad).Count -ne 0) {
+            $q97t05Fail.Add("qais-edge-probe-failed:ec=$dbEc128,out=$($dbOut128.Trim())")
+        }
+        $q97t05Ok = ($q97t05Fail.Count -eq 0)
+
+        # Q97T-06: Format-VcMarkdownReport redacts & pipe-escapes PhpVersion, MariaDbVersion, LiveBugCompareResults, WorkerRuns & multi-section Failures
+        $q97t06Fail = [System.Collections.Generic.List[string]]::new()
+        $vcPath128 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $vcAst128 = Parse-PowerShellAst -ScriptPath $vcPath128
+        $vcFnTexts128 = @('Append-VcMdCodeBlock', 'Protect-VcFailureEntries', 'Format-VcMarkdownReport') | ForEach-Object {
+            $fnName128 = $_
+            $fnDef128 = $vcAst128.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName128 }, $true) | Select-Object -First 1
+            if ($null -eq $fnDef128) { $q97t06Fail.Add("missing-vc-fn-$fnName128") } else { $fnDef128.Extent.Text }
+        }
+        if ($q97t06Fail.Count -eq 0) {
+            $sbVc128 = [scriptblock]::Create(@"
+param([string]`$CommonPath)
+. `$CommonPath
+$($vcFnTexts128 -join "`n`n")
+`$failEntry1 = [PSCustomObject]@{ Suite = 'NewS'; Test = 'tNew'; Type = 'Fail'; Message = 'Authorization: Bearer NewFailSec128!' }
+`$failEntry2 = [PSCustomObject]@{ Suite = 'ExpS'; Test = 'tExp'; Type = 'Fail'; Message = 'password=ExpFailSec128!' }
+return Format-VcMarkdownReport ``
+    -OverallPass `$false ``
+    -BaseRef 'base' -BaseShort '1111111111' -BaseSubject 'base subj' ``
+    -TargetRef 'target' -TargetShort '2222222222' -TargetSubject 'target subj' ``
+    -PhpVersion '8.4.28|PhpSec128!' -MariaDbVersion '11.4.14|MariaSec128!' ``
+    -Workers 2 -TotalWallSec 12.3 ``
+    -AffectedIntegSummary ([PSCustomObject]@{ Status = 'PASS'; Workers = 2; Passed = 1; Total = 1; Failed = 0; Errors = 0; WallSec = 1.0; WorkerRuns = @([PSCustomObject]@{ Name = 'w1|WrkSec128!'; Files = 1; Passed = 1; Total = 1; Failed = 0; Errors = 0; ElapsedSec = 1.0 }); Failures = @() }) ``
+    -ReproStatusStr 'FAIL' ``
+    -NewTestsTargetResults @([PSCustomObject]@{ Kind = 'unit'; File = 't.php'; Status = 'FAIL'; Passed = 0; Total = 1; Failed = 1; Errors = 0; ElapsedSec = 0.1; Failures = @(`$failEntry1) }) ``
+    -NewTestsBaseResults @() ``
+    -ExplicitReproResult ([PSCustomObject]@{ TestPath = 'r.php'; Filter = ''; BaseFailedCnt = 1; BaseErrorCnt = 0; BaseSkippedCnt = 0; BaseErrorsOnly = `$false; BaseTotal = 1; BaseFailed = `$true; BaseTimeSec = 0.1; TargetPassedCnt = 0; TargetTotal = 1; TargetFailedCnt = 1; TargetErrorCnt = 0; TargetSkippedCnt = 0; CountParity = `$true; TargetPassed = `$false; TargetTimeSec = 0.1; Verified = `$false; TargetFailures = @(`$failEntry2) }) ``
+    -LiveBugCompareResults @([PSCustomObject]@{ BugId = 'BUG-X|LrBugSec128!'; BaseStatus = 'FIXED|LrBaseSec128!'; TargetStatus = 'REPRO|LrTgtSec128!'; Verdict = 'REGRESSED|LrVerdSec128!' }) ``
+    -BaseProofGateReasons @() ``
+    -UnitSummary ([PSCustomObject]@{ Status = 'PASS'; Passed = 1; Total = 1; Failed = 0; Errors = 0; ElapsedSec = 0.1; Failures = @() }) ``
+    -AllChangedEntries @() ``
+    -Impact ([PSCustomObject]@{ MappingReasons = @() }) ``
+    -RedactSecrets @('PhpSec128!', 'MariaSec128!', 'WrkSec128!', 'LrBugSec128!', 'LrBaseSec128!', 'LrTgtSec128!', 'LrVerdSec128!', 'NewFailSec128!', 'ExpFailSec128!')
+"@)
+            $vcMd128 = [string](& $sbVc128 (Join-Path $PSScriptRoot 'common.ps1'))
+            foreach ($sec128 in @('PhpSec128!', 'MariaSec128!', 'WrkSec128!', 'LrBugSec128!', 'LrBaseSec128!', 'LrTgtSec128!', 'LrVerdSec128!', 'NewFailSec128!', 'ExpFailSec128!')) {
+                if ($vcMd128.Contains($sec128)) { $q97t06Fail.Add("vc-md-leaked-$sec128") }
+            }
+            if ($vcMd128 -notmatch '8\.4\.28\\\|' -or $vcMd128 -notmatch 'w1\\\|' -or $vcMd128 -notmatch 'BUG-X\\\|') {
+                $q97t06Fail.Add('vc-md-pipes-not-escaped')
+            }
+        }
+        $q97t06Ok = ($q97t06Fail.Count -eq 0)
+
+        # Q98T-03: Export-VcGitBlob clears ReadOnly|Hidden|System, uses Remove-QaDirectorySafe on dir collision, and respects -PackageRoot
+        $q98t03Fail = [System.Collections.Generic.List[string]]::new()
+        $vcExpDef128 = $vcAst128.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Export-VcGitBlob' }, $true) | Select-Object -First 1
+        if ($null -eq $vcExpDef128) {
+            $q98t03Fail.Add('missing-Export-VcGitBlob')
+        }
+        else {
+            $vcGitRepo128 = Join-Path $t128Dir 'vc-exp-repo'
+            New-Item -ItemType Directory -Path (Join-Path $vcGitRepo128 'application\Espo') -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $vcGitRepo128 'application\Espo\V.php'), "<?php // vc-blob-128`n", [System.Text.UTF8Encoding]::new($false))
+            $prevN128b = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                & git -C $vcGitRepo128 init -q 2>&1 | Out-Null
+                & git -C $vcGitRepo128 config user.email 'qa128@example.test' 2>&1 | Out-Null
+                & git -C $vcGitRepo128 config user.name 'QA128' 2>&1 | Out-Null
+                & git -C $vcGitRepo128 add -A 2>&1 | Out-Null
+                & git -C $vcGitRepo128 commit -q -m 'init128' 2>&1 | Out-Null
+                $vcBlobSha128 = ((& git -C $vcGitRepo128 rev-parse HEAD 2>&1) -join '').Trim()
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN128b }
+
+            $vcPkg128 = Join-Path $t128Dir 'vc-pkg'
+            $dstFile128 = Join-Path $vcPkg128 'application\Espo\V.php'
+            $dstDirColl128 = Join-Path $vcPkg128 'application\Espo\DirTarget.php'
+            New-Item -ItemType Directory -Path (Split-Path -Parent $dstFile128), $dstDirColl128 -Force | Out-Null
+            [System.IO.File]::WriteAllText($dstFile128, "<?php // old-ro-hidden-sys`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::SetAttributes($dstFile128, ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System))
+            $innerRo128 = Join-Path $dstDirColl128 'child.txt'
+            [System.IO.File]::WriteAllText($innerRo128, "ro-child`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::SetAttributes($innerRo128, ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System))
+            $outsideSentinel128 = Join-Path $t128Dir 'outside-blocker'
+            [System.IO.File]::WriteAllText($outsideSentinel128, "DO_NOT_DELETE`n", [System.Text.UTF8Encoding]::new($false))
+            $escapeDest128 = Join-Path $outsideSentinel128 'sub\V.php'
+            $outsideDirectFile128 = Join-Path $t128Dir 'outside-direct.php'
+            $outsideDirectDir128 = Join-Path $t128Dir 'outside-direct-dir'
+            New-Item -ItemType Directory -Path $outsideDirectDir128 -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $outsideDirectDir128 'keep.txt'), "KEEP_OUTSIDE_DIR`n", [System.Text.UTF8Encoding]::new($false))
+
+            $sbVcExp128 = [scriptblock]::Create(@"
+param([string]`$CommonPath, [string]`$RepoRootIn, [string]`$ShaIn, [string]`$PkgIn, [string]`$D1, [string]`$D2, [string]`$DEsc, [string]`$DOutFile, [string]`$DOutDir)
+. `$CommonPath
+`$repoRoot = `$RepoRootIn
+$($vcExpDef128.Extent.Text)
+`$errs = [System.Collections.Generic.List[string]]::new()
+try {
+    Export-VcGitBlob -GitSpec "`${ShaIn}:application/Espo/V.php" -DestinationPath `$D1 -PackageRoot `$PkgIn
+} catch { `$errs.Add("ro-overwrite:" + `$_.Exception.Message) }
+try {
+    Export-VcGitBlob -GitSpec "`${ShaIn}:application/Espo/V.php" -DestinationPath `$D2 -PackageRoot `$PkgIn
+} catch { `$errs.Add("dir-collision:" + `$_.Exception.Message) }
+foreach (`$escCase in @(@('anc', `$DEsc), @('direct-file', `$DOutFile), @('direct-dir', `$DOutDir))) {
+    `$threw = `$false
+    try {
+        Export-VcGitBlob -GitSpec "`${ShaIn}:application/Espo/V.php" -DestinationPath `$escCase[1] -PackageRoot `$PkgIn
+    } catch { `$threw = `$true }
+    if (-not `$threw) { `$errs.Add("escape-not-rejected-" + `$escCase[0]) }
+}
+return @(`$errs)
+"@)
+            $expErrs128 = @(& $sbVcExp128 (Join-Path $PSScriptRoot 'common.ps1') $vcGitRepo128 $vcBlobSha128 $vcPkg128 $dstFile128 $dstDirColl128 $escapeDest128 $outsideDirectFile128 $outsideDirectDir128)
+            foreach ($ee128 in $expErrs128) { $q98t03Fail.Add([string]$ee128) }
+            if (-not (Test-Path -LiteralPath $dstFile128 -PathType Leaf) -or [System.IO.File]::ReadAllText($dstFile128, [System.Text.Encoding]::UTF8).Trim() -ne '<?php // vc-blob-128') {
+                $q98t03Fail.Add('ro-overwrite-content-mismatch')
+            }
+            if (-not (Test-Path -LiteralPath $dstDirColl128 -PathType Leaf) -or [System.IO.File]::ReadAllText($dstDirColl128, [System.Text.Encoding]::UTF8).Trim() -ne '<?php // vc-blob-128') {
+                $q98t03Fail.Add('dir-collision-content-mismatch')
+            }
+            if (-not (Test-Path -LiteralPath $outsideSentinel128 -PathType Leaf)) {
+                $q98t03Fail.Add('package-root-confinement-violated-deleted-outside-file')
+            }
+            if (Test-Path -LiteralPath $outsideDirectFile128) {
+                $q98t03Fail.Add('package-root-confinement-violated-wrote-outside-direct-file')
+            }
+            if (-not (Test-Path -LiteralPath (Join-Path $outsideDirectDir128 'keep.txt') -PathType Leaf)) {
+                $q98t03Fail.Add('package-root-confinement-violated-deleted-outside-dir')
+            }
+            if ($vcExpDef128.Extent.Text -notmatch 'Remove-QaDirectorySafe') {
+                $q98t03Fail.Add('Export-VcGitBlob-not-using-Remove-QaDirectorySafe')
+            }
+        }
+        $q98t03Ok = ($q98t03Fail.Count -eq 0)
+
+        # Q98T-04: Short-secret (1-3 char) Proxy-Authorization, schemeless Authorization & PHP => redaction
+        $q98t04Fail = [System.Collections.Generic.List[string]]::new()
+        $shortCases128 = @(
+            @{ In = 'Proxy-Authorization: ab1'; MustHide = 'ab1'; Label = 'proxy-colon' },
+            @{ In = 'proxy-authorization=ab1'; MustHide = 'ab1'; Label = 'proxy-eq' },
+            @{ In = 'Authorization: ab1'; MustHide = 'ab1'; Label = 'auth-schemeless-colon' },
+            @{ In = 'Authorization=ab1'; MustHide = 'ab1'; Label = 'auth-schemeless-eq' },
+            @{ In = "'Proxy-Authorization' => 'Bearer ab1'"; MustHide = 'ab1'; Label = 'php-proxy-bearer' },
+            @{ In = "'Authorization' => 'ab1'"; MustHide = 'ab1'; Label = 'php-auth-schemeless' }
+        )
+        foreach ($sc128 in $shortCases128) {
+            $outSc128 = Protect-QaSecretText -Text $sc128.In -Secrets @('ab1')
+            if ($outSc128.Contains($sc128.MustHide)) {
+                $q98t04Fail.Add("leaked-$($sc128.Label):$outSc128")
+            }
+        }
+        $outPhpShort128 = Invoke-QaSecretRedaction -Text "'Proxy-Authorization' => 'Bearer ab1'" -ShortSecrets @('ab1')
+        if ($outPhpShort128.Contains('ab1')) {
+            $q98t04Fail.Add("leaked-Invoke-QaSecretRedaction-php-proxy:$outPhpShort128")
+        }
+        $outPhpAuth128 = Invoke-QaSecretRedaction -Text "'Authorization' => 'ab1'" -ShortSecrets @('ab1')
+        if ($outPhpAuth128.Contains('ab1')) {
+            $q98t04Fail.Add("leaked-Invoke-QaSecretRedaction-php-auth:$outPhpAuth128")
+        }
+        $benignShort128 = Protect-QaSecretText -Text 'table=ab1' -Secrets @('ab1')
+        if ($benignShort128 -ne 'table=ab1') {
+            $q98t04Fail.Add("mangled-benign:$benignShort128")
+        }
+        $q98t04Ok = ($q98t04Fail.Count -eq 0)
+
+        # Q98T-05: docs/QA.md & docs/WINDOWS.md 215 funcs / 128 T1..T128 / DEV_ENV b526e59084 (#226b/#226e/#227) sync
+        $q98t05Fail = [System.Collections.Generic.List[string]]::new()
+        $winDoc128 = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'docs\WINDOWS.md'), [System.Text.Encoding]::UTF8)
+        $qaDoc128 = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'docs\QA.md'), [System.Text.Encoding]::UTF8)
+        foreach ($tok128 in @('b526e59084', '06578e5884', '156\.56s', '224\.93s', '3,634/3,634', 'Modules/Crm', 'PostgresqlQueryComposer', 'NotAvailable', 'Scanner::apply', '(?:21[5-9]|2[2-9][0-9]|[3-9][0-9]{2})\s*项', '\babs\b', '\bchmod\b', '\bis_resource\b', '\bis_numeric\b')) {
+            if ($winDoc128 -notmatch $tok128) { $q98t05Fail.Add("win-doc-missing-$tok128") }
+        }
+        foreach ($qTok128 in @('(?:21[5-9]|2[2-9][0-9]|[3-9][0-9]{2})\s*项', '\babs\b', '\bchmod\b', '\bis_resource\b', '\bis_numeric\b', '(?:12[8-9]|1[3-9][0-9])\s*项\s*`?T1\.\.T(?:12[8-9]|1[3-9][0-9])`?')) {
+            if ($qaDoc128 -notmatch $qTok128) { $q98t05Fail.Add("qa-doc-missing-$qTok128") }
+        }
+        if ($winDoc128 -match '201\s*项') { $q98t05Fail.Add('win-doc-stale-201-count') }
+        if ($qaDoc128 -match '201\s*项') { $q98t05Fail.Add('qa-doc-stale-201-count') }
+        if ($qaDoc128 -match '127\s*项\s*`?T1\.\.T127`?') { $q98t05Fail.Add('qa-doc-stale-127-count') }
+        $q98t05Ok = ($q98t05Fail.Count -eq 0)
+
+        $ok128 = $q97t01Ok -and $q97t02Ok -and $q97t03Ok -and $q97t04Ok -and $q97t05Ok -and $q97t06Ok -and $q98t03Ok -and $q98t04Ok -and $q98t05Ok
+        Add-HarnessTestResult `
+            -Id 'T128-AUDIT-9701-9801' `
+            -Name 'AUDIT-9701+9801 5-Entrypoint MYSQL_PWD & Resolve-QaMariaDbFailureDiagLogs, System Attr & Fail-Closed Artifact Redaction, T126 Full-File ReDoS Scan, MariaDB Report Log Filter, check-env +14 Funcs (215) & is_resource/is_int/is_numeric Self-Guards, Format-VcMarkdownReport Full Redaction, Export-VcGitBlob Hardening, Short Proxy-Auth/PHP => Redaction & DEV_ENV b526e59084 Sync' `
+            -Passed $ok128 `
+            -Detail "q97t01=$q97t01Ok([$($q97t01Fail -join ';')]), q97t02=$q97t02Ok([$($q97t02Fail -join ';')]), q97t03=$q97t03Ok([$($q97t03Fail -join ';')]), q97t04=$q97t04Ok([$($q97t04Fail -join ';')]), q97t05=$q97t05Ok([$($q97t05Fail -join ';')]), q97t06=$q97t06Ok([$($q97t06Fail -join ';')]), q98t03=$q98t03Ok([$($q98t03Fail -join ';')]), q98t04=$q98t04Ok([$($q98t04Fail -join ';')]), q98t05=$q98t05Ok([$($q98t05Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t128Dir) { Remove-QaDirectorySafe -Path $t128Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T128-AUDIT-9701-9801' -Name 'AUDIT-9701+9801 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

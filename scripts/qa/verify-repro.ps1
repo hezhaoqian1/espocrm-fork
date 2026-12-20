@@ -1115,38 +1115,6 @@ $mariaDbVersion = 'n/a'
 $fixedJunitFiles = [System.Collections.Generic.List[string]]::new()
 $reproSnapshotLogDirs = [System.Collections.Generic.List[string]]::new()
 
-$resolveMariaDbDiagLogs = {
-    $mariaErrPath = ''
-    $mariaExtraFiles = [System.Collections.Generic.List[string]]::new()
-    if ($null -ne $mariaDbHandle -and -not [string]::IsNullOrWhiteSpace([string]$mariaDbHandle.ErrorLog)) {
-        $mariaErrPath = [string]$mariaDbHandle.ErrorLog
-    }
-    elseif ($mariaDbAttempted) {
-        $fallbackErr = Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-error.log"
-        if (Test-Path -LiteralPath $fallbackErr -PathType Leaf) {
-            $errItem = Get-Item -LiteralPath $fallbackErr -ErrorAction SilentlyContinue
-            if ($null -ne $errItem -and ($null -eq $mariaDbAttemptedAtUtc -or $errItem.LastWriteTimeUtc -ge $mariaDbAttemptedAtUtc.AddSeconds(-2))) {
-                $mariaErrPath = $fallbackErr
-            }
-        }
-        foreach ($diagCandidate in @(
-            (Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-stderr.log"),
-            (Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-init.log")
-        )) {
-            if (Test-Path -LiteralPath $diagCandidate -PathType Leaf) {
-                $diagItem = Get-Item -LiteralPath $diagCandidate -ErrorAction SilentlyContinue
-                if ($null -ne $diagItem -and ($null -eq $mariaDbAttemptedAtUtc -or $diagItem.LastWriteTimeUtc -ge $mariaDbAttemptedAtUtc.AddSeconds(-2))) {
-                    $mariaExtraFiles.Add($diagCandidate)
-                }
-            }
-        }
-    }
-    return [PSCustomObject]@{
-        ErrorLog   = $mariaErrPath
-        ExtraFiles = @($mariaExtraFiles)
-    }
-}
-
 $snapshotReproLogs = {
     param([string]$Tag)
     $srcLogs = Join-Path $buildTestDir 'data\logs'
@@ -1646,7 +1614,7 @@ try {
     if (-not $verified) {
         try {
             $dumpList = if ($dbReady) { @($TestDbName) } else { @() }
-            $mariaDiagInfo = & $resolveMariaDbDiagLogs
+            $mariaDiagInfo = Resolve-QaMariaDbFailureDiagLogs -TmpRoot $defaults.TmpRoot -DbPort $DbPort -MariaDbHandle $mariaDbHandle -Attempted $mariaDbAttempted -AttemptedAtUtc $mariaDbAttemptedAtUtc
             $savedArtifactDir = Save-QaFailureArtifacts `
                 -RepoRoot $repoRoot `
                 -RunId "repro-$shortSha-$runId" `
@@ -1703,7 +1671,7 @@ finally {
     if (-not $verified -and -not $artifactsSaved) {
         try {
             $dumpList = if ($dbReady) { @($TestDbName) } else { @() }
-            $mariaDiagInfo = & $resolveMariaDbDiagLogs
+            $mariaDiagInfo = Resolve-QaMariaDbFailureDiagLogs -TmpRoot $defaults.TmpRoot -DbPort $DbPort -MariaDbHandle $mariaDbHandle -Attempted $mariaDbAttempted -AttemptedAtUtc $mariaDbAttemptedAtUtc
             $art = Save-QaFailureArtifacts `
                 -RepoRoot $repoRoot `
                 -RunId "repro-$shortSha-$runId" `

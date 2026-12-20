@@ -1716,6 +1716,60 @@ function Stop-QaMariaDb {
     }
 }
 
+function Resolve-QaMariaDbFailureDiagLogs {
+    <#
+    .SYNOPSIS
+        Resolves MariaDB diagnostic logs for failure artifact collection.
+        Prefers $MariaDbHandle.ErrorLog when Start-QaMariaDb succeeded; otherwise, when
+        $Attempted is $true, inspects fallback -error.log, -stderr.log, and -init.log
+        under $TmpRoot and ONLY includes files whose LastWriteTimeUtc is within the
+        current startup attempt window (preventing stale logs from prior runs).
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$TmpRoot,
+        [Parameter(Mandatory = $true)][int]$DbPort,
+        $MariaDbHandle = $null,
+        [bool]$Attempted = $false,
+        [Nullable[DateTime]]$AttemptedAtUtc = $null
+    )
+
+    $mariaErrPath = ''
+    $mariaExtraFiles = [System.Collections.Generic.List[string]]::new()
+    if ($null -ne $MariaDbHandle -and $MariaDbHandle.PSObject.Properties['ErrorLog'] -and -not [string]::IsNullOrWhiteSpace([string]$MariaDbHandle.ErrorLog)) {
+        $mariaErrPath = [string]$MariaDbHandle.ErrorLog
+    }
+    elseif ($Attempted) {
+        $cutoffUtc = if ($null -ne $AttemptedAtUtc) {
+            $dtVal = [DateTime]$AttemptedAtUtc
+            if ($dtVal.Kind -eq [System.DateTimeKind]::Local) { $dtVal.ToUniversalTime().AddSeconds(-2) } else { $dtVal.AddSeconds(-2) }
+        }
+        else { $null }
+        $fallbackErr = Join-Path $TmpRoot "espocrm-qa-mariadb-$DbPort-error.log"
+        if (Test-Path -LiteralPath $fallbackErr -PathType Leaf) {
+            $errItem = Get-Item -LiteralPath $fallbackErr -Force -ErrorAction SilentlyContinue
+            if ($null -ne $errItem -and ($null -eq $cutoffUtc -or $errItem.LastWriteTimeUtc -ge $cutoffUtc)) {
+                $mariaErrPath = $fallbackErr
+            }
+        }
+        foreach ($diagCandidate in @(
+            (Join-Path $TmpRoot "espocrm-qa-mariadb-$DbPort-stderr.log"),
+            (Join-Path $TmpRoot "espocrm-qa-mariadb-$DbPort-init.log")
+        )) {
+            if (Test-Path -LiteralPath $diagCandidate -PathType Leaf) {
+                $diagItem = Get-Item -LiteralPath $diagCandidate -Force -ErrorAction SilentlyContinue
+                if ($null -ne $diagItem -and ($null -eq $cutoffUtc -or $diagItem.LastWriteTimeUtc -ge $cutoffUtc)) {
+                    $mariaExtraFiles.Add($diagCandidate)
+                }
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        ErrorLog   = $mariaErrPath
+        ExtraFiles = @($mariaExtraFiles)
+    }
+}
+
 function Stop-QaPhpServer {
     <#
     .SYNOPSIS
@@ -1875,7 +1929,7 @@ function Remove-QaDirectorySafe {
 
     $clearReadOnlyTree = {
         param([string]$RootPath)
-        $clearMask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden
+        $clearMask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System
         $dirStack = [System.Collections.Generic.Stack[System.IO.DirectoryInfo]]::new()
         try {
             $rootInfo = [System.IO.DirectoryInfo]::new($RootPath)
@@ -2684,7 +2738,7 @@ function Invoke-QaSecretRedaction {
             if ([string]::IsNullOrEmpty($esc)) { continue }
             $sanitized = [regex]::Replace(
                 $sanitized,
-                '(?i)(?<key>--?(?:admin-password|db-password)|-(?:AdminPassword|DbPassword)|ESPO_QA_(?:ADMIN|DB)_PASSWORD|MYSQL_PWD|TEST_DATABASE_PASSWORD|(?:\\{0,3}["''])?(?:Espo-Authorization(?:-By-Token|-Token-Secret)?|X-Api-Key|(?:Set-)?Cookie|password|adminPassword|admin_password|dbPassword|db_password|apiKey|api_key|secretKey|secret_key|secret|clientSecret|client_secret|accessToken|access_token|refreshToken|refresh_token|tokenSecret|token_secret|authToken|auth_token|token)(?:\\{0,3}["''])?)(?<sep>' + $qWs + '[:=]' + $qWs + ')(?:(?<q>\\{0,3}["''])(?<lead>' + $qWs + ')' + $esc + '(?<trail>' + $qWs + ')\k<q>|' + $esc + $trailBoundary + ')',
+                '(?i)(?<key>--?(?:admin-password|db-password)|-(?:AdminPassword|DbPassword)|ESPO_QA_(?:ADMIN|DB)_PASSWORD|MYSQL_PWD|TEST_DATABASE_PASSWORD|(?:\\{0,3}["''])?(?:(?:Proxy-)?Authorization|Espo-Authorization(?:-By-Token|-Token-Secret)?|X-Api-Key|(?:Set-)?Cookie|password|adminPassword|admin_password|dbPassword|db_password|apiKey|api_key|secretKey|secret_key|secret|clientSecret|client_secret|accessToken|access_token|refreshToken|refresh_token|tokenSecret|token_secret|authToken|auth_token|token)(?:\\{0,3}["''])?)(?<sep>' + $qWs + '(?:=>|[:=])' + $qWs + ')(?:(?<q>\\{0,3}["''])(?<lead>' + $qWs + ')' + $esc + '(?<trail>' + $qWs + ')\k<q>|' + $esc + $trailBoundary + ')',
                 {
                     param($m)
                     if ($m.Groups['q'].Success) {
@@ -2708,7 +2762,7 @@ function Invoke-QaSecretRedaction {
             )
             $sanitized = [regex]::Replace(
                 $sanitized,
-                '(?i)(?<prefix>(?:\\{0,3}["''])?Authorization(?:\\{0,3}["''])?' + $qWs + '[:=]' + $qWs + ')(?:(?<q>\\{0,3}["''])(?<schemeQ>' + $qWs + '(?:Bearer|Basic|Token|ApiKey|Digest)' + $qWsPlus + ')(?:(?<iq>\\{0,3}["''])(?<leadQ>' + $qWs + ')' + $esc + '(?<trailIQ>' + $qWs + ')\k<iq>(?<trailQ>' + $qWs + ')|' + $esc + '(?<trailQ>' + $qWs + '))\k<q>|(?<schemeU>(?:Bearer|Basic|Token|ApiKey|Digest)' + $qWsPlus + ')(?:(?<tq>\\{0,3}["''])(?<leadU>' + $qWs + ')' + $esc + '(?<trailU>' + $qWs + ')\k<tq>|' + $esc + $trailBoundary + '))',
+                '(?i)(?<prefix>(?:\\{0,3}["''])?(?:Proxy-)?Authorization(?:\\{0,3}["''])?' + $qWs + '(?:=>|[:=])' + $qWs + ')(?:(?<q>\\{0,3}["''])(?<schemeQ>' + $qWs + '(?:Bearer|Basic|Token|ApiKey|Digest)' + $qWsPlus + ')(?:(?<iq>\\{0,3}["''])(?<leadQ>' + $qWs + ')' + $esc + '(?<trailIQ>' + $qWs + ')\k<iq>(?<trailQ>' + $qWs + ')|' + $esc + '(?<trailQ>' + $qWs + '))\k<q>|(?<schemeU>(?:Bearer|Basic|Token|ApiKey|Digest)' + $qWsPlus + ')(?:(?<tq>\\{0,3}["''])(?<leadU>' + $qWs + ')' + $esc + '(?<trailU>' + $qWs + ')\k<tq>|' + $esc + $trailBoundary + '))',
                 {
                     param($m)
                     if ($m.Groups['q'].Success) {
@@ -3534,7 +3588,7 @@ function Save-QaFailureArtifacts {
                         $rawTail = ''
                     }
                 }
-                $clearOverMask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden
+                $clearOverMask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System
                 if (($fileInfo.Attributes -band $clearOverMask) -ne 0) {
                     $newOverAttrs = $fileInfo.Attributes -band (-bnot $clearOverMask)
                     [System.IO.File]::SetAttributes($DestPath, $(if ($newOverAttrs -eq 0) { [System.IO.FileAttributes]::Normal } else { $newOverAttrs }))
@@ -3705,7 +3759,7 @@ function Save-QaFailureArtifacts {
                 $redactedContent = Protect-QaSecretText -Text $rawContent -Secrets $artifactSecrets
             }
             if ($null -ne $redactedContent -and $redactedContent -cne $rawContent) {
-                $clearMask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden
+                $clearMask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System
                 if (($fileInfo.Attributes -band $clearMask) -ne 0) {
                     $newAttrs = $fileInfo.Attributes -band (-bnot $clearMask)
                     [System.IO.File]::SetAttributes($DestPath, $(if ($newAttrs -eq 0) { [System.IO.FileAttributes]::Normal } else { $newAttrs }))
@@ -3714,7 +3768,14 @@ function Save-QaFailureArtifacts {
             }
         }
         catch {
-            $copyWarnings.Add("Failed to redact artifact '$DestPath': $($_.Exception.Message)")
+            $copyWarnings.Add("Failed to redact artifact '$DestPath' (removed unredacted copy fail-closed): $($_.Exception.Message)")
+            try {
+                if (Test-Path -LiteralPath $DestPath -PathType Leaf) {
+                    [System.IO.File]::SetAttributes($DestPath, [System.IO.FileAttributes]::Normal)
+                }
+            }
+            catch {}
+            Remove-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
         }
     }
 
@@ -3723,7 +3784,7 @@ function Save-QaFailureArtifacts {
         try {
             $fi = Get-Item -LiteralPath $FilePath -Force -ErrorAction SilentlyContinue
             if ($null -ne $fi) {
-                $mask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden
+                $mask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System
                 if (($fi.Attributes -band $mask) -ne 0) {
                     $cleaned = $fi.Attributes -band (-bnot $mask)
                     [System.IO.File]::SetAttributes($FilePath, $(if ($cleaned -eq 0) { [System.IO.FileAttributes]::Normal } else { $cleaned }))

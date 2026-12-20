@@ -592,6 +592,7 @@ foreach ($envKey in $envKeysToSave) {
 $toolchain = $null
 $mariaDbHandle = $null
 $mariaDbAttempted = $false
+$mariaDbAttemptedAtUtc = $null
 $phpServerProc = $null
 $phpServerPid = $null
 $dbReady = $false
@@ -764,6 +765,7 @@ function Invoke-QaExternalCleanup {
 $liveBuildLock = $null
 
 try {
+    Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
     if ($isSelfHosted) {
         New-Item -ItemType Directory -Path $runLogDir -Force | Out-Null
         $consoleLogPath = Join-Path $runLogDir 'console.log'
@@ -840,6 +842,7 @@ try {
         }
         else {
             $mariaDbAttempted = $true
+            $mariaDbAttemptedAtUtc = [DateTime]::UtcNow
             $mariaDbHandle = Start-QaMariaDb `
                 -Toolchain $toolchain `
                 -Port $DbPort `
@@ -2184,25 +2187,11 @@ finally {
                 }
             }
 
-            $mariaErrLogPath = ''
-            if ($null -ne $mariaDbHandle -and -not [string]::IsNullOrWhiteSpace([string]$mariaDbHandle.ErrorLog)) {
-                $mariaErrLogPath = [string]$mariaDbHandle.ErrorLog
-            }
-            elseif ($mariaDbAttempted) {
-                $fallbackMariaErr = Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-error.log"
-                if (Test-Path -LiteralPath $fallbackMariaErr -PathType Leaf) {
-                    $mariaErrLogPath = $fallbackMariaErr
-                }
-                foreach ($mariaDiag in @(
-                    (Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-stderr.log"),
-                    (Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-init.log")
-                )) {
-                    if (Test-Path -LiteralPath $mariaDiag -PathType Leaf) {
-                        $diagItem = Get-Item -LiteralPath $mariaDiag -ErrorAction SilentlyContinue
-                        if ($null -ne $diagItem -and $diagItem.LastWriteTime -ge $startedAt.AddSeconds(-2)) {
-                            $extraFiles.Add($mariaDiag)
-                        }
-                    }
+            $mariaDiagInfo = Resolve-QaMariaDbFailureDiagLogs -TmpRoot $defaults.TmpRoot -DbPort $DbPort -MariaDbHandle $mariaDbHandle -Attempted $mariaDbAttempted -AttemptedAtUtc $mariaDbAttemptedAtUtc
+            $mariaErrLogPath = [string]$mariaDiagInfo.ErrorLog
+            foreach ($mariaExtra in @($mariaDiagInfo.ExtraFiles)) {
+                if (-not [string]::IsNullOrWhiteSpace($mariaExtra) -and -not $extraFiles.Contains($mariaExtra)) {
+                    $extraFiles.Add($mariaExtra)
                 }
             }
 
