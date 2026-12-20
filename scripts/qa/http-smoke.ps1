@@ -287,6 +287,26 @@ function Get-QaSafeBodySnippet {
     return $singleLine
 }
 
+function Test-QaHttpSmokeRootReadyBody {
+    param(
+        [AllowEmptyString()][AllowNull()][string]$Body = ''
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Body)) {
+        return 'Empty HTML body on /.'
+    }
+    if ($Body -match '(?i)\b(Fatal error|Parse error|Uncaught\s+\w*Error|Uncaught\s+\w*Exception)\b') {
+        return 'PHP fatal/error output detected in / response body.'
+    }
+    if ($Body -notmatch '(?i)espo') {
+        return 'EspoCRM HTML shell marker missing from / response body.'
+    }
+    if ($Body -match '(?i)window\.location\.href\s*=\s*[''"]install/') {
+        return 'Root / redirected to installer instead of installed EspoCRM app.'
+    }
+    return ''
+}
+
 function Invoke-QaApiRequest {
     param(
         [Parameter(Mandatory = $true)][string]$Method,
@@ -958,10 +978,16 @@ try {
             try {
                 $readyResp = Invoke-QaApiRequest -Method 'GET' -Url "$effectiveBaseUrl/" -TimeoutSeconds $probeTimeout
                 if ($readyResp.StatusCode -eq 200) {
-                    $serverReady = $true
-                    break
+                    $readyBodyErr = Test-QaHttpSmokeRootReadyBody -Body $readyResp.Body
+                    if ([string]::IsNullOrWhiteSpace($readyBodyErr)) {
+                        $serverReady = $true
+                        break
+                    }
+                    $lastReadyError = "GET / returned HTTP 200 with invalid body: $readyBodyErr"
                 }
-                $lastReadyError = "GET / returned HTTP $($readyResp.StatusCode)"
+                else {
+                    $lastReadyError = "GET / returned HTTP $($readyResp.StatusCode)"
+                }
             }
             catch {
                 $readyEx = $_.Exception

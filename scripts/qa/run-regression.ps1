@@ -771,8 +771,43 @@ if ($SkipBuild) { $commandSummary += ' -SkipBuild' }
 $smokeDir = ''
 $smokeDirCreated = $false
 $liveBuildLock = $null
+$mariaDbAttempted = $false
+$mariaDbAttemptedAtUtc = $null
+
+$resolveMariaDbDiagLogs = {
+    $mariaErrPath = ''
+    $mariaExtraFiles = [System.Collections.Generic.List[string]]::new()
+    if ($null -ne $mariaDbHandle -and -not [string]::IsNullOrWhiteSpace([string]$mariaDbHandle.ErrorLog)) {
+        $mariaErrPath = [string]$mariaDbHandle.ErrorLog
+    }
+    elseif ($mariaDbAttempted) {
+        $fallbackErr = Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-error.log"
+        if (Test-Path -LiteralPath $fallbackErr -PathType Leaf) {
+            $errItem = Get-Item -LiteralPath $fallbackErr -ErrorAction SilentlyContinue
+            if ($null -ne $errItem -and ($null -eq $mariaDbAttemptedAtUtc -or $errItem.LastWriteTimeUtc -ge $mariaDbAttemptedAtUtc.AddSeconds(-2))) {
+                $mariaErrPath = $fallbackErr
+            }
+        }
+        foreach ($diagCandidate in @(
+            (Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-stderr.log"),
+            (Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-init.log")
+        )) {
+            if (Test-Path -LiteralPath $diagCandidate -PathType Leaf) {
+                $diagItem = Get-Item -LiteralPath $diagCandidate -ErrorAction SilentlyContinue
+                if ($null -ne $diagItem -and ($null -eq $mariaDbAttemptedAtUtc -or $diagItem.LastWriteTimeUtc -ge $mariaDbAttemptedAtUtc.AddSeconds(-2))) {
+                    $mariaExtraFiles.Add($diagCandidate)
+                }
+            }
+        }
+    }
+    return [PSCustomObject]@{
+        ErrorLog   = $mariaErrPath
+        ExtraFiles = @($mariaExtraFiles)
+    }
+}
 
 try {
+    Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
     Write-QaLog "Starting EspoCRM QA regression pipeline (RunId=$runId, Suite=$Suite, Workers=$Workers, Repeat=$Repeat)" 'Cyan'
 
     # Acquire cross-process live-build lock & unconditionally recover any leftover HEAD backup (even with -SkipBuild)
@@ -948,6 +983,8 @@ function Clear-QaSingleWorkerNonDbEnv {
             Write-QaLog "Using existing MariaDB on ${DbHost}:$DbPort (version=$($dbReq.Version), time_zone=$($dbReq.SessionTimeZone), charset=$($dbReq.CharacterSetServer), maxPacket=$($dbReq.MaxAllowedPacket), InnoDB=$($dbReq.InnoDbSupport))." 'Green'
         }
         else {
+            $mariaDbAttempted = $true
+            $mariaDbAttemptedAtUtc = [DateTime]::UtcNow
             $mariaDbHandle = Start-QaMariaDb `
                 -Toolchain $toolchain `
                 -Port $DbPort `
@@ -1155,6 +1192,12 @@ function Clear-QaSingleWorkerNonDbEnv {
                 if ($null -eq $parsed -or $parsed -isnot [PSCustomObject]) {
                     return 'Authenticated /api/v1/App/user did not return a JSON object.'
                 }
+                if ($parsed.PSObject.Properties['token'] -and -not [string]::IsNullOrWhiteSpace([string]$parsed.token)) {
+                    $liveAuthToken = [string]$parsed.token
+                    if (-not $script:qaRedactionSecrets.Contains($liveAuthToken)) {
+                        [void]$script:qaRedactionSecrets.Add($liveAuthToken)
+                    }
+                }
                 if (
                     -not $parsed.PSObject.Properties['user'] -or
                     $null -eq $parsed.user -or
@@ -1198,7 +1241,7 @@ function Clear-QaSingleWorkerNonDbEnv {
                     }
                 }
                 catch {
-                    Write-Host "[WARN] Could not stop temporary PHP smoke server cleanly: $($_.Exception.Message)" -ForegroundColor Yellow
+                    Write-Host "[WARN] Could not stop temporary PHP smoke server cleanly: $(Protect-QaSecretText -Text $_.Exception.Message -Secrets @($script:qaRedactionSecrets))" -ForegroundColor Yellow
                 }
                 finally {
                     $phpServerProc = $null
@@ -1412,6 +1455,7 @@ function Clear-QaSingleWorkerNonDbEnv {
                         $psi.Environment['TEST_INSTALL_PATH'] = $spec.InstallRelPath
                         $psi.Environment['TEST_CONFIG_PATH'] = $spec.ConfigPath
                         [void]$psi.Environment.Remove('TEST_DISABLE_CLEAN_SNAPSHOT')
+                        [void]$psi.Environment.Remove('MYSQL_PWD')
 
                         $stdoutFs = [System.IO.File]::Create($spec.StdoutLog)
                         $stderrFs = [System.IO.File]::Create($spec.StderrLog)
@@ -1875,7 +1919,7 @@ finally {
             [void](Stop-QaPhpServer -Process $phpServerProc -CachedPid $phpServerPid -WaitTimeoutMs 3000)
         }
         catch {
-            Write-Host "[WARN] Could not stop temporary PHP server cleanly: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "[WARN] Could not stop temporary PHP server cleanly: $(Protect-QaSecretText -Text $_.Exception.Message -Secrets @($script:qaRedactionSecrets))" -ForegroundColor Yellow
         }
         finally {
             $phpServerProc = $null
@@ -1926,12 +1970,19 @@ finally {
                     $extraArtifactFiles.Add($srvLog)
                 }
             }
+            $mariaDiagInfo = & $resolveMariaDbDiagLogs
+            $mariaErrLogPath = [string]$mariaDiagInfo.ErrorLog
+            foreach ($mariaExtra in @($mariaDiagInfo.ExtraFiles)) {
+                if (-not [string]::IsNullOrWhiteSpace($mariaExtra) -and -not $extraArtifactFiles.Contains($mariaExtra)) {
+                    $extraArtifactFiles.Add($mariaExtra)
+                }
+            }
             $artifactDir = Save-QaFailureArtifacts `
                 -RepoRoot $repoRoot `
                 -RunId $runId `
                 -JunitFiles @($junitFiles) `
                 -ConsoleLogPath $consoleLogPath `
-                -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
+                -MariaDbErrorLog $mariaErrLogPath `
                 -InstallSmokeDir $(if ($smokeDirCreated) { $smokeDir } else { '' }) `
                 -Toolchain $toolchain `
                 -DbHost $DbHost `
@@ -1953,7 +2004,7 @@ finally {
             Write-QaLog "Failure artifacts preserved at: $artifactDir" 'Yellow'
         }
         catch {
-            Write-Host "[WARN] Could not save all failure artifacts: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "[WARN] Could not save all failure artifacts: $(Protect-QaSecretText -Text $_.Exception.Message -Secrets @($script:qaRedactionSecrets))" -ForegroundColor Yellow
         }
     }
 
@@ -1965,7 +2016,7 @@ finally {
             Write-QaLog "Stopped isolated QA MariaDB (PID=$stoppedMariaPid)." 'DarkGray'
         }
         catch {
-            Write-Host "[WARN] Could not stop isolated QA MariaDB cleanly: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "[WARN] Could not stop isolated QA MariaDB cleanly: $(Protect-QaSecretText -Text $_.Exception.Message -Secrets @($script:qaRedactionSecrets))" -ForegroundColor Yellow
         }
     }
 
@@ -1975,7 +2026,7 @@ finally {
             Remove-QaDirectorySafe -Path $smokeDir
         }
         catch {
-            Write-Host "[WARN] Could not remove install smoke directory '$smokeDir': $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "[WARN] Could not remove install smoke directory '$smokeDir': $(Protect-QaSecretText -Text $_.Exception.Message -Secrets @($script:qaRedactionSecrets))" -ForegroundColor Yellow
         }
     }
 
@@ -1986,7 +2037,7 @@ finally {
                 Remove-QaDirectorySafe -Path $wDir
             }
             catch {
-                Write-Host "[WARN] Could not remove worker directory '$wDir': $($_.Exception.Message)" -ForegroundColor Yellow
+                Write-Host "[WARN] Could not remove worker directory '$wDir': $(Protect-QaSecretText -Text $_.Exception.Message -Secrets @($script:qaRedactionSecrets))" -ForegroundColor Yellow
             }
         }
     }
@@ -1998,7 +2049,7 @@ finally {
                 Remove-QaDirectorySafe -Path $tDir
             }
             catch {
-                Write-Host "[WARN] Could not remove worker temp directory '$tDir': $($_.Exception.Message)" -ForegroundColor Yellow
+                Write-Host "[WARN] Could not remove worker temp directory '$tDir': $(Protect-QaSecretText -Text $_.Exception.Message -Secrets @($script:qaRedactionSecrets))" -ForegroundColor Yellow
             }
         }
     }

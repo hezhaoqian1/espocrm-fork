@@ -104,6 +104,18 @@ function Export-GitBlobToFile {
         New-Item -ItemType Directory -Path $parent -Force | Out-Null
     }
 
+    if (Test-Path -LiteralPath $DestinationPath -PathType Leaf) {
+        try {
+            $existingAttrs = [System.IO.File]::GetAttributes($DestinationPath)
+            if (($existingAttrs -band ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System)) -ne 0) {
+                [System.IO.File]::SetAttributes($DestinationPath, [System.IO.FileAttributes]::Normal)
+            }
+        }
+        catch {
+            # Best effort before File::Create; File::Create will surface any real permission failure.
+        }
+    }
+
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = 'git'
     $psi.ArgumentList.Add('-C')
@@ -246,6 +258,18 @@ function Sync-QaReproOverlayDir {
                 $cursor = Split-Path -Parent $cursor
             }
             New-Item -ItemType Directory -Path $parent -Force | Out-Null
+        }
+
+        if (Test-Path -LiteralPath $destFile -PathType Leaf) {
+            try {
+                $existingAttrs = [System.IO.File]::GetAttributes($destFile)
+                if (($existingAttrs -band ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System)) -ne 0) {
+                    [System.IO.File]::SetAttributes($destFile, [System.IO.FileAttributes]::Normal)
+                }
+            }
+            catch {
+                # Best effort before File::Create; File::Create will surface any real permission failure.
+            }
         }
 
         $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -1078,6 +1102,8 @@ foreach ($k in $envKeysToSave) {
 }
 
 $mariaDbHandle = $null
+$mariaDbAttempted = $false
+$mariaDbAttemptedAtUtc = $null
 $liveBuildLock = $null
 $dbReady = $false
 $verified = $false
@@ -1088,6 +1114,38 @@ $phpVersion = 'n/a'
 $mariaDbVersion = 'n/a'
 $fixedJunitFiles = [System.Collections.Generic.List[string]]::new()
 $reproSnapshotLogDirs = [System.Collections.Generic.List[string]]::new()
+
+$resolveMariaDbDiagLogs = {
+    $mariaErrPath = ''
+    $mariaExtraFiles = [System.Collections.Generic.List[string]]::new()
+    if ($null -ne $mariaDbHandle -and -not [string]::IsNullOrWhiteSpace([string]$mariaDbHandle.ErrorLog)) {
+        $mariaErrPath = [string]$mariaDbHandle.ErrorLog
+    }
+    elseif ($mariaDbAttempted) {
+        $fallbackErr = Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-error.log"
+        if (Test-Path -LiteralPath $fallbackErr -PathType Leaf) {
+            $errItem = Get-Item -LiteralPath $fallbackErr -ErrorAction SilentlyContinue
+            if ($null -ne $errItem -and ($null -eq $mariaDbAttemptedAtUtc -or $errItem.LastWriteTimeUtc -ge $mariaDbAttemptedAtUtc.AddSeconds(-2))) {
+                $mariaErrPath = $fallbackErr
+            }
+        }
+        foreach ($diagCandidate in @(
+            (Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-stderr.log"),
+            (Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-init.log")
+        )) {
+            if (Test-Path -LiteralPath $diagCandidate -PathType Leaf) {
+                $diagItem = Get-Item -LiteralPath $diagCandidate -ErrorAction SilentlyContinue
+                if ($null -ne $diagItem -and ($null -eq $mariaDbAttemptedAtUtc -or $diagItem.LastWriteTimeUtc -ge $mariaDbAttemptedAtUtc.AddSeconds(-2))) {
+                    $mariaExtraFiles.Add($diagCandidate)
+                }
+            }
+        }
+    }
+    return [PSCustomObject]@{
+        ErrorLog   = $mariaErrPath
+        ExtraFiles = @($mariaExtraFiles)
+    }
+}
 
 $snapshotReproLogs = {
     param([string]$Tag)
@@ -1271,6 +1329,8 @@ try {
         Write-Host "Using existing MariaDB on ${DbHost}:$DbPort (version=$($dbReq.Version), time_zone=$($dbReq.SessionTimeZone), charset=$($dbReq.CharacterSetServer), maxPacket=$($dbReq.MaxAllowedPacket), InnoDB=$($dbReq.InnoDbSupport))." -ForegroundColor Green
     }
     else {
+        $mariaDbAttempted = $true
+        $mariaDbAttemptedAtUtc = [DateTime]::UtcNow
         $mariaDbHandle = Start-QaMariaDb `
             -Toolchain $toolchain `
             -Port $DbPort `
@@ -1586,12 +1646,14 @@ try {
     if (-not $verified) {
         try {
             $dumpList = if ($dbReady) { @($TestDbName) } else { @() }
+            $mariaDiagInfo = & $resolveMariaDbDiagLogs
             $savedArtifactDir = Save-QaFailureArtifacts `
                 -RepoRoot $repoRoot `
                 -RunId "repro-$shortSha-$runId" `
                 -JunitFiles @($allJunitFiles) `
                 -ConsoleLogPath $consoleLogPath `
-                -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
+                -MariaDbErrorLog $mariaDiagInfo.ErrorLog `
+                -ExtraFiles @($mariaDiagInfo.ExtraFiles) `
                 -ExtraLogDirs $(if ($reproSnapshotLogDirs.Count -gt 0) { @($reproSnapshotLogDirs) } else { @((Join-Path $buildTestDir 'data\logs')) }) `
                 -Toolchain $toolchain `
                 -DbHost $DbHost `
@@ -1641,12 +1703,14 @@ finally {
     if (-not $verified -and -not $artifactsSaved) {
         try {
             $dumpList = if ($dbReady) { @($TestDbName) } else { @() }
+            $mariaDiagInfo = & $resolveMariaDbDiagLogs
             $art = Save-QaFailureArtifacts `
                 -RepoRoot $repoRoot `
                 -RunId "repro-$shortSha-$runId" `
                 -JunitFiles @($allJunitFiles) `
                 -ConsoleLogPath $consoleLogPath `
-                -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
+                -MariaDbErrorLog $mariaDiagInfo.ErrorLog `
+                -ExtraFiles @($mariaDiagInfo.ExtraFiles) `
                 -ExtraLogDirs $(if ($reproSnapshotLogDirs.Count -gt 0) { @($reproSnapshotLogDirs) } else { @((Join-Path $buildTestDir 'data\logs')) }) `
                 -Toolchain $toolchain `
                 -DbHost $DbHost `

@@ -656,9 +656,13 @@ class Tester
             }
 
             // Snapshot restoration failed (e.g. transient Windows lock) — fall back to full install.
-            Registry::$isCleanAndReady = false;
-            Registry::$cleanSnapshot = null;
         }
+
+        // Unconditionally clear clean-snapshot flags whenever falling through to a full install
+        // (e.g., fullReset=true, snapshot-key mismatch, missing bootstrap.php, or snapshot restore failure)
+        // so prepareDatabase() never skips DROP TABLE based on stale Registry::$isCleanAndReady.
+        Registry::$isCleanAndReady = false;
+        Registry::$cleanSnapshot = null;
 
         if (!file_exists($this->installPath)) {
             $fileManager->mkdir($this->installPath);
@@ -969,7 +973,11 @@ class Tester
      */
     private function prepareDatabase(Application $app): void
     {
-        if (Registry::$isCleanAndReady && !$this->isCleanSnapshotDisabled()) {
+        if (
+            Registry::$isCleanAndReady &&
+            !$this->isCleanSnapshotDisabled() &&
+            !$this->getParam('fullReset')
+        ) {
             return;
         }
 

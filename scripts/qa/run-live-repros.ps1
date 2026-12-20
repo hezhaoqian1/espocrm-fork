@@ -635,6 +635,18 @@ function Export-LiveReproGitBlob {
         New-Item -ItemType Directory -Path $destParent -Force | Out-Null
     }
 
+    if (Test-Path -LiteralPath $DestinationPath -PathType Leaf) {
+        try {
+            $existingAttrs = [System.IO.File]::GetAttributes($DestinationPath)
+            if (($existingAttrs -band ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System)) -ne 0) {
+                [System.IO.File]::SetAttributes($DestinationPath, [System.IO.FileAttributes]::Normal)
+            }
+        }
+        catch {
+            # Best effort before File::Create; File::Create will surface any real permission failure.
+        }
+    }
+
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = 'git'
     $psi.WorkingDirectory = $RepoRootPath
