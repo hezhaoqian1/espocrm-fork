@@ -229,6 +229,213 @@ function Protect-VcFailureEntries {
     return @($out)
 }
 
+function Format-VcMarkdownReport {
+    param(
+        [bool]$OverallPass,
+        [string]$BaseRef,
+        [string]$BaseShort,
+        [string]$BaseSubject,
+        [string]$TargetRef,
+        [string]$TargetShort,
+        [string]$TargetSubject,
+        [string]$PhpVersion,
+        [string]$MariaDbVersion,
+        [int]$Workers,
+        [double]$TotalWallSec,
+        [string]$SavedArtifactDir = '',
+        [Parameter(Mandatory = $true)]$AffectedIntegSummary,
+        [Parameter(Mandatory = $true)]$UnitSummary,
+        [string]$ReproStatusStr = 'SKIPPED',
+        [AllowEmptyCollection()][object[]]$AllChangedEntries = @(),
+        [Parameter(Mandatory = $true)]$Impact,
+        [AllowEmptyCollection()][string[]]$BaseProofGateReasons = @(),
+        [AllowEmptyCollection()][object[]]$NewTestsTargetResults = @(),
+        [AllowEmptyCollection()][object[]]$NewTestsBaseResults = @(),
+        $ExplicitReproResult = $null,
+        [AllowEmptyCollection()][object[]]$LiveBugCompareResults = @(),
+        [AllowEmptyCollection()][string[]]$RedactSecrets = @()
+    )
+
+    $sb = [System.Text.StringBuilder]::new()
+    $null = $sb.AppendLine('# EspoCRM Change Verification Report')
+    $null = $sb.AppendLine('')
+    $null = $sb.AppendLine('## Run Metadata')
+    $null = $sb.AppendLine('')
+    $null = $sb.AppendLine('| Field | Value |')
+    $null = $sb.AppendLine('| --- | --- |')
+    $null = $sb.AppendLine("| Date / Time | $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz') |")
+    $null = $sb.AppendLine("| Overall Verdict | **$(if ($OverallPass) { 'PASS' } else { 'FAIL' })** |")
+    $safeBaseRef = (Protect-QaSecretText -Text ([string]$BaseRef) -Secrets $RedactSecrets) -replace '\|', '\|'
+    $safeTargetRef = (Protect-QaSecretText -Text ([string]$TargetRef) -Secrets $RedactSecrets) -replace '\|', '\|'
+    $safeBaseSubject = Protect-QaSecretText -Text ([string]$BaseSubject) -Secrets $RedactSecrets
+    $safeTargetSubject = Protect-QaSecretText -Text ([string]$TargetSubject) -Secrets $RedactSecrets
+    $null = $sb.AppendLine("| Base Ref | ``$safeBaseRef`` (``$BaseShort``) — $($safeBaseSubject -replace '\|', '\|') |")
+    $null = $sb.AppendLine("| Target Ref | ``$safeTargetRef`` (``$TargetShort``) — $($safeTargetSubject -replace '\|', '\|') |")
+    $null = $sb.AppendLine("| PHP / MariaDB | PHP $PhpVersion / $MariaDbVersion |")
+    $null = $sb.AppendLine("| Parallel Workers | $Workers |")
+    $null = $sb.AppendLine("| Wall-Clock Duration | **${TotalWallSec}s** (vs 826.37s sequential full baseline) |")
+    if (-not [string]::IsNullOrWhiteSpace($SavedArtifactDir)) {
+        $safeVcArtDir = Protect-QaSecretText -Text ([string]$SavedArtifactDir) -Secrets $RedactSecrets
+        $null = $sb.AppendLine("| Failure Artifacts | ``$safeVcArtDir`` |")
+    }
+    $null = $sb.AppendLine('')
+
+    $null = $sb.AppendLine('## Three-Check Verification Summary')
+    $null = $sb.AppendLine('')
+    $null = $sb.AppendLine('| # | Verification Check | Status | Passed / Total | Failed | Errors | Time (s) |')
+    $null = $sb.AppendLine('| --- | --- | :---: | ---: | ---: | ---: | ---: |')
+    $null = $sb.AppendLine("| 1 | **Affected Integration Classes** (Real MariaDB, Workers=$($AffectedIntegSummary.Workers)) | **$($AffectedIntegSummary.Status)** | $($AffectedIntegSummary.Passed) / $($AffectedIntegSummary.Total) | $($AffectedIntegSummary.Failed) | $($AffectedIntegSummary.Errors) | $($AffectedIntegSummary.WallSec) |")
+    $reproPassedSum = 0
+    $reproTotalSum = 0
+    $reproFailSum = 0
+    $reproErrSum = 0
+    $reproTimeSum = 0.0
+    foreach ($nr in @($NewTestsTargetResults)) {
+        $reproPassedSum += [int]$nr.Passed
+        $reproTotalSum += [int]$nr.Total
+        $reproFailSum += [int]$nr.Failed
+        $reproErrSum += [int]$nr.Errors
+        $reproTimeSum += [double]$nr.ElapsedSec
+    }
+    if ($null -ne $ExplicitReproResult) {
+        $reproTotalSum += [int]$ExplicitReproResult.TargetTotal
+        $reproPassedSum += [int]$ExplicitReproResult.TargetPassedCnt
+        $reproFailSum += [int]$ExplicitReproResult.TargetFailedCnt
+        $reproErrSum += [int]$ExplicitReproResult.TargetErrorCnt
+        $reproTimeSum += [double]$ExplicitReproResult.TargetTimeSec + [double]$ExplicitReproResult.BaseTimeSec
+    }
+    $reproTimeSum = [Math]::Round($reproTimeSum, 3)
+    $null = $sb.AppendLine("| 2 | **New / Modified Tests & Repro Proofs** | **$ReproStatusStr** | $reproPassedSum / $reproTotalSum (+$(@($LiveBugCompareResults).Count) live bug) | $reproFailSum | $reproErrSum | $reproTimeSum |")
+    $null = $sb.AppendLine("| 3 | **Full Unit Suite (``tests/unit``)** | **$($UnitSummary.Status)** | $($UnitSummary.Passed) / $($UnitSummary.Total) | $($UnitSummary.Failed) | $($UnitSummary.Errors) | $($UnitSummary.ElapsedSec) |")
+    $null = $sb.AppendLine('')
+
+    $null = $sb.AppendLine("## Changed Files (``$BaseShort..$TargetShort``)")
+    $null = $sb.AppendLine('')
+    $null = $sb.AppendLine('| Status | Path |')
+    $null = $sb.AppendLine('| :---: | --- |')
+    foreach ($e in @($AllChangedEntries)) {
+        $safeChPath = (Protect-QaSecretText -Text ([string]$e.Path) -Secrets $RedactSecrets) -replace '\|', '\|'
+        $null = $sb.AppendLine("| ``$($e.Status)`` | ``$safeChPath`` |")
+    }
+    $null = $sb.AppendLine('')
+
+    $null = $sb.AppendLine('## Impact Mapping (Changed Source -> Integration Tests)')
+    $null = $sb.AppendLine('')
+    if (@($Impact.MappingReasons).Count -eq 0) {
+        $null = $sb.AppendLine('_No affected integration tests mapped._')
+    }
+    else {
+        $null = $sb.AppendLine('| Changed File / Trigger | Mapped Integration Target | Reason |')
+        $null = $sb.AppendLine('| --- | --- | --- |')
+        foreach ($mr in @($Impact.MappingReasons)) {
+            $safeMrSource = (Protect-QaSecretText -Text ([string]$mr.Source) -Secrets $RedactSecrets) -replace '\|', '\|'
+            $safeMrTarget = (Protect-QaSecretText -Text ([string]$mr.Target) -Secrets $RedactSecrets) -replace '\|', '\|'
+            $safeMrReason = (Protect-QaSecretText -Text ([string]$mr.Reason) -Secrets $RedactSecrets) -replace '\|', '\|'
+            $null = $sb.AppendLine("| ``$safeMrSource`` | ``$safeMrTarget`` | $safeMrReason |")
+        }
+    }
+    $null = $sb.AppendLine('')
+
+    if (@($NewTestsTargetResults).Count -gt 0 -or $null -ne $ExplicitReproResult -or @($LiveBugCompareResults).Count -gt 0 -or @($BaseProofGateReasons).Count -gt 0) {
+        $null = $sb.AppendLine('## New Tests & Before->After Reproduction Proofs')
+        $null = $sb.AppendLine('')
+        if (@($BaseProofGateReasons).Count -gt 0) {
+            $null = $sb.AppendLine('### Base-Ref Before-Proof Gate Failures')
+            $null = $sb.AppendLine('')
+            foreach ($gr in @($BaseProofGateReasons)) {
+                $safeGr = Protect-QaSecretText -Text ([string]$gr) -Secrets $RedactSecrets
+                $null = $sb.AppendLine("- $safeGr")
+            }
+            $null = $sb.AppendLine('')
+        }
+        if (@($NewTestsTargetResults).Count -gt 0) {
+            $null = $sb.AppendLine('### Added / Modified Test Files (on TargetRef)')
+            $null = $sb.AppendLine('')
+            $null = $sb.AppendLine('| Kind | Test File | Status | Passed / Total | Time (s) |')
+            $null = $sb.AppendLine('| --- | --- | :---: | ---: | ---: |')
+            foreach ($nr in @($NewTestsTargetResults)) {
+                $safeNrFile = (Protect-QaSecretText -Text ([string]$nr.File) -Secrets $RedactSecrets) -replace '\|', '\|'
+                $null = $sb.AppendLine("| $($nr.Kind) | ``$safeNrFile`` | **$($nr.Status)** | $($nr.Passed) / $($nr.Total) | $($nr.ElapsedSec) |")
+            }
+            $null = $sb.AppendLine('')
+        }
+        if (@($NewTestsBaseResults).Count -gt 0) {
+            $null = $sb.AppendLine('### Added / Modified Test Files on BaseRef (`-ProveNewTestsFailOnBase`)')
+            $null = $sb.AppendLine('')
+            $null = $sb.AppendLine('| Kind | Test File | Valid Fail On Base | ErrorsOnlyOnBase | ParseError | CountParity | Failed | Errors | Skipped | Base / Target Total | Time (s) |')
+            $null = $sb.AppendLine('| --- | --- | :---: | :---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: |')
+            foreach ($br in @($NewTestsBaseResults)) {
+                $brSkipped = if ($br.PSObject.Properties['Skipped']) { $br.Skipped } else { 0 }
+                $safeBrFile = (Protect-QaSecretText -Text ([string]$br.File) -Secrets $RedactSecrets) -replace '\|', '\|'
+                $null = $sb.AppendLine("| $($br.Kind) | ``$safeBrFile`` | $(if ($br.FailedOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ErrorsOnlyOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ParseError) { 'YES' } else { 'NO' }) | $(if ($br.CountParity) { 'YES' } else { 'NO' }) | $($br.Failed) | $($br.Errors) | $brSkipped | $($br.Total) / $($br.TargetTotal) | $($br.ElapsedSec) |")
+            }
+            $null = $sb.AppendLine('')
+        }
+        if ($null -ne $ExplicitReproResult) {
+            $null = $sb.AppendLine('### Explicit Reproduction Test Proof')
+            $null = $sb.AppendLine('')
+            $safeReproTestPath = Protect-QaSecretText -Text ([string]$ExplicitReproResult.TestPath) -Secrets $RedactSecrets
+            $safeReproFilter = if ($ExplicitReproResult.Filter) { Protect-QaSecretText -Text ([string]$ExplicitReproResult.Filter) -Secrets $RedactSecrets } else { '' }
+            $null = $sb.AppendLine("- **Test**: ``$safeReproTestPath`` $(if ($safeReproFilter) { "(filter: ``$safeReproFilter``)" })")
+            $null = $sb.AppendLine("- **BaseRef (``$BaseShort``)**: failed=$($ExplicitReproResult.BaseFailedCnt), errors=$($ExplicitReproResult.BaseErrorCnt), skipped=$($ExplicitReproResult.BaseSkippedCnt), errorsOnly=$($ExplicitReproResult.BaseErrorsOnly), total=$($ExplicitReproResult.BaseTotal) -> **$(if ($ExplicitReproResult.BaseFailed) { 'FAILED AS EXPECTED' } else { 'UNEXPECTED' })** ($($ExplicitReproResult.BaseTimeSec)s)")
+            $null = $sb.AppendLine("- **TargetRef (``$TargetShort``)**: passed=$($ExplicitReproResult.TargetPassedCnt)/$($ExplicitReproResult.TargetTotal), failed=$($ExplicitReproResult.TargetFailedCnt), errors=$($ExplicitReproResult.TargetErrorCnt), skipped=$($ExplicitReproResult.TargetSkippedCnt), countParity=$($ExplicitReproResult.CountParity) -> **$(if ($ExplicitReproResult.TargetPassed) { 'PASSED' } else { 'FAILED' })** ($($ExplicitReproResult.TargetTimeSec)s)")
+            $null = $sb.AppendLine("- **Verdict**: **$(if ($ExplicitReproResult.Verified) { 'VERIFIED' } else { 'FAILED' })**")
+            $null = $sb.AppendLine('')
+        }
+        if (@($LiveBugCompareResults).Count -gt 0) {
+            $null = $sb.AppendLine('### Live-HEAD Bug Reproduction Transition (`verify-live-bugs.php`)')
+            $null = $sb.AppendLine('')
+            $null = $sb.AppendLine('| Bug ID | BaseRef (`' + $BaseShort + '`) | TargetRef (`' + $TargetShort + '`) | Verdict |')
+            $null = $sb.AppendLine('| --- | :---: | :---: | :---: |')
+            foreach ($lr in @($LiveBugCompareResults)) {
+                $null = $sb.AppendLine("| ``$($lr.BugId)`` | $($lr.BaseStatus) | $($lr.TargetStatus) | **$($lr.Verdict)** |")
+            }
+            $null = $sb.AppendLine('')
+        }
+    }
+
+    if (@($AffectedIntegSummary.WorkerRuns).Count -gt 0) {
+        $null = $sb.AppendLine('## Affected Integration Worker Breakdown')
+        $null = $sb.AppendLine('')
+        $null = $sb.AppendLine('| Worker | Files | Passed / Total | Failed | Errors | Elapsed (s) |')
+        $null = $sb.AppendLine('| --- | ---: | ---: | ---: | ---: | ---: |')
+        foreach ($wr in @($AffectedIntegSummary.WorkerRuns)) {
+            $null = $sb.AppendLine("| ``$($wr.Name)`` | $($wr.Files) | $($wr.Passed) / $($wr.Total) | $($wr.Failed) | $($wr.Errors) | $($wr.ElapsedSec) |")
+        }
+        $null = $sb.AppendLine('')
+    }
+
+    $safeUnitFails = @(Protect-VcFailureEntries -Entries @($UnitSummary.Failures) -Secrets $RedactSecrets)
+    $safeIntegFails = @(Protect-VcFailureEntries -Entries @($AffectedIntegSummary.Failures) -Secrets $RedactSecrets)
+    $allFailureEntries = [System.Collections.Generic.List[object]]::new()
+    foreach ($f in $safeUnitFails) { $allFailureEntries.Add([PSCustomObject]@{ Section = 'Full Unit'; Entry = $f }) }
+    foreach ($f in $safeIntegFails) { $allFailureEntries.Add([PSCustomObject]@{ Section = 'Affected Integration'; Entry = $f }) }
+    foreach ($nr in @($NewTestsTargetResults)) {
+        $safeNrSec = Protect-QaSecretText -Text ([string]$nr.File) -Secrets $RedactSecrets
+        foreach ($f in @(Protect-VcFailureEntries -Entries @($nr.Failures) -Secrets $RedactSecrets)) {
+            $allFailureEntries.Add([PSCustomObject]@{ Section = "New Test ($safeNrSec)"; Entry = $f })
+        }
+    }
+    if ($null -ne $ExplicitReproResult) {
+        $safeReproSec = Protect-QaSecretText -Text ([string]$ExplicitReproResult.TestPath) -Secrets $RedactSecrets
+        foreach ($f in @(Protect-VcFailureEntries -Entries @($ExplicitReproResult.TargetFailures) -Secrets $RedactSecrets)) {
+            $allFailureEntries.Add([PSCustomObject]@{ Section = "Explicit Repro ($safeReproSec)"; Entry = $f })
+        }
+    }
+    if ($allFailureEntries.Count -gt 0) {
+        $null = $sb.AppendLine('## Failure Details')
+        $null = $sb.AppendLine('')
+        foreach ($fe in $allFailureEntries) {
+            $null = $sb.AppendLine("### [$($fe.Section)] ``$($fe.Entry.test)``")
+            $safeFailureBody = Protect-QaSecretText -Text "$($fe.Entry.type): $($fe.Entry.message)" -Secrets $RedactSecrets
+            Append-VcMdCodeBlock -Builder $sb -Language 'text' -Text $safeFailureBody
+            $null = $sb.AppendLine('')
+        }
+    }
+
+    return $sb.ToString()
+}
+
 function Invoke-VcGit {
     param([string[]]$GitArgs)
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
@@ -4990,155 +5197,6 @@ try {
     # =========================================================================
     # GENERATE MARKDOWN REPORT
     # =========================================================================
-    $sb = [System.Text.StringBuilder]::new()
-    $null = $sb.AppendLine('# EspoCRM Change Verification Report')
-    $null = $sb.AppendLine('')
-    $null = $sb.AppendLine('## Run Metadata')
-    $null = $sb.AppendLine('')
-    $null = $sb.AppendLine('| Field | Value |')
-    $null = $sb.AppendLine('| --- | --- |')
-    $null = $sb.AppendLine("| Date / Time | $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz') |")
-    $null = $sb.AppendLine("| Overall Verdict | **$(if ($overallPass) { 'PASS' } else { 'FAIL' })** |")
-    $safeBaseRef = (Protect-QaSecretText -Text ([string]$BaseRef) -Secrets $vcRedactSecrets) -replace '\|', '\|'
-    $safeTargetRef = (Protect-QaSecretText -Text ([string]$TargetRef) -Secrets $vcRedactSecrets) -replace '\|', '\|'
-    $safeBaseSubject = Protect-QaSecretText -Text ([string]$baseSubject) -Secrets $vcRedactSecrets
-    $safeTargetSubject = Protect-QaSecretText -Text ([string]$targetSubject) -Secrets $vcRedactSecrets
-    $null = $sb.AppendLine("| Base Ref | ``$safeBaseRef`` (``$baseShort``) — $($safeBaseSubject -replace '\|', '\|') |")
-    $null = $sb.AppendLine("| Target Ref | ``$safeTargetRef`` (``$targetShort``) — $($safeTargetSubject -replace '\|', '\|') |")
-    $null = $sb.AppendLine("| PHP / MariaDB | PHP $phpVersion / $mariaDbVersion |")
-    $null = $sb.AppendLine("| Parallel Workers | $Workers |")
-    $null = $sb.AppendLine("| Wall-Clock Duration | **${totalWallSec}s** (vs 826.37s sequential full baseline) |")
-    if (-not [string]::IsNullOrWhiteSpace($vcSavedArtifactDir)) {
-        $safeVcArtDir = Protect-QaSecretText -Text ([string]$vcSavedArtifactDir) -Secrets $vcRedactSecrets
-        $null = $sb.AppendLine("| Failure Artifacts | ``$safeVcArtDir`` |")
-    }
-    $null = $sb.AppendLine('')
-
-    $null = $sb.AppendLine('## Three-Check Verification Summary')
-    $null = $sb.AppendLine('')
-    $null = $sb.AppendLine('| # | Verification Check | Status | Passed / Total | Failed | Errors | Time (s) |')
-    $null = $sb.AppendLine('| --- | --- | :---: | ---: | ---: | ---: | ---: |')
-    $null = $sb.AppendLine("| 1 | **Affected Integration Classes** (Real MariaDB, Workers=$($affectedIntegSummary.Workers)) | **$($affectedIntegSummary.Status)** | $($affectedIntegSummary.Passed) / $($affectedIntegSummary.Total) | $($affectedIntegSummary.Failed) | $($affectedIntegSummary.Errors) | $($affectedIntegSummary.WallSec) |")
-    $reproPassedSum = 0
-    $reproTotalSum = 0
-    $reproFailSum = 0
-    $reproErrSum = 0
-    $reproTimeSum = 0.0
-    foreach ($nr in $newTestsTargetResults) {
-        $reproPassedSum += [int]$nr.Passed
-        $reproTotalSum += [int]$nr.Total
-        $reproFailSum += [int]$nr.Failed
-        $reproErrSum += [int]$nr.Errors
-        $reproTimeSum += [double]$nr.ElapsedSec
-    }
-    if ($null -ne $explicitReproResult) {
-        $reproTotalSum += [int]$explicitReproResult.TargetTotal
-        $reproPassedSum += [int]$explicitReproResult.TargetPassedCnt
-        $reproFailSum += [int]$explicitReproResult.TargetFailedCnt
-        $reproErrSum += [int]$explicitReproResult.TargetErrorCnt
-        $reproTimeSum += [double]$explicitReproResult.TargetTimeSec + [double]$explicitReproResult.BaseTimeSec
-    }
-    $reproTimeSum = [Math]::Round($reproTimeSum, 3)
-    $null = $sb.AppendLine("| 2 | **New / Modified Tests & Repro Proofs** | **$reproStatusStr** | $reproPassedSum / $reproTotalSum (+$($liveBugCompareResults.Count) live bug) | $reproFailSum | $reproErrSum | $reproTimeSum |")
-    $null = $sb.AppendLine("| 3 | **Full Unit Suite (``tests/unit``)** | **$($unitSummary.Status)** | $($unitSummary.Passed) / $($unitSummary.Total) | $($unitSummary.Failed) | $($unitSummary.Errors) | $($unitSummary.ElapsedSec) |")
-    $null = $sb.AppendLine('')
-
-    $null = $sb.AppendLine("## Changed Files (``$baseShort..$targetShort``)")
-    $null = $sb.AppendLine('')
-    $null = $sb.AppendLine('| Status | Path |')
-    $null = $sb.AppendLine('| :---: | --- |')
-    foreach ($e in $allChangedEntries) {
-        $safeChPath = (Protect-QaSecretText -Text ([string]$e.Path) -Secrets $vcRedactSecrets) -replace '\|', '\|'
-        $null = $sb.AppendLine("| ``$($e.Status)`` | ``$safeChPath`` |")
-    }
-    $null = $sb.AppendLine('')
-
-    $null = $sb.AppendLine('## Impact Mapping (Changed Source -> Integration Tests)')
-    $null = $sb.AppendLine('')
-    if ($impact.MappingReasons.Count -eq 0) {
-        $null = $sb.AppendLine('_No affected integration tests mapped._')
-    }
-    else {
-        $null = $sb.AppendLine('| Changed File / Trigger | Mapped Integration Target | Reason |')
-        $null = $sb.AppendLine('| --- | --- | --- |')
-        foreach ($mr in $impact.MappingReasons) {
-            $safeMrSource = (Protect-QaSecretText -Text ([string]$mr.Source) -Secrets $vcRedactSecrets) -replace '\|', '\|'
-            $safeMrTarget = (Protect-QaSecretText -Text ([string]$mr.Target) -Secrets $vcRedactSecrets) -replace '\|', '\|'
-            $safeMrReason = (Protect-QaSecretText -Text ([string]$mr.Reason) -Secrets $vcRedactSecrets) -replace '\|', '\|'
-            $null = $sb.AppendLine("| ``$safeMrSource`` | ``$safeMrTarget`` | $safeMrReason |")
-        }
-    }
-    $null = $sb.AppendLine('')
-
-    if ($newTestsTargetResults.Count -gt 0 -or $null -ne $explicitReproResult -or $liveBugCompareResults.Count -gt 0 -or $baseProofGateReasons.Count -gt 0) {
-        $null = $sb.AppendLine('## New Tests & Before->After Reproduction Proofs')
-        $null = $sb.AppendLine('')
-        if ($baseProofGateReasons.Count -gt 0) {
-            $null = $sb.AppendLine('### Base-Ref Before-Proof Gate Failures')
-            $null = $sb.AppendLine('')
-            foreach ($gr in $baseProofGateReasons) {
-                $safeGr = Protect-QaSecretText -Text ([string]$gr) -Secrets $vcRedactSecrets
-                $null = $sb.AppendLine("- $safeGr")
-            }
-            $null = $sb.AppendLine('')
-        }
-        if ($newTestsTargetResults.Count -gt 0) {
-            $null = $sb.AppendLine('### Added / Modified Test Files (on TargetRef)')
-            $null = $sb.AppendLine('')
-            $null = $sb.AppendLine('| Kind | Test File | Status | Passed / Total | Time (s) |')
-            $null = $sb.AppendLine('| --- | --- | :---: | ---: | ---: |')
-            foreach ($nr in $newTestsTargetResults) {
-                $safeNrFile = (Protect-QaSecretText -Text ([string]$nr.File) -Secrets $vcRedactSecrets) -replace '\|', '\|'
-                $null = $sb.AppendLine("| $($nr.Kind) | ``$safeNrFile`` | **$($nr.Status)** | $($nr.Passed) / $($nr.Total) | $($nr.ElapsedSec) |")
-            }
-            $null = $sb.AppendLine('')
-        }
-        if ($newTestsBaseResults.Count -gt 0) {
-            $null = $sb.AppendLine('### Added / Modified Test Files on BaseRef (`-ProveNewTestsFailOnBase`)')
-            $null = $sb.AppendLine('')
-            $null = $sb.AppendLine('| Kind | Test File | Valid Fail On Base | ErrorsOnlyOnBase | ParseError | CountParity | Failed | Errors | Skipped | Base / Target Total | Time (s) |')
-            $null = $sb.AppendLine('| --- | --- | :---: | :---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: |')
-            foreach ($br in $newTestsBaseResults) {
-                $brSkipped = if ($br.PSObject.Properties['Skipped']) { $br.Skipped } else { 0 }
-                $safeBrFile = (Protect-QaSecretText -Text ([string]$br.File) -Secrets $vcRedactSecrets) -replace '\|', '\|'
-                $null = $sb.AppendLine("| $($br.Kind) | ``$safeBrFile`` | $(if ($br.FailedOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ErrorsOnlyOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ParseError) { 'YES' } else { 'NO' }) | $(if ($br.CountParity) { 'YES' } else { 'NO' }) | $($br.Failed) | $($br.Errors) | $brSkipped | $($br.Total) / $($br.TargetTotal) | $($br.ElapsedSec) |")
-            }
-            $null = $sb.AppendLine('')
-        }
-        if ($null -ne $explicitReproResult) {
-            $null = $sb.AppendLine('### Explicit Reproduction Test Proof')
-            $null = $sb.AppendLine('')
-            $safeReproTestPath = Protect-QaSecretText -Text ([string]$explicitReproResult.TestPath) -Secrets $vcRedactSecrets
-            $safeReproFilter = if ($explicitReproResult.Filter) { Protect-QaSecretText -Text ([string]$explicitReproResult.Filter) -Secrets $vcRedactSecrets } else { '' }
-            $null = $sb.AppendLine("- **Test**: ``$safeReproTestPath`` $(if ($safeReproFilter) { "(filter: ``$safeReproFilter``)" })")
-            $null = $sb.AppendLine("- **BaseRef (``$baseShort``)**: failed=$($explicitReproResult.BaseFailedCnt), errors=$($explicitReproResult.BaseErrorCnt), skipped=$($explicitReproResult.BaseSkippedCnt), errorsOnly=$($explicitReproResult.BaseErrorsOnly), total=$($explicitReproResult.BaseTotal) -> **$(if ($explicitReproResult.BaseFailed) { 'FAILED AS EXPECTED' } else { 'UNEXPECTED' })** ($($explicitReproResult.BaseTimeSec)s)")
-            $null = $sb.AppendLine("- **TargetRef (``$targetShort``)**: passed=$($explicitReproResult.TargetPassedCnt)/$($explicitReproResult.TargetTotal), failed=$($explicitReproResult.TargetFailedCnt), errors=$($explicitReproResult.TargetErrorCnt), skipped=$($explicitReproResult.TargetSkippedCnt), countParity=$($explicitReproResult.CountParity) -> **$(if ($explicitReproResult.TargetPassed) { 'PASSED' } else { 'FAILED' })** ($($explicitReproResult.TargetTimeSec)s)")
-            $null = $sb.AppendLine("- **Verdict**: **$(if ($explicitReproResult.Verified) { 'VERIFIED' } else { 'FAILED' })**")
-            $null = $sb.AppendLine('')
-        }
-        if ($liveBugCompareResults.Count -gt 0) {
-            $null = $sb.AppendLine('### Live-HEAD Bug Reproduction Transition (`verify-live-bugs.php`)')
-            $null = $sb.AppendLine('')
-            $null = $sb.AppendLine('| Bug ID | BaseRef (`' + $baseShort + '`) | TargetRef (`' + $targetShort + '`) | Verdict |')
-            $null = $sb.AppendLine('| --- | :---: | :---: | :---: |')
-            foreach ($lr in $liveBugCompareResults) {
-                $null = $sb.AppendLine("| ``$($lr.BugId)`` | $($lr.BaseStatus) | $($lr.TargetStatus) | **$($lr.Verdict)** |")
-            }
-            $null = $sb.AppendLine('')
-        }
-    }
-
-    if ($affectedIntegSummary.WorkerRuns.Count -gt 0) {
-        $null = $sb.AppendLine('## Affected Integration Worker Breakdown')
-        $null = $sb.AppendLine('')
-        $null = $sb.AppendLine('| Worker | Files | Passed / Total | Failed | Errors | Elapsed (s) |')
-        $null = $sb.AppendLine('| --- | ---: | ---: | ---: | ---: | ---: |')
-        foreach ($wr in $affectedIntegSummary.WorkerRuns) {
-            $null = $sb.AppendLine("| ``$($wr.Name)`` | $($wr.Files) | $($wr.Passed) / $($wr.Total) | $($wr.Failed) | $($wr.Errors) | $($wr.ElapsedSec) |")
-        }
-        $null = $sb.AppendLine('')
-    }
-
     $unitSummary.Failures = @(Protect-VcFailureEntries -Entries @($unitSummary.Failures) -Secrets $vcRedactSecrets)
     $affectedIntegSummary.Failures = @(Protect-VcFailureEntries -Entries @($affectedIntegSummary.Failures) -Secrets $vcRedactSecrets)
     foreach ($nr in $newTestsTargetResults) {
@@ -5158,35 +5216,36 @@ try {
         }
     }
 
-    $allFailureEntries = [System.Collections.Generic.List[object]]::new()
-    foreach ($f in @($unitSummary.Failures)) { $allFailureEntries.Add([PSCustomObject]@{ Section = 'Full Unit'; Entry = $f }) }
-    foreach ($f in @($affectedIntegSummary.Failures)) { $allFailureEntries.Add([PSCustomObject]@{ Section = 'Affected Integration'; Entry = $f }) }
-    foreach ($nr in $newTestsTargetResults) {
-        $safeNrSec = Protect-QaSecretText -Text ([string]$nr.File) -Secrets $vcRedactSecrets
-        foreach ($f in @($nr.Failures)) { $allFailureEntries.Add([PSCustomObject]@{ Section = "New Test ($safeNrSec)"; Entry = $f }) }
-    }
-    if ($null -ne $explicitReproResult) {
-        $safeReproSec = Protect-QaSecretText -Text ([string]$explicitReproResult.TestPath) -Secrets $vcRedactSecrets
-        foreach ($f in @($explicitReproResult.TargetFailures)) {
-            $allFailureEntries.Add([PSCustomObject]@{ Section = "Explicit Repro ($safeReproSec)"; Entry = $f })
-        }
-    }
-    if ($allFailureEntries.Count -gt 0) {
-        $null = $sb.AppendLine('## Failure Details')
-        $null = $sb.AppendLine('')
-        foreach ($fe in $allFailureEntries) {
-            $null = $sb.AppendLine("### [$($fe.Section)] ``$($fe.Entry.test)``")
-            $safeFailureBody = Protect-QaSecretText -Text "$($fe.Entry.type): $($fe.Entry.message)" -Secrets $vcRedactSecrets
-            Append-VcMdCodeBlock -Builder $sb -Language 'text' -Text $safeFailureBody
-            $null = $sb.AppendLine('')
-        }
-    }
+    $vcReportMd = Format-VcMarkdownReport `
+        -OverallPass $overallPass `
+        -BaseRef $BaseRef `
+        -BaseShort $baseShort `
+        -BaseSubject ([string]$baseSubject) `
+        -TargetRef $TargetRef `
+        -TargetShort $targetShort `
+        -TargetSubject ([string]$targetSubject) `
+        -PhpVersion $phpVersion `
+        -MariaDbVersion $mariaDbVersion `
+        -Workers $Workers `
+        -TotalWallSec $totalWallSec `
+        -SavedArtifactDir ([string]$vcSavedArtifactDir) `
+        -AffectedIntegSummary $affectedIntegSummary `
+        -UnitSummary $unitSummary `
+        -ReproStatusStr $reproStatusStr `
+        -AllChangedEntries @($allChangedEntries) `
+        -Impact $impact `
+        -BaseProofGateReasons @($baseProofGateReasons) `
+        -NewTestsTargetResults @($newTestsTargetResults) `
+        -NewTestsBaseResults @($newTestsBaseResults) `
+        -ExplicitReproResult $explicitReproResult `
+        -LiveBugCompareResults @($liveBugCompareResults) `
+        -RedactSecrets @($vcRedactSecrets)
 
     $reportParent = Split-Path -Parent $resolvedReportPath
     if (-not [string]::IsNullOrWhiteSpace($reportParent)) {
         New-Item -ItemType Directory -Path $reportParent -Force | Out-Null
     }
-    [System.IO.File]::WriteAllText($resolvedReportPath, $sb.ToString(), [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($resolvedReportPath, $vcReportMd, [System.Text.UTF8Encoding]::new($false))
     Write-VcLog "Report written: $resolvedReportPath" 'Cyan'
 
     if (-not [string]::IsNullOrWhiteSpace($resolvedOutputJson)) {

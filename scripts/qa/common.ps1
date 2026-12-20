@@ -1873,6 +1873,55 @@ function Remove-QaDirectorySafe {
         return
     }
 
+    $clearReadOnlyTree = {
+        param([string]$RootPath)
+        $clearMask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden
+        $dirStack = [System.Collections.Generic.Stack[System.IO.DirectoryInfo]]::new()
+        try {
+            $rootInfo = [System.IO.DirectoryInfo]::new($RootPath)
+            if (-not $rootInfo.Exists) { return }
+            $dirStack.Push($rootInfo)
+        }
+        catch {
+            return
+        }
+        while ($dirStack.Count -gt 0) {
+            $cur = $dirStack.Pop()
+            try {
+                $curAttrs = $cur.Attributes
+                if (($curAttrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    continue
+                }
+                if (($curAttrs -band $clearMask) -ne 0) {
+                    $newDirAttrs = $curAttrs -band (-bnot $clearMask)
+                    $cur.Attributes = if ($newDirAttrs -eq 0) { [System.IO.FileAttributes]::Normal } else { $newDirAttrs }
+                }
+                foreach ($f in $cur.EnumerateFiles()) {
+                    try {
+                        $fa = $f.Attributes
+                        if (($fa -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                        if (($fa -band $clearMask) -ne 0) {
+                            $newFa = $fa -band (-bnot $clearMask)
+                            $f.Attributes = if ($newFa -eq 0) { [System.IO.FileAttributes]::Normal } else { $newFa }
+                        }
+                    }
+                    catch {}
+                }
+                foreach ($sd in $cur.EnumerateDirectories()) {
+                    try {
+                        if (($sd.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) {
+                            $dirStack.Push($sd)
+                        }
+                    }
+                    catch {}
+                }
+            }
+            catch {}
+        }
+    }
+
+    & $clearReadOnlyTree $Path
+
     for ($attempt = 1; $attempt -le 4; $attempt++) {
         if (-not (Test-Path -LiteralPath $Path)) {
             return
@@ -1885,12 +1934,21 @@ function Remove-QaDirectorySafe {
             return
         }
         catch {
+            & $clearReadOnlyTree $Path
             Start-Sleep -Milliseconds (250 * $attempt)
         }
     }
 
-    if (Test-Path -LiteralPath $Path) {
+    for ($fbAttempt = 1; $fbAttempt -le 2; $fbAttempt++) {
+        if (-not (Test-Path -LiteralPath $Path)) {
+            return
+        }
+        & $clearReadOnlyTree $Path
         Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $Path)) {
+            return
+        }
+        Start-Sleep -Milliseconds (250 * $fbAttempt)
     }
     if (Test-Path -LiteralPath $Path) {
         throw "Failed to remove directory '$Path' after retries (files may be locked by another process)."
@@ -3366,7 +3424,8 @@ function Save-QaFailureArtifacts {
         [string[]]$ExtraLogDirs = @(),
         [string[]]$ExtraFiles = @(),
         [hashtable]$Metadata = @{},
-        [switch]$IncludeLegacyBuildTestLogs
+        [switch]$IncludeLegacyBuildTestLogs,
+        [ValidateRange(1, 2147483647)][int64]$MaxRedactBytes = 20971520
     )
 
     $artifactDir = Join-Path $ArtifactsRoot $RunId
@@ -3441,8 +3500,92 @@ function Save-QaFailureArtifacts {
         if ($null -eq $fileInfo -or $fileInfo.Length -le 0) {
             return
         }
-        if ($fileInfo.Length -gt 20971520) {
-            $copyWarnings.Add("Skipped redacting oversized artifact '$DestPath' ($($fileInfo.Length) bytes > 20971520 byte limit).")
+        if ($fileInfo.Length -gt $MaxRedactBytes) {
+            # Fail-closed on oversized text artifacts: never leave >MaxRedactBytes raw unredacted bytes on disk.
+            try {
+                $tailBytesToRead = [int64][Math]::Min([int64]$MaxRedactBytes, [int64]262144)
+                $rawTail = ''
+                $didSeekMidFile = $false
+                $fsOver = [System.IO.File]::Open($DestPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                try {
+                    if ($fsOver.Length -gt $tailBytesToRead) {
+                        $null = $fsOver.Seek(-$tailBytesToRead, [System.IO.SeekOrigin]::End)
+                        $didSeekMidFile = $true
+                    }
+                    $srOver = [System.IO.StreamReader]::new($fsOver, [System.Text.Encoding]::UTF8, $false)
+                    try {
+                        $rawTail = $srOver.ReadToEnd()
+                    }
+                    finally {
+                        $srOver.Dispose()
+                    }
+                }
+                finally {
+                    $fsOver.Dispose()
+                }
+                if ($didSeekMidFile -and -not [string]::IsNullOrEmpty($rawTail)) {
+                    # Drop the leading partial line after seeking into the middle of a file so neither
+                    # split multi-byte UTF-8 sequences nor split key=secret/Bearer prefixes can leak.
+                    $firstNl = $rawTail.IndexOf("`n")
+                    if ($firstNl -ge 0 -and ($firstNl + 1) -lt $rawTail.Length) {
+                        $rawTail = $rawTail.Substring($firstNl + 1)
+                    }
+                    else {
+                        $rawTail = ''
+                    }
+                }
+                $clearOverMask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden
+                if (($fileInfo.Attributes -band $clearOverMask) -ne 0) {
+                    $newOverAttrs = $fileInfo.Attributes -band (-bnot $clearOverMask)
+                    [System.IO.File]::SetAttributes($DestPath, $(if ($newOverAttrs -eq 0) { [System.IO.FileAttributes]::Normal } else { $newOverAttrs }))
+                }
+                if ($ext -ieq '.xml') {
+                    $safeXmlTail = (Protect-QaSecretText -Text $rawTail -Secrets $artifactSecrets -Replacement '[REDACTED]') -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]', ''
+                    $stubDoc = [System.Xml.XmlDocument]::new()
+                    $stubDoc.XmlResolver = $null
+                    $stubDecl = $stubDoc.CreateXmlDeclaration('1.0', 'UTF-8', $null)
+                    [void]$stubDoc.AppendChild($stubDecl)
+                    $stubRoot = $stubDoc.CreateElement('truncatedArtifact')
+                    $stubRoot.SetAttribute('originalBytes', [string]$fileInfo.Length)
+                    $stubRoot.SetAttribute('maxRedactBytes', [string]$MaxRedactBytes)
+                    $stubTailEl = $stubDoc.CreateElement('redactedTail')
+                    $stubTailEl.InnerText = $safeXmlTail
+                    [void]$stubRoot.AppendChild($stubTailEl)
+                    [void]$stubDoc.AppendChild($stubRoot)
+                    $msStub = [System.IO.MemoryStream]::new()
+                    try {
+                        $swStub = [System.IO.StreamWriter]::new($msStub, [System.Text.UTF8Encoding]::new($false))
+                        try {
+                            $stubDoc.Save($swStub)
+                            $swStub.Flush()
+                        }
+                        finally { $swStub.Dispose() }
+                        [System.IO.File]::WriteAllText($DestPath, [System.Text.Encoding]::UTF8.GetString($msStub.ToArray()), [System.Text.UTF8Encoding]::new($false))
+                    }
+                    finally { $msStub.Dispose() }
+                }
+                elseif ($ext -ieq '.json') {
+                    $safeJsonTail = Protect-QaSecretText -Text $rawTail -Secrets $artifactSecrets
+                    $stubJsonObj = [ordered]@{
+                        truncated      = $true
+                        reason         = 'oversized_artifact_redacted_fail_closed'
+                        originalBytes  = [int64]$fileInfo.Length
+                        maxRedactBytes = [int64]$MaxRedactBytes
+                        redactedTail   = $safeJsonTail
+                    }
+                    [System.IO.File]::WriteAllText($DestPath, (ConvertTo-Json -InputObject $stubJsonObj -Depth 6), [System.Text.UTF8Encoding]::new($false))
+                }
+                else {
+                    $safeTextTail = Protect-QaSecretText -Text $rawTail -Secrets $artifactSecrets
+                    $stubText = "[TRUNCATED & REDACTED: original artifact ($($fileInfo.Length) bytes) exceeded $MaxRedactBytes byte limit]`n$safeTextTail"
+                    [System.IO.File]::WriteAllText($DestPath, $stubText, [System.Text.UTF8Encoding]::new($false))
+                }
+                $copyWarnings.Add("Truncated and redacted oversized artifact '$DestPath' ($($fileInfo.Length) bytes > $MaxRedactBytes byte limit).")
+            }
+            catch {
+                Remove-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
+                $copyWarnings.Add("Removed oversized artifact '$DestPath' ($($fileInfo.Length) bytes > $MaxRedactBytes byte limit) after truncation redaction failed: $($_.Exception.Message)")
+            }
             return
         }
         try {
@@ -3575,6 +3718,21 @@ function Save-QaFailureArtifacts {
         }
     }
 
+    $normalizeCopiedArtifactAttrs = {
+        param([string]$FilePath)
+        try {
+            $fi = Get-Item -LiteralPath $FilePath -Force -ErrorAction SilentlyContinue
+            if ($null -ne $fi) {
+                $mask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden
+                if (($fi.Attributes -band $mask) -ne 0) {
+                    $cleaned = $fi.Attributes -band (-bnot $mask)
+                    [System.IO.File]::SetAttributes($FilePath, $(if ($cleaned -eq 0) { [System.IO.FileAttributes]::Normal } else { $cleaned }))
+                }
+            }
+        }
+        catch {}
+    }
+
     $copyArtifactFile = {
         param(
             [string]$SourcePath,
@@ -3590,8 +3748,11 @@ function Save-QaFailureArtifacts {
 
         try {
             Copy-Item -LiteralPath $SourcePath -Destination $DestPath -Force
+            & $normalizeCopiedArtifactAttrs $DestPath
             & $redactCopiedArtifactFile $DestPath $srcExt
-            $collected.Add($RelativeLabel)
+            if (Test-Path -LiteralPath $DestPath -PathType Leaf) {
+                $collected.Add($RelativeLabel)
+            }
             return
         }
         catch {
@@ -3611,8 +3772,11 @@ function Save-QaFailureArtifacts {
                 finally {
                     $inStream.Dispose()
                 }
+                & $normalizeCopiedArtifactAttrs $DestPath
                 & $redactCopiedArtifactFile $DestPath $srcExt
-                $collected.Add($RelativeLabel)
+                if (Test-Path -LiteralPath $DestPath -PathType Leaf) {
+                    $collected.Add($RelativeLabel)
+                }
                 return
             }
             catch {
@@ -3626,7 +3790,7 @@ function Save-QaFailureArtifacts {
     if ($IncludeLegacyBuildTestLogs) {
         $testLogsSrc = Join-Path $RepoRoot 'build\test\data\logs'
         if (Test-Path -LiteralPath $testLogsSrc -PathType Container) {
-            Get-ChildItem -LiteralPath $testLogsSrc -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-ChildItem -LiteralPath $testLogsSrc -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
                 $t = & $resolveUniqueArtifactTarget 'espo-test-logs' $_.Name
                 & $copyArtifactFile $_.FullName $t.DestPath $t.RelativeLabel
             }
@@ -3662,7 +3826,7 @@ function Save-QaFailureArtifacts {
             }
             [void]$usedArtifactRelPaths.Add($subName)
 
-            Get-ChildItem -LiteralPath $extraDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-ChildItem -LiteralPath $extraDir -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
                 $t = & $resolveUniqueArtifactTarget $subName $_.Name
                 & $copyArtifactFile $_.FullName $t.DestPath $t.RelativeLabel
             }
@@ -3673,7 +3837,7 @@ function Save-QaFailureArtifacts {
     if (-not [string]::IsNullOrWhiteSpace($InstallSmokeDir)) {
         $installLogsSrc = Join-Path $InstallSmokeDir 'data\logs'
         if (Test-Path -LiteralPath $installLogsSrc -PathType Container) {
-            Get-ChildItem -LiteralPath $installLogsSrc -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-ChildItem -LiteralPath $installLogsSrc -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
                 $t = & $resolveUniqueArtifactTarget 'espo-install-logs' $_.Name
                 & $copyArtifactFile $_.FullName $t.DestPath $t.RelativeLabel
             }

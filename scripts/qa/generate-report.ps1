@@ -1453,10 +1453,10 @@ if ($failedCases.Count -gt 0 -or $overallStatus -eq 'FAIL') {
     $logEntries = [System.Collections.Generic.List[object]]::new()
     if (-not [string]::IsNullOrWhiteSpace($ArtifactDir) -and (Test-Path -LiteralPath $ArtifactDir -PathType Container)) {
         $artRootNorm = [System.IO.Path]::GetFullPath($ArtifactDir).TrimEnd('\', '/')
-        $allArtLogs = @(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -Filter '*.log' -File -ErrorAction SilentlyContinue |
+        $allArtLogs = @(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -Filter '*.log' -File -Force -ErrorAction SilentlyContinue |
             Where-Object {
-                $_.Name -notin @('console.log', 'mariadb-error.log', 'php-server-stdout.log', 'php-server-stderr.log') -and
-                $_.Name -notmatch '^worker-.*-(stdout|stderr)\.log$'
+                $_.Name -notmatch '^(console|mariadb-error|php-server-(stdout|stderr))(-\d+)?\.log$' -and
+                $_.Name -notmatch '^worker-.*-(stdout|stderr)(-\d+)?\.log$'
             })
         $snapshotArtLogs = @($allArtLogs | Where-Object {
             $_.DirectoryName -match '(^|[\\/])failed-logs-'

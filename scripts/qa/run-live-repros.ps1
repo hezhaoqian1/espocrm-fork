@@ -669,6 +669,111 @@ function Export-LiveReproGitBlob {
     }
 }
 
+function Invoke-LiveReproTargetOverlay {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRootPath,
+        [Parameter(Mandatory = $true)][string]$ReproInstallDir,
+        [Parameter(Mandatory = $true)][string]$TargetRef,
+        [Parameter(Mandatory = $true)][string]$EspoVersion
+    )
+
+    $prevNativeGit = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $headFull = ((& git -C $RepoRootPath rev-parse --verify 'HEAD^{commit}' 2>&1) -join '').Trim()
+        if ($LASTEXITCODE -ne 0) { throw "Failed to resolve HEAD: $headFull" }
+        $targetFull = ((& git -C $RepoRootPath rev-parse --verify "${TargetRef}^{commit}" 2>&1) -join '').Trim()
+        if ($LASTEXITCODE -ne 0) { throw "Failed to resolve -TargetRef '$TargetRef': $targetFull" }
+        $resolvedTargetSha = $targetFull.Substring(0, 10)
+
+        $dirtyInfo = Get-QaDirtyOverlayPaths -RepoRoot $RepoRootPath
+        $overlaid = 0
+        # Unify dirty-scrubbing and HEAD..targetFull diff into ONE global 2-pass pipeline with Ordinal sets
+        # (Pass 1: ALL deletions + empty-parent pruning; Pass 2: ALL blob exports) so Windows NTFS
+        # case-only renames never vanish even when the working tree has dirty edits or staged renames.
+        $rlrDeleteSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        $rlrBlobSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        $rlrDeleteEntries = [System.Collections.Generic.List[object]]::new()
+        $rlrBlobEntries = [System.Collections.Generic.List[object]]::new()
+
+        if ($dirtyInfo.HasDirty) {
+            $dirtyPreview = ($dirtyInfo.Paths | Select-Object -First 8) -join ', '
+            if ($dirtyInfo.Paths.Count -gt 8) { $dirtyPreview += ", ... (+$($dirtyInfo.Paths.Count - 8) more)" }
+            Write-Host "[WARN] Dirty working tree detected under runtime overlay paths ($($dirtyInfo.Paths.Count) path(s): $dirtyPreview). Overlays diff against HEAD; syncing dirty path(s) in build/repro-live cleanly to TargetRef '$TargetRef' ($resolvedTargetSha) so uncommitted drift does not contaminate the overlay." -ForegroundColor Yellow
+            foreach ($dirtyRel in $dirtyInfo.Paths) {
+                $destFile = Join-Path $ReproInstallDir ($dirtyRel -replace '/', '\')
+                $objTypeOut = & git -C $RepoRootPath cat-file -t "${targetFull}:${dirtyRel}" 2>$null
+                $objType = if ($LASTEXITCODE -eq 0 -and $null -ne $objTypeOut) { (@($objTypeOut) -join '').Trim() } else { '' }
+                if ($objType -ceq 'blob') {
+                    if ($rlrBlobSet.Add($dirtyRel)) {
+                        $rlrBlobEntries.Add([PSCustomObject]@{ Rel = $dirtyRel; Dest = $destFile })
+                    }
+                }
+                elseif ($rlrDeleteSet.Add($dirtyRel)) {
+                    $rlrDeleteEntries.Add([PSCustomObject]@{ Rel = $dirtyRel; Dest = $destFile })
+                }
+            }
+        }
+
+        if ($targetFull -ne $headFull) {
+            $overlayPathspecs = @(Get-QaOverlayPathspecs)
+            $diffLines = @(& git -C $RepoRootPath -c core.quotepath=false diff --name-status --no-renames $headFull $targetFull -- @overlayPathspecs 2>&1)
+            if ($LASTEXITCODE -ne 0) { throw "git diff failed for -TargetRef '$TargetRef': $($diffLines -join ' ')" }
+            foreach ($dl in $diffLines) {
+                if ([string]::IsNullOrWhiteSpace($dl)) { continue }
+                $parts = $dl -split "`t", 2
+                if ($parts.Count -lt 2) { continue }
+                $st = $parts[0].Trim().Substring(0, 1).ToUpperInvariant()
+                $relPath = $parts[1].Trim().Replace('\', '/')
+                $destFile = Join-Path $ReproInstallDir ($relPath -replace '/', '\')
+                if ($st -eq 'D') {
+                    if ($rlrDeleteSet.Add($relPath)) {
+                        $rlrDeleteEntries.Add([PSCustomObject]@{ Rel = $relPath; Dest = $destFile })
+                    }
+                }
+                else {
+                    if ($rlrBlobSet.Add($relPath)) {
+                        $rlrBlobEntries.Add([PSCustomObject]@{ Rel = $relPath; Dest = $destFile })
+                    }
+                }
+            }
+        }
+
+        foreach ($de in $rlrDeleteEntries) {
+            if (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $ReproInstallDir -FilePath $de.Dest) {
+                $overlaid++
+            }
+        }
+        foreach ($be in $rlrBlobEntries) {
+            Export-LiveReproGitBlob -RepoRootPath $RepoRootPath -GitSpec "${targetFull}:$($be.Rel)" -DestinationPath $be.Dest -PackageRoot $ReproInstallDir
+            Format-QaOverlayExportedFile -RelativePath $be.Rel -DestinationPath $be.Dest -EspoVersion $EspoVersion
+            $overlaid++
+        }
+
+        if ($targetFull -ne $headFull) {
+            Write-QaOverlayBuildMeta -PackageDir $ReproInstallDir -RefSha $targetFull -Reason 'live-repro-target-overlay'
+            Write-Host "[OVERLAY] Applied TargetRef '$TargetRef' ($resolvedTargetSha) onto build/repro-live ($overlaid file(s), repo untouched)." -ForegroundColor Cyan
+        }
+        elseif ($overlaid -gt 0) {
+            Write-QaOverlayBuildMeta -PackageDir $ReproInstallDir -RefSha $targetFull -Reason 'live-repro-dirty-scrub'
+            Write-Host "[OVERLAY] TargetRef '$TargetRef' matches HEAD ($($headFull.Substring(0, 10))); cleaned $overlaid dirty working-tree path(s) in build/repro-live." -ForegroundColor Cyan
+        }
+        else {
+            Write-Host "[OVERLAY] TargetRef '$TargetRef' matches HEAD ($($headFull.Substring(0, 10)))." -ForegroundColor DarkGray
+        }
+
+        return [PSCustomObject]@{
+            HeadFull          = $headFull
+            TargetFull        = $targetFull
+            ResolvedTargetSha = $resolvedTargetSha
+            OverlaidCount     = $overlaid
+        }
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativeGit
+    }
+}
+
 function Get-QaGitHeadShort {
     param([string]$RepoRootPath)
 
@@ -783,95 +888,12 @@ try {
     # Optional: overlay a target git commit (e.g., crm-core's b3c895a663) onto build/repro-live without mutating repo
     $resolvedTargetSha = ''
     if (-not [string]::IsNullOrWhiteSpace($TargetRef)) {
-        $prevNativeGit = $PSNativeCommandUseErrorActionPreference
-        try {
-            $PSNativeCommandUseErrorActionPreference = $false
-            $headFull = ((& git -C $repoRoot rev-parse --verify 'HEAD^{commit}' 2>&1) -join '').Trim()
-            if ($LASTEXITCODE -ne 0) { throw "Failed to resolve HEAD: $headFull" }
-            $targetFull = ((& git -C $repoRoot rev-parse --verify "${TargetRef}^{commit}" 2>&1) -join '').Trim()
-            if ($LASTEXITCODE -ne 0) { throw "Failed to resolve -TargetRef '$TargetRef': $targetFull" }
-            $resolvedTargetSha = $targetFull.Substring(0, 10)
-
-            $dirtyInfo = Get-QaDirtyOverlayPaths -RepoRoot $repoRoot
-            $overlaid = 0
-            $syncedPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-
-            if ($dirtyInfo.HasDirty) {
-                $dirtyPreview = ($dirtyInfo.Paths | Select-Object -First 8) -join ', '
-                if ($dirtyInfo.Paths.Count -gt 8) { $dirtyPreview += ", ... (+$($dirtyInfo.Paths.Count - 8) more)" }
-                Write-Host "[WARN] Dirty working tree detected under runtime overlay paths ($($dirtyInfo.Paths.Count) path(s): $dirtyPreview). Overlays diff against HEAD; syncing dirty path(s) in build/repro-live cleanly to TargetRef '$TargetRef' ($resolvedTargetSha) so uncommitted drift does not contaminate the overlay." -ForegroundColor Yellow
-                $dirtyBlobEntries = [System.Collections.Generic.List[object]]::new()
-                $dirtyNonBlobEntries = [System.Collections.Generic.List[object]]::new()
-                foreach ($dirtyRel in $dirtyInfo.Paths) {
-                    $destFile = Join-Path $reproInstallDir ($dirtyRel -replace '/', '\')
-                    $objTypeOut = & git -C $repoRoot cat-file -t "${targetFull}:${dirtyRel}" 2>$null
-                    $objType = if ($LASTEXITCODE -eq 0 -and $null -ne $objTypeOut) { (@($objTypeOut) -join '').Trim() } else { '' }
-                    if ($objType -ceq 'blob') {
-                        $dirtyBlobEntries.Add([PSCustomObject]@{ Rel = $dirtyRel; Dest = $destFile })
-                    }
-                    else {
-                        $dirtyNonBlobEntries.Add([PSCustomObject]@{ Rel = $dirtyRel; Dest = $destFile })
-                    }
-                }
-                foreach ($nb in $dirtyNonBlobEntries) {
-                    if (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $reproInstallDir -FilePath $nb.Dest) {
-                        [void]$syncedPaths.Add($nb.Rel)
-                        $overlaid++
-                    }
-                }
-                foreach ($be in $dirtyBlobEntries) {
-                    Export-LiveReproGitBlob -RepoRootPath $repoRoot -GitSpec "${targetFull}:$($be.Rel)" -DestinationPath $be.Dest -PackageRoot $reproInstallDir
-                    Format-QaOverlayExportedFile -RelativePath $be.Rel -DestinationPath $be.Dest -EspoVersion $espoVersion
-                    [void]$syncedPaths.Add($be.Rel)
-                    $overlaid++
-                }
-            }
-
-            if ($targetFull -ne $headFull) {
-                $overlayPathspecs = @(Get-QaOverlayPathspecs)
-                $diffLines = @(& git -C $repoRoot -c core.quotepath=false diff --name-status --no-renames $headFull $targetFull -- @overlayPathspecs 2>&1)
-                if ($LASTEXITCODE -ne 0) { throw "git diff failed for -TargetRef '$TargetRef': $($diffLines -join ' ')" }
-                $diffDeleteEntries = [System.Collections.Generic.List[object]]::new()
-                $diffExportEntries = [System.Collections.Generic.List[object]]::new()
-                foreach ($dl in $diffLines) {
-                    if ([string]::IsNullOrWhiteSpace($dl)) { continue }
-                    $parts = $dl -split "`t", 2
-                    if ($parts.Count -lt 2) { continue }
-                    $st = $parts[0].Trim().Substring(0, 1).ToUpperInvariant()
-                    $relPath = $parts[1].Trim().Replace('\', '/')
-                    if ($syncedPaths.Contains($relPath)) { continue }
-                    $destFile = Join-Path $reproInstallDir ($relPath -replace '/', '\')
-                    if ($st -eq 'D') {
-                        $diffDeleteEntries.Add([PSCustomObject]@{ Rel = $relPath; Dest = $destFile })
-                    }
-                    else {
-                        $diffExportEntries.Add([PSCustomObject]@{ Rel = $relPath; Dest = $destFile })
-                    }
-                }
-                foreach ($de in $diffDeleteEntries) {
-                    if (Remove-QaOverlayFileAndPruneEmptyParents -PackageDir $reproInstallDir -FilePath $de.Dest) {
-                        $overlaid++
-                    }
-                }
-                foreach ($ee in $diffExportEntries) {
-                    Export-LiveReproGitBlob -RepoRootPath $repoRoot -GitSpec "${targetFull}:$($ee.Rel)" -DestinationPath $ee.Dest -PackageRoot $reproInstallDir
-                    Format-QaOverlayExportedFile -RelativePath $ee.Rel -DestinationPath $ee.Dest -EspoVersion $espoVersion
-                    $overlaid++
-                }
-                Write-QaOverlayBuildMeta -PackageDir $reproInstallDir -RefSha $targetFull -Reason 'live-repro-target-overlay'
-                Write-Host "[OVERLAY] Applied TargetRef '$TargetRef' ($resolvedTargetSha) onto build/repro-live ($overlaid file(s), repo untouched)." -ForegroundColor Cyan
-            }
-            elseif ($overlaid -gt 0) {
-                Write-QaOverlayBuildMeta -PackageDir $reproInstallDir -RefSha $targetFull -Reason 'live-repro-dirty-scrub'
-                Write-Host "[OVERLAY] TargetRef '$TargetRef' matches HEAD ($($headFull.Substring(0, 10))); cleaned $overlaid dirty working-tree path(s) in build/repro-live." -ForegroundColor Cyan
-            }
-            else {
-                Write-Host "[OVERLAY] TargetRef '$TargetRef' matches HEAD ($($headFull.Substring(0, 10)))." -ForegroundColor DarkGray
-            }
-        }
-        finally {
-            $PSNativeCommandUseErrorActionPreference = $prevNativeGit
-        }
+        $overlayRes = Invoke-LiveReproTargetOverlay `
+            -RepoRootPath $repoRoot `
+            -ReproInstallDir $reproInstallDir `
+            -TargetRef $TargetRef `
+            -EspoVersion $espoVersion
+        $resolvedTargetSha = $overlayRes.ResolvedTargetSha
     }
 
     # 4. Run verify-live-bugs.php against real MariaDB & isolated build/repro-live
