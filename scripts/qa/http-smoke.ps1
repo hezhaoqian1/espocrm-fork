@@ -2358,7 +2358,8 @@ if (-not [string]::IsNullOrWhiteSpace($resolvedOutputJson)) {
         checks          = @($checks)
     }
 
-    $jsonText = $reportPayload | ConvertTo-Json -Depth 8
+    $safeReportPayload = Protect-QaObjectSecrets -InputObject $reportPayload -Secrets (@($secretValues) + @($shortSecretValues))
+    $jsonText = $safeReportPayload | ConvertTo-Json -Depth 8
     [System.IO.File]::WriteAllText($resolvedOutputJson, ($jsonText + "`n"), [System.Text.UTF8Encoding]::new($false))
     Write-Host "Wrote JSON smoke report: $resolvedOutputJson" -ForegroundColor DarkGray
 }

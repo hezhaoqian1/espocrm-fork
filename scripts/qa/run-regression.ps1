@@ -1181,7 +1181,8 @@ function Clear-QaSingleWorkerNonDbEnv {
                 siteUrl     = $siteUrl
                 httpProbes  = @($httpProbes)
             }
-            [System.IO.File]::WriteAllText($installSmokeJsonPath, ($smokeSummary | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+            $safeSmokeSummary = Protect-QaObjectSecrets -InputObject $smokeSummary -Secrets @($script:qaRedactionSecrets)
+            [System.IO.File]::WriteAllText($installSmokeJsonPath, ($safeSmokeSummary | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
 
             if ($failedProbes.Count -gt 0) {
                 $detail = ($failedProbes | ForEach-Object { "$($_.url): got $($_.statusCode), expected $($_.expected)$(if (-not [string]::IsNullOrWhiteSpace($_.bodyError)) { " [$($_.bodyError)]" })" }) -join '; '

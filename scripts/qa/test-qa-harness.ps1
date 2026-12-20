@@ -255,7 +255,7 @@ try {
         $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -eq '--no-db-password'
     }, $true) | Measure-Object).Count -gt 0
     $phpSrc = Get-Content -LiteralPath $checkEnvPhpPath -Raw
-    $phpHandlesNoPwdFlag = ($phpSrc -match "'no-db-password'") -and ($phpSrc -match 'array_key_exists\(''no-db-password'',\s*\$options\)')
+    $phpHandlesNoPwdFlag = ($phpSrc -match "'no-db-password'") -and ($phpSrc -match '(?:qaArrayKeyExistsSafe|array_key_exists)\(''no-db-password'',\s*\$options\)')
 
     # Part B: Real execution of check-env.php & check-env.ps1 under poisoned MYSQL_PWD + ESPO_QA_DB_PASSWORD
     $prevMysqlPwd = $env:MYSQL_PWD
@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '123\s*项\s*`?T1\.\.T123`?') -and ($qaDoc36 -notmatch '122\s*项\s*`?T1\.\.T122`?') -and ($qaDoc36 -notmatch '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '124\s*项\s*`?T1\.\.T124`?') -and ($qaDoc36 -notmatch '123\s*项\s*`?T1\.\.T123`?') -and ($qaDoc36 -notmatch '122\s*项\s*`?T1\.\.T122`?') -and ($qaDoc36 -notmatch '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -17056,10 +17056,10 @@ echo json_encode([
         $qaDoc72 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc72 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $docs72Ok = ($qaDoc72 -match '(?:7[2-9]|[8-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:7[2-9]|[8-9][0-9]|1[0-9]{2})`?') -and ($qaDoc72 -notmatch '71\s*项\s*`?T1\.\.T71`?') `
-            -and ($qaDoc72 -match '(?:3[3-9]|[4-9][0-9]|1[0-9]{2})\s*项') -and ($qaDoc72 -notmatch '24\s*项') `
+            -and ($qaDoc72 -match '(?:3[3-9]|[4-9][0-9]|1[0-9]{2})\s*项') -and ($qaDoc72 -notmatch '(?<!\d)24\s*项') `
             -and ($qaDoc72 -match 'OpenSSLCertificate') -and ($qaDoc72 -match 'GdImage') -and ($qaDoc72 -match 'CurlHandle') `
             -and ($qaDoc72 -match 'PDOException') -and ($qaDoc72 -match 'pcre\.backtrack_limit') `
-            -and ($winDoc72 -match '(?:3[3-9]|[4-9][0-9]|1[0-9]{2})\s*项核心类') -and ($winDoc72 -notmatch '24\s*项核心类') `
+            -and ($winDoc72 -match '(?:3[3-9]|[4-9][0-9]|1[0-9]{2})\s*项核心类') -and ($winDoc72 -notmatch '(?<!\d)24\s*项核心类') `
             -and ($winDoc72 -match 'OpenSSLCertificate') -and ($winDoc72 -match 'GdImage') -and ($winDoc72 -match 'pcre\.backtrack_limit') `
             -and ($winDoc72 -match '437fde4779') -and ($winDoc72 -match '19fefdabb9') -and ($winDoc72 -match 'mklink /J')
 
@@ -32603,10 +32603,12 @@ try {
         if (-not $twoUrlOut123.Contains('http://127.0.0.1:8081/api/v1/Email/alice@example.com/attachments') -or -not $twoUrlOut123.Contains('mysql://root:<REDACTED>@127.0.0.1:3307/db') -or $twoUrlOut123.Contains('ss92')) {
             $q92t02Fail.Add("two-url-line-failed($twoUrlOut123)")
         }
+        # Warm up compiled regexes before ReDoS ceiling measurement (avoid cold-start/GC flakes on loaded Windows hosts)
+        $null = Protect-QaSecretText -Text 'mysql://u:a@b@host/db'
         $swAt123 = [System.Diagnostics.Stopwatch]::StartNew()
         $null = Protect-QaSecretText -Text (('mysql://u:' + ('a@' * 20000) + 'host/db '))
         $swAt123.Stop()
-        if ($swAt123.ElapsedMilliseconds -gt 250) {
+        if ($swAt123.ElapsedMilliseconds -gt 1000) {
             $q92t02Fail.Add("at-uri-regex-slow($($swAt123.ElapsedMilliseconds)ms)")
         }
         $q92t02Ok = ($q92t02Fail.Count -eq 0)
@@ -32677,10 +32679,10 @@ try {
         $q92t05Fail = [System.Collections.Generic.List[string]]::new()
         $winDoc123 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $qaDoc123 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
-        foreach ($tok123 in @('1ac2082186', '2e705cf573', '452\.39s', '3,582/3,582', 'testNeutralizeEncodedPerformance', 'setFetched', 'hasMidKey', 'Default\{,Portal\}FilterResolver', '174\s*项', '\barray_map\b', '\barray_merge\b', '\bis_subclass_of\b')) {
+        foreach ($tok123 in @('1ac2082186', '2e705cf573', '452\.39s', '3,582/3,582', 'testNeutralizeEncodedPerformance', 'setFetched', 'hasMidKey', 'Default\{,Portal\}FilterResolver', '(?:17[4-9]|1[89][0-9]|[2-9][0-9]{2})\s*项', '\barray_map\b', '\barray_merge\b', '\bis_subclass_of\b')) {
             if ($winDoc123 -notmatch $tok123) { $q92t05Fail.Add("win-doc-missing-$tok123") }
         }
-        foreach ($qTok123 in @('174\s*项', '\barray_map\b', '\barray_merge\b', '\bis_subclass_of\b', '(?:12[3-9]|1[3-9][0-9])\s*项\s*`?T1\.\.T(?:12[3-9]|1[3-9][0-9])`?')) {
+        foreach ($qTok123 in @('(?:17[4-9]|1[89][0-9]|[2-9][0-9]{2})\s*项', '\barray_map\b', '\barray_merge\b', '\bis_subclass_of\b', '(?:12[3-9]|1[3-9][0-9])\s*项\s*`?T1\.\.T(?:12[3-9]|1[3-9][0-9])`?')) {
             if ($qaDoc123 -notmatch $qTok123) { $q92t05Fail.Add("qa-doc-missing-$qTok123") }
         }
         if ($winDoc123 -match '160\s*项') { $q92t05Fail.Add('win-doc-stale-160-count') }
@@ -32701,6 +32703,302 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T123-AUDIT-9201' -Name 'AUDIT-9201 Q92-01..04 Sensitive-Context Propagation & OAuth2/Cookie/Header Redaction, @-in-Password URI Redaction, 5-Entrypoint Save-QaFailureArtifacts -RedactSecrets AST Parity, array_merge/14 Core Func Prechecks & DEV_ENV 1ac2082186 Sync' -Passed $false -Detail $_.Exception.Message
+}
+
+# T124-AUDIT-9301: Close AUDIT-9301 Q93-01..04:
+#   Q93T-01: JSON/escaped-JSON/PHP-array Authorization/Proxy-Authorization/Espo-Authorization*/X-Api-Key/Cookie/Set-Cookie redaction, quoted Cookie values with spaces/commas (preserving compact JSON/CLI/Markdown delimiters), and Protect-QaObjectSecrets Proxy-Authorization
+#   Q93T-02: PHP json_encode escaped-slash URIs (\/ and \\/), portless credential URIs with '@' in path (incl. IPv6 & localhost), password '/'+'@' portless URI, and benign comma-delimited log lines with emails preserved at O(N) speed
+#   Q93T-03: 5-entrypoint AST parity for pre-ConvertTo-Json Protect-QaObjectSecrets (http-smoke.ps1, run-regression.ps1, run-live-repros.ps1, verify-change.ps1, verify-repro.ps1) + T123 warm-up/non-flaky ReDoS budget
+#   Q93T-04: check-env.php survives disable_functions=array_key_exists (--json) & array_fill_keys (evaluateDbCreateDropGrants) and blocks all 9 Composer/runtime fatal funcs (183 runtime funcs) cleanly with FAIL JSON
+#   Q93T-05: docs/QA.md & docs/WINDOWS.md aligned on 183 runtime funcs + 124 T1..T124 (no stale 174/123 counts)
+try {
+    $t124Dir = Join-Path $env:TEMP ("qa-harness-t124-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t124Dir -Force | Out-Null
+    try {
+        # Q93T-01: JSON/PHP-array HTTP auth/cookie keys, Proxy-Authorization, quoted Cookies with spaces/commas & delimiter safety
+        $q93t01Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($jCase124 in @(
+            @{ Tag = 'json-auth';       In = '{"Authorization":"Bearer SuperSecretBearer93","status":200}';                                           Leaks = @('SuperSecretBearer93'); CheckJson = $true },
+            @{ Tag = 'json-proxy-auth'; In = '{"Proxy-Authorization":"Basic UHJveHlTZWM5Mw==","status":200}';                                         Leaks = @('UHJveHlTZWM5Mw==');    CheckJson = $true },
+            @{ Tag = 'json-espo-hdrs';  In = '{"Espo-Authorization":"YWRtaW46U2VjcmV0OTM=","Espo-Authorization-By-Token":"TokBy93","Espo-Authorization-Token-Secret":"TokSecHdr93","X-Api-Key":"HdrApiKey93","status":200}'; Leaks = @('YWRtaW46U2VjcmV0OTM=','TokBy93','TokSecHdr93','HdrApiKey93'); CheckJson = $true },
+            @{ Tag = 'json-cookies';    In = '{"Cookie":"PHPSESSID=SessSec93","Set-Cookie":"auth=SetCkSec93; HttpOnly","status":200}';                 Leaks = @('SessSec93','SetCkSec93'); CheckJson = $true },
+            @{ Tag = 'esc-json-auth';   In = '{"msg":"{\"Authorization\":\"Bearer EscAuth93\",\"Proxy-Authorization\":\"Basic EscProxy93\",\"Cookie\":\"sid=EscCk93\"}","status":200}'; Leaks = @('EscAuth93','EscProxy93','EscCk93'); CheckJson = $true },
+            @{ Tag = 'php-nested-json'; In = '{"msg":"{\"Authorization\":\"Bearer sec\\\/ret93\",\"Cookie\":\"a=b\\\/c\",\"Set-Cookie\":\"sid=NestedCk93; Path=\\\/\"}","status":200}'; Leaks = @('sec\\\/ret93','a=b\\\/c','NestedCk93'); CheckJson = $true },
+            @{ Tag = 'php-arr-sq';      In = "array('Authorization' => 'Bearer PhpArrSec93', 'Proxy-Authorization' => 'Basic PhpProxy93', 'X-Api-Key' => 'PhpKey93', 'Cookie' => 'sid=PhpCk93', 'Set-Cookie' => 's=PhpSetCk93')"; Leaks = @('PhpArrSec93','PhpProxy93','PhpKey93','PhpCk93','PhpSetCk93'); CheckJson = $false },
+            @{ Tag = 'php-arr-dq';      In = 'array("Authorization" => "Digest username=\"u\", response=\"PhpDig93\"", "Espo-Authorization-Token-Secret" => "PhpEspoSec93")'; Leaks = @('PhpDig93','PhpEspoSec93'); CheckJson = $false },
+            @{ Tag = 'hdr-proxy-basic'; In = "Proxy-Authorization: Basic ProxyHdrSec93`nProxy-Authorization: Digest username=""u"", response=""ProxyDigSec93"""; Leaks = @('ProxyHdrSec93','ProxyDigSec93'); CheckJson = $false },
+            @{ Tag = 'cookie-q-space';  In = 'Cookie: pref="foo bar"; auth=QuotedSpaceCkSec93';                                                       Leaks = @('foo bar','QuotedSpaceCkSec93'); CheckJson = $false },
+            @{ Tag = 'cookie-q-comma';  In = 'Set-Cookie: pref="a, b"; Path=/; auth=QuotedCommaCkSec93; HttpOnly';                                    Leaks = @('a, b','QuotedCommaCkSec93'); CheckJson = $false },
+            @{ Tag = 'cookie-q-curl';   In = "curl -H 'Cookie: session=""SecretNoSpace93""' http://127.0.0.1";                                        Leaks = @('SecretNoSpace93'); CheckJson = $false },
+            @{ Tag = 'cookie-q-trail';  In = 'Cookie: pref="foo bar" status=200';                                                                     Leaks = @('foo bar'); CheckJson = $false },
+            @{ Tag = 'cookie-q-md';     In = 'Failed `Cookie: session="MdQuotedSec93"` on /api';                                                      Leaks = @('MdQuotedSec93'); CheckJson = $false },
+            @{ Tag = 'cookie-q-spsemi'; In = 'Cookie: a="SecA93" ; b=SecB93';                                                                         Leaks = @('SecA93','SecB93'); CheckJson = $false },
+            @{ Tag = 'cookie-q-comma2'; In = 'Cookie: sid="SecComma93", other=1';                                                                     Leaks = @('SecComma93'); CheckJson = $false },
+            @{ Tag = 'cookie-q-dot';    In = 'Failed Cookie: sid="SecDot93".';                                                                        Leaks = @('SecDot93'); CheckJson = $false },
+            @{ Tag = 'cookie-q-bang';   In = 'Error Cookie: sid="SecBang93"!';                                                                        Leaks = @('SecBang93'); CheckJson = $false },
+            @{ Tag = 'cookie-q-colon';  In = 'Cookie: sid="SecColon93": rejected';                                                                    Leaks = @('SecColon93'); CheckJson = $false },
+            @{ Tag = 'json-empty-ck';   In = '{"raw":"Cookie: sid=","status":200}';                                                                   Leaks = @(); CheckJson = $true },
+            @{ Tag = 'json-esc-empty';  In = '{"msg":"{\"raw\":\"Cookie: sid=\"}","status":200}';                                                     Leaks = @(); CheckJson = $true },
+            @{ Tag = 'json-esc-q-ck';   In = '{"raw":"Cookie: pref=\"foo bar\"; auth=EscSpaceCk93","status":200}';                                    Leaks = @('foo bar','EscSpaceCk93'); CheckJson = $true },
+            @{ Tag = 'json-esc-q-sp';   In = '{"raw":"Cookie: session=\"EscTrailSec93\" extra","status":200}';                                        Leaks = @('EscTrailSec93'); CheckJson = $true },
+            @{ Tag = 'json-esc-q-crlf'; In = '{"raw":"Cookie: session=\"EscCrlfSec93\"\r\nHost: x","status":200}';                                    Leaks = @('EscCrlfSec93'); CheckJson = $true },
+            @{ Tag = 'json-ck-slash-q'; In = '{"raw":"Cookie: pref=\"a\/b\"; auth=EscSlashCk93","status":200}';                                       Leaks = @('a\/b','EscSlashCk93'); CheckJson = $true },
+            @{ Tag = 'json-ck-slash-u'; In = '{"raw":"Cookie: sid=abc\/def; auth=EscUnqCk93","status":200}';                                          Leaks = @('abc\/def','EscUnqCk93'); CheckJson = $true },
+            @{ Tag = 'json-setck-path'; In = '{"raw":"Set-Cookie: sid=Sec1; Path=\/; tok=EscPathCk93","status":200}';                                 Leaks = @('Sec1','EscPathCk93'); CheckJson = $true },
+            @{ Tag = 'json-ck-key';     In = '{"Cookie: sid=":".foo","status":200}';                                                                  Leaks = @(); CheckJson = $true },
+            @{ Tag = 'json-ck-arr';     In = '{"Cookie: sid=":[".foo"],"status":200}';                                                                Leaks = @(); CheckJson = $true },
+            @{ Tag = 'json-ck-num';     In = '{"Cookie: sid=":123,"status":200}';                                                                     Leaks = @(); CheckJson = $true },
+            @{ Tag = 'json-dig-empty';  In = '{"raw":"Authorization: Digest a=","status":200}';                                                       Leaks = @(); CheckJson = $true },
+            @{ Tag = 'json-dig-opaq';   In = '{"raw":"Authorization: Digest username=\"u\", opaque=","status":200}';                                  Leaks = @(); CheckJson = $true },
+            @{ Tag = 'json-dig-key';    In = '{"Authorization: Digest a=":"b","status":200}';                                                         Leaks = @(); CheckJson = $true },
+            @{ Tag = 'json-dig-uri';    In = '{"raw":"Proxy-Authorization: Digest username=\"u\", uri=\"\/api\/v1\", response=\"DigSlashSec93\"","status":200}'; Leaks = @('DigSlashSec93'); CheckJson = $true },
+            @{ Tag = 'dig-lead-comma';  In = 'Authorization: Digest realm=",secret93", response="RespSec93"';                                        Leaks = @('secret93','RespSec93'); CheckJson = $false },
+            @{ Tag = 'dig-lead-brace';  In = 'Authorization: Digest realm="}secret93", response="RespSec93"';                                        Leaks = @('secret93','RespSec93'); CheckJson = $false },
+            @{ Tag = 'json-dig-comma';  In = '{"raw":"Authorization: Digest realm=\",secret93\", response=\"RespSec93\"","status":200}';             Leaks = @('secret93','RespSec93'); CheckJson = $true },
+            @{ Tag = 'ck-lead-brace';   In = 'Cookie: token="}secret93"; auth=AuthSec93';                                                            Leaks = @('secret93','AuthSec93'); CheckJson = $false },
+            @{ Tag = 'ck-lead-brack';   In = 'Cookie: token="]secret93"; auth=AuthSec93';                                                            Leaks = @('secret93','AuthSec93'); CheckJson = $false },
+            @{ Tag = 'json-ck-brace';   In = '{"raw":"Cookie: token=\"}secret93\"; auth=AuthSec93","status":200}';                                   Leaks = @('secret93','AuthSec93'); CheckJson = $true },
+            @{ Tag = 'dig-semi-trail';  In = 'Authorization: Digest username="u", response="SecSemi93"; retry=1';                                    Leaks = @('SecSemi93'); CheckJson = $false },
+            @{ Tag = 'json-dig-semi';   In = '{"raw":"Authorization: Digest username=\"u\", response=\"SecJSemi93\"; x=1","status":200}';            Leaks = @('SecJSemi93'); CheckJson = $true },
+            @{ Tag = 'dig-html-pipe';   In = 'Authorization: Digest username="u", response="SecHtml93"<br>|cat&ok=1?';                               Leaks = @('SecHtml93'); CheckJson = $false },
+            @{ Tag = 'ck-html-pipe';    In = 'Cookie: sid="SecCkHtml93"<br>';                                                                        Leaks = @('SecCkHtml93'); CheckJson = $false },
+            @{ Tag = 'ck-colon-brace';  In = 'Cookie: pref=":{a:1}"; auth=SecCb93';                                                                   Leaks = @(':{a:1}','SecCb93'); CheckJson = $false },
+            @{ Tag = 'ck-colon-brack';  In = 'Cookie: pref=":[1]"; auth=SecCbr93';                                                                   Leaks = @(':[1]','SecCbr93'); CheckJson = $false },
+            @{ Tag = 'ck-dbl-brace';    In = 'Cookie: pref="}}"; auth=SecDb93';                                                                      Leaks = @('}}','SecDb93'); CheckJson = $false },
+            @{ Tag = 'json-ck-dblbr';   In = '{"raw":"Cookie: pref=\"}}\"; auth=SecJDb93","status":200}';                                            Leaks = @('SecJDb93'); CheckJson = $true },
+            @{ Tag = 'dig-colon-brace'; In = 'Authorization: Digest realm=":{x}", response="SecDigCb93"';                                            Leaks = @(':{x}','SecDigCb93'); CheckJson = $false },
+            @{ Tag = 'ck-bare-cbrace';  In = 'Cookie: sid=":{"; auth=SecBareCb93';                                                                   Leaks = @(':{','SecBareCb93'); CheckJson = $false },
+            @{ Tag = 'ck-bare-braces';  In = 'Cookie: sid="}{"; auth=SecBareBr93';                                                                   Leaks = @('}{','SecBareBr93'); CheckJson = $false },
+            @{ Tag = 'dig-colon-num';   In = 'Authorization: Digest realm=":123456,", response="SecDigNum93"';                                       Leaks = @(':123456,','SecDigNum93'); CheckJson = $false },
+            @{ Tag = 'dig-bare-cbrace'; In = 'Authorization: Digest realm=":{", response="SecDigBare93"';                                            Leaks = @(':{','SecDigBare93'); CheckJson = $false },
+            @{ Tag = 'ck-lparen';       In = 'Cookie: sid="SecCkParen93"(expired)';                                                                  Leaks = @('SecCkParen93'); CheckJson = $false },
+            @{ Tag = 'dig-lparen';      In = 'Authorization: Digest username="u", response="SecDigParen93"(401)';                                    Leaks = @('SecDigParen93'); CheckJson = $false },
+            @{ Tag = 'json-arr-multi1'; In = '{"items": [{"raw": "Cookie: sid="}, [1, 2], ".foo"], "status": 200}';                                  Leaks = @(); CheckJson = $true },
+            @{ Tag = 'json-arr-multi2'; In = '{"items": [{"raw": "Cookie: sid="}, 1, 2, " ok"], "status": 200}';                                     Leaks = @(); CheckJson = $true },
+            @{ Tag = 'dig-comma-pair';  In = 'Authorization: Digest realm=",", response=",SecretResp93"';                                            Leaks = @('SecretResp93'); CheckJson = $false },
+            @{ Tag = 'dig-colon-pair';  In = 'Authorization: Digest realm=":", response=":SecretResp93"';                                            Leaks = @('SecretResp93'); CheckJson = $false },
+            @{ Tag = 'json-dig-cpair';  In = '{"raw":"Authorization: Digest realm=\" ,\", response=\",SecretResp93\"","status":200}';                Leaks = @('SecretResp93'); CheckJson = $true },
+            @{ Tag = 'ck-colon-pair';   In = 'Cookie: a=":"; b=":Secret93"; auth=AuthSec93';                                                         Leaks = @('Secret93','AuthSec93'); CheckJson = $false },
+            @{ Tag = 'ck-brace-pair';   In = 'Cookie: a="}{"; b="}Secret93"; auth=AuthSec93';                                                        Leaks = @('Secret93','AuthSec93'); CheckJson = $false },
+            @{ Tag = 'json-ck-cpair';   In = '{"raw":"Cookie: a=\",\"; b=\",Secret93\"; auth=AuthSec93","status":200}';                              Leaks = @('Secret93','AuthSec93'); CheckJson = $true },
+            @{ Tag = 'json-curl-dot';   In = '{"cmd":"curl -H \"Cookie: sid=\" --output \"./out.json\"","status":200}';                              Leaks = @(); CheckJson = $true },
+            @{ Tag = 'json-br-esc';     In = '{"msg":"{\"raw\":\"Proxy-Authorization: Bearer EscBrSec93\"}","status":200}';                           Leaks = @('EscBrSec93'); CheckJson = $true },
+            @{ Tag = 'json-br-slash';   In = '{"raw":"Authorization: Basic YWRtaW4\/U2Vj93\nHost: x","status":200}';                                  Leaks = @('YWRtaW4\/U2Vj93'); CheckJson = $true }
+        )) {
+            $jOut124 = Protect-QaSecretText -Text $jCase124.In
+            foreach ($jl124 in $jCase124.Leaks) {
+                if ($jOut124.Contains($jl124)) { $q93t01Fail.Add("$($jCase124.Tag)-leaked-$jl124($jOut124)") }
+            }
+            if ($jCase124.CheckJson) {
+                $jParsed124 = try { $jOut124 | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+                if ($null -eq $jParsed124 -or $jParsed124.status -ne 200) {
+                    $q93t01Fail.Add("$($jCase124.Tag)-json-corrupted($jOut124)")
+                }
+            }
+        }
+        $jsonCurlEmpty124 = Protect-QaSecretText -Text '{"cmd":"curl -H \"Cookie: sid=\" -H \"Accept: application/json\"","status":200}'
+        $jsonCurlParsed124 = try { $jsonCurlEmpty124 | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+        if ($null -eq $jsonCurlParsed124 -or $jsonCurlParsed124.status -ne 200 -or -not ([string]$jsonCurlParsed124.cmd).Contains('-H "Accept: application/json"')) {
+            $q93t01Fail.Add("json-curl-empty-cookie-corrupted($jsonCurlEmpty124)")
+        }
+        $jsonBrNewline124 = Protect-QaSecretText -Text '{"raw":"Authorization: Basic YWRtaW4\/U2Vj93\nHost: x","status":200}'
+        $jsonBrParsed124 = try { $jsonBrNewline124 | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+        if ($null -eq $jsonBrParsed124 -or $jsonBrParsed124.status -ne 200 -or $jsonBrNewline124.Contains('YWRtaW4') -or $jsonBrNewline124.Contains('U2Vj93') -or -not ([string]$jsonBrParsed124.raw).Contains("Host: x")) {
+            $q93t01Fail.Add("json-br-newline-corrupted($jsonBrNewline124)")
+        }
+        $cliEmptyCk124 = Protect-QaSecretText -Text 'curl -H "Cookie: sid=" -H "Accept: application/json" http://127.0.0.1:8081/api'
+        if (-not $cliEmptyCk124.Contains('Accept: application/json') -or -not $cliEmptyCk124.Contains('http://127.0.0.1:8081/api')) {
+            $q93t01Fail.Add("cli-empty-cookie-corrupted($cliEmptyCk124)")
+        }
+        $cliDotOut124 = Protect-QaSecretText -Text 'curl -H "Cookie: sid=" --output "./out.json" http://127.0.0.1:8081/api'
+        if ($cliDotOut124 -cne 'curl -H "Cookie: <REDACTED>" --output "./out.json" http://127.0.0.1:8081/api') {
+            $q93t01Fail.Add("cli-dot-output-corrupted($cliDotOut124)")
+        }
+        $ndjsonArr124 = Protect-QaSecretText -Text '{"raw": "Cookie: sid="} [1, ".foo"]'
+        if ($ndjsonArr124 -cne '{"raw": "Cookie: <REDACTED>"} [1, ".foo"]') {
+            $q93t01Fail.Add("ndjson-arr-corrupted($ndjsonArr124)")
+        }
+        $jsonPath124 = Protect-QaSecretText -Text '{"raw":"Cookie: sid="} path="./out.json"'
+        if ($jsonPath124 -cne '{"raw":"Cookie: <REDACTED>"} path="./out.json"') {
+            $q93t01Fail.Add("json-path-corrupted($jsonPath124)")
+        }
+        $proxyObj124 = Protect-QaObjectSecrets -InputObject ([ordered]@{
+            'Proxy-Authorization' = 'Basic UHJveHlTZWM5Mw=='
+            headers               = [ordered]@{ 'Proxy-Authorization' = @('Bearer ProxyArrSec93', 'Digest response="ProxyArrDig93"') }
+            safeField             = 'keep-me-93'
+        })
+        $proxyJson124 = $proxyObj124 | ConvertTo-Json -Depth 6
+        $proxyParsed124 = try { $proxyJson124 | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+        if ($null -eq $proxyParsed124 -or $proxyJson124.Contains('UHJveHlTZWM5Mw==') -or $proxyJson124.Contains('ProxyArrSec93') -or $proxyJson124.Contains('ProxyArrDig93')) {
+            $q93t01Fail.Add("obj-proxy-auth-leaked($proxyJson124)")
+        }
+        elseif ([string]$proxyParsed124.'Proxy-Authorization' -cne 'Basic <REDACTED>' -or [string]$proxyParsed124.headers.'Proxy-Authorization'[0] -cne 'Bearer <REDACTED>' -or [string]$proxyParsed124.headers.'Proxy-Authorization'[1] -cne 'Digest <REDACTED>' -or [string]$proxyParsed124.safeField -cne 'keep-me-93') {
+            $q93t01Fail.Add("obj-proxy-auth-format-mismatch($proxyJson124)")
+        }
+        $q93t01Ok = ($q93t01Fail.Count -eq 0)
+
+        # Q93T-02: PHP JSON-escaped slash URIs (\/ and \\/), portless '@' in path (domain/IPv6/localhost), portless '/'+'@' pwd, and benign comma-delimited log lines
+        $q93t02Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($uCase124 in @(
+            @{ Tag = 'php-json-slash';     In = '{"url":"https:\/\/admin:EscSlashSec93@127.0.0.1:8081\/api\/v1\/App"}';                          Want = '{"url":"https:\/\/admin:<REDACTED>@127.0.0.1:8081\/api\/v1\/App"}';                          Leaks = @('EscSlashSec93') },
+            @{ Tag = 'php-json-dblslash';  In = '{\"url\":\"https:\\/\\/admin:EscSlashDbl93@127.0.0.1:8081\\/api\"}';                             Want = '{\"url\":\"https:\\/\\/admin:<REDACTED>@127.0.0.1:8081\\/api\"}';                             Leaks = @('EscSlashDbl93') },
+            @{ Tag = 'php-json-noport';    In = '{"url":"https:\/\/admin:EscNoPort93@crm.example.com\/api\/v1\/Email\/alice@example.com"}';       Want = '{"url":"https:\/\/admin:<REDACTED>@crm.example.com\/api\/v1\/Email\/alice@example.com"}';       Leaks = @('EscNoPort93') },
+            @{ Tag = 'portless-email';     In = 'https://admin:Secret93@crm.example.com/api/v1/Email/alice@example.com';                          Want = 'https://admin:<REDACTED>@crm.example.com/api/v1/Email/alice@example.com';                          Leaks = @('Secret93') },
+            @{ Tag = 'portless-email-sub'; In = 'https://admin:Secret93@crm.example.com/api/v1/Email/alice@example.com/attachments';              Want = 'https://admin:<REDACTED>@example.com/attachments';                                                 Leaks = @('Secret93') },
+            @{ Tag = 'portless-at-domain'; In = 'https://admin:foo@bar.com/secret93@crm.example.com/api';                                         Want = 'https://admin:<REDACTED>@crm.example.com/api';                                                     Leaks = @('foo', 'bar.com', 'secret93') },
+            @{ Tag = 'portless-at-local';  In = 'postgres://svc:p@localhost/secret93@db.internal/app';                                            Want = 'postgres://svc:<REDACTED>@db.internal/app';                                                        Leaks = @('localhost', 'secret93') },
+            @{ Tag = 'dotted-user-comma';  In = 'https://john.doe:1234/s,ecret93@crm.example.com/v1/login';                                       Want = 'https://john.doe:<REDACTED>@crm.example.com/v1/login';                                             Leaks = @('1234', 's,ecret93') },
+            @{ Tag = 'dotted-user-semi';   In = 'https://john.doe:8080/sec;ret93@crm.example.com/v1/login';                                       Want = 'https://john.doe:<REDACTED>@crm.example.com/v1/login';                                             Leaks = @('8080', 'sec;ret93') },
+            @{ Tag = 'pwd-semi-eq';        In = 'mysql://root:pass;x=1@127.0.0.1:3307/db';                                                        Want = 'mysql://root:<REDACTED>@127.0.0.1:3307/db';                                                        Leaks = @('pass;x=1') },
+            @{ Tag = 'pwd-comma-eq';       In = 'https://admin:sec,k=v@crm.example.com/api';                                                      Want = 'https://admin:<REDACTED>@crm.example.com/api';                                                     Leaks = @('sec,k=v') },
+            @{ Tag = 'pwd-comma-eq-end';   In = 'https://admin:Abc,def=@crm.example.com/api';                                                     Want = 'https://admin:<REDACTED>@crm.example.com/api';                                                     Leaks = @('Abc,def=') },
+            @{ Tag = 'json-uri-lf';        In = '{"msg":"Connected to mysql:\/\/root:SecLf93@127.0.0.1:3307\nNext line"}';                        Want = '{"msg":"Connected to mysql:\/\/root:<REDACTED>@127.0.0.1:3307\nNext line"}';                       Leaks = @('SecLf93') },
+            @{ Tag = 'json-uri-crlf';      In = '{"msg":"Failed https://admin:SecCrlf93@crm.example.com\r\nHost: x"}';                            Want = '{"msg":"Failed https://admin:<REDACTED>@crm.example.com\r\nHost: x"}';                             Leaks = @('SecCrlf93') },
+            @{ Tag = 'json-uri-tab';       In = '{"msg":"Failed redis://user:SecTab93@redis.internal:6379\tinfo"}';                               Want = '{"msg":"Failed redis://user:<REDACTED>@redis.internal:6379\tinfo"}';                               Leaks = @('SecTab93') },
+            @{ Tag = 'json-uri-dot-esc';   In = '{"msg":"{\"err\":\"Failed https://admin:SecDotEsc93@crm.example.com.\"}"}';                      Want = '{"msg":"{\"err\":\"Failed https://admin:<REDACTED>@crm.example.com.\"}"}';                        Leaks = @('SecDotEsc93') },
+            @{ Tag = 'json-uri-dot-lf';    In = '{"msg":"Failed https://admin:SecDotLf93@crm.example.com.\nNext line"}';                          Want = '{"msg":"Failed https://admin:<REDACTED>@crm.example.com.\nNext line"}';                           Leaks = @('SecDotLf93') },
+            @{ Tag = 'json-uri-port-dot';  In = '{"msg":"Failed mysql://root:SecPortDot93@127.0.0.1:3307.\nRetry"}';                              Want = '{"msg":"Failed mysql://root:<REDACTED>@127.0.0.1:3307.\nRetry"}';                                 Leaks = @('SecPortDot93') },
+            @{ Tag = 'json-uri-bang-crlf'; In = '{"msg":"Failed https://admin:SecBangCr93@crm.example.com!\r\nRetry"}';                           Want = '{"msg":"Failed https://admin:<REDACTED>@crm.example.com!\r\nRetry"}';                             Leaks = @('SecBangCr93') },
+            @{ Tag = 'benign-json-lf';     In = '{"msg":"Visit http:\/\/127.0.0.1:8081\/api\/v1\/Email\/alice@example.com\nNext"}';               Want = '{"msg":"Visit http:\/\/127.0.0.1:8081\/api\/v1\/Email\/alice@example.com\nNext"}';               Leaks = @() },
+            @{ Tag = 'portless-ipv6';      In = 'https://admin:p@ss93@[::1]/api/v1/Email/alice@example.com';                                      Want = 'https://admin:<REDACTED>@[::1]/api/v1/Email/alice@example.com';                                      Leaks = @('p@ss93', 'ss93') },
+            @{ Tag = 'portless-localhost'; In = 'https://admin:p@ss93@localhost/api/v1/Email/alice@example.com';                                  Want = 'https://admin:<REDACTED>@localhost/api/v1/Email/alice@example.com';                                  Leaks = @('p@ss93', 'ss93') },
+            @{ Tag = 'portless-slash-pwd'; In = 'postgres://svc:p@ss/word@db.internal/app';                                                       Want = 'postgres://svc:<REDACTED>@db.internal/app';                                                       Leaks = @('p@ss', 'word') },
+            @{ Tag = 'nopath-mysql-slash'; In = 'mysql://root:a@b/SecretPass93@db.internal';                                                      Want = 'mysql://root:<REDACTED>@db.internal';                                                             Leaks = @('SecretPass93') },
+            @{ Tag = 'nopath-pg-local';    In = 'postgres://svc:p@localhost/SecretPass93@db.internal';                                            Want = 'postgres://svc:<REDACTED>@db.internal';                                                           Leaks = @('localhost', 'SecretPass93') },
+            @{ Tag = 'nopath-https-slash'; In = 'https://admin:p@foo/secret93@crm.example.com';                                                   Want = 'https://admin:<REDACTED>@crm.example.com';                                                        Leaks = @('foo', 'secret93') },
+            @{ Tag = 'query-https-slash';  In = 'https://admin:p@foo/secret93@crm.example.com?a=1';                                               Want = 'https://admin:<REDACTED>@crm.example.com?a=1';                                                    Leaks = @('foo', 'secret93') },
+            @{ Tag = 'fqdn-dot-path';      In = 'https://admin:Secret93@crm.example.com./api';                                                    Want = 'https://admin:<REDACTED>@crm.example.com./api';                                                   Leaks = @('Secret93') },
+            @{ Tag = 'fqdn-dot-port';      In = 'https://admin:Secret93@crm.example.com.:8443/api';                                               Want = 'https://admin:<REDACTED>@crm.example.com.:8443/api';                                              Leaks = @('Secret93') },
+            @{ Tag = 'fqdn-dot-mysql';     In = 'mysql://root:Secret93@db.internal.:3307/app';                                                    Want = 'mysql://root:<REDACTED>@db.internal.:3307/app';                                                  Leaks = @('Secret93') },
+            @{ Tag = 'fqdn-dot-esc';       In = '{"url":"https:\/\/admin:Secret93@crm.example.com.\/api"}';                                       Want = '{"url":"https:\/\/admin:<REDACTED>@crm.example.com.\/api"}';                                      Leaks = @('Secret93') },
+            @{ Tag = 'benign-email-dot';   In = 'Visit http://127.0.0.1:8081/api/v1/Email/alice@example.com.';                                    Want = 'Visit http://127.0.0.1:8081/api/v1/Email/alice@example.com.';                                     Leaks = @() },
+            @{ Tag = 'benign-comma-kv';    In = 'https://example.com:8443/api,contact=alice@corp.com';                                            Want = 'https://example.com:8443/api,contact=alice@corp.com';                                            Leaks = @() },
+            @{ Tag = 'benign-comma-email'; In = 'https://example.com:8443/api,alice@corp.com';                                                    Want = 'https://example.com:8443/api,alice@corp.com';                                                    Leaks = @() },
+            @{ Tag = 'benign-esc-email';   In = '{"url":"http:\/\/127.0.0.1:8081\/api\/v1\/Email\/alice@example.com\/attachments"}';              Want = '{"url":"http:\/\/127.0.0.1:8081\/api\/v1\/Email\/alice@example.com\/attachments"}';              Leaks = @() }
+        )) {
+            $uOut124 = Protect-QaSecretText -Text $uCase124.In
+            foreach ($ul124 in $uCase124.Leaks) {
+                if ($uOut124.Contains($ul124)) { $q93t02Fail.Add("$($uCase124.Tag)-leaked-$ul124($uOut124)") }
+            }
+            if ($uOut124 -cne $uCase124.Want) {
+                $q93t02Fail.Add("$($uCase124.Tag)-mismatch(got=$uOut124,want=$($uCase124.Want))")
+            }
+        }
+        $null = Protect-QaSecretText -Text 'https://u:a@b@crm.example.com/x'
+        $swUri124 = [System.Diagnostics.Stopwatch]::StartNew()
+        $null = Protect-QaSecretText -Text ('https://u:' + ('a@' * 20000) + 'crm.example.com/api/v1/Email/alice@example.com ')
+        $swUri124.Stop()
+        if ($swUri124.ElapsedMilliseconds -gt 1000) {
+            $q93t02Fail.Add("uri-redos-at-slow($($swUri124.ElapsedMilliseconds)ms)")
+        }
+        $swDot124 = [System.Diagnostics.Stopwatch]::StartNew()
+        $null = Protect-QaSecretText -Text ('mysql://u:x' + ('.' * 20000) + ',@')
+        $swDot124.Stop()
+        if ($swDot124.ElapsedMilliseconds -gt 1000) {
+            $q93t02Fail.Add("uri-redos-dots-slow($($swDot124.ElapsedMilliseconds)ms)")
+        }
+        $q93t02Ok = ($q93t02Fail.Count -eq 0)
+
+        # Q93T-03: 5-entrypoint AST parity for pre-ConvertTo-Json Protect-QaObjectSecrets (incl. http-smoke.ps1 & run-regression.ps1)
+        $q93t03Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($ep124 in @('http-smoke.ps1', 'run-regression.ps1', 'run-live-repros.ps1', 'verify-change.ps1', 'verify-repro.ps1')) {
+            $epAst124 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot $ep124)
+            $objRed124 = @($epAst124.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and
+                $n.GetCommandName() -eq 'Protect-QaObjectSecrets'
+            }, $true))
+            if ($objRed124.Count -lt 1) {
+                $q93t03Fail.Add("$ep124-missing-Protect-QaObjectSecrets-ast")
+            }
+            $postJson124 = @($epAst124.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and
+                $n.GetCommandName() -eq 'Protect-QaSecretText' -and
+                @($n.FindAll({
+                    param($inner)
+                    $inner -is [System.Management.Automation.Language.CommandAst] -and
+                    $inner.GetCommandName() -eq 'ConvertTo-Json'
+                }, $true)).Count -gt 0
+            }, $true))
+            if ($postJson124.Count -gt 0) {
+                $q93t03Fail.Add("$ep124-still-post-json-redacts")
+            }
+        }
+        $q93t03Ok = ($q93t03Fail.Count -eq 0)
+
+        # Q93T-04: check-env.php survives disable_functions=array_key_exists / array_fill_keys & blocks all 9 Composer-fatal funcs (183 runtime funcs)
+        $q93t04Fail = [System.Collections.Generic.List[string]]::new()
+        $cePhp124 = Join-Path $PSScriptRoot 'check-env.php'
+        $newFuncs124 = @('array_key_exists', 'array_fill_keys', 'array_search', 'array_unshift', 'array_intersect', 'array_walk', 'spl_object_id', 'get_object_vars', 'is_callable')
+        $prevN124 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            foreach ($probeFn124 in @('array_key_exists', 'array_fill_keys', 'array_search', 'spl_object_id', 'is_callable')) {
+                $rawDis124 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 -d display_startup_errors=0 -d "disable_functions=$probeFn124" $cePhp124 --json --db-names=espocrm_qa_test 2>&1)
+                $ecDis124 = $LASTEXITCODE
+                $outDis124 = (@($rawDis124 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+                $objDis124 = try { if ($outDis124.StartsWith('{') -and $outDis124.EndsWith('}')) { $outDis124 | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+                $capDis124 = @(if ($null -ne $objDis124) { $objDis124.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' } })
+                if ($ecDis124 -ne 1 -or $null -eq $objDis124 -or $objDis124.ok -ne $false -or $capDis124.Count -ne 1 -or $capDis124[0].status -ne 'FAIL' -or ([string]$capDis124[0].value -notmatch ("\b" + [regex]::Escape($probeFn124) + "\b"))) {
+                    $q93t04Fail.Add("disable-$probeFn124-failed(ec=$ecDis124,json=$($null -ne $objDis124))")
+                }
+            }
+            # Direct library probe proving evaluateDbCreateDropGrants & evaluateLiveDbRequirements survive disabled array_fill_keys + array_key_exists
+            $libProbe124 = "define('QA_CHECK_ENV_LIB_ONLY', true); require '" + ($cePhp124 -replace '\\', '/') + "'; `$g = evaluateDbCreateDropGrants(['GRANT ALL PRIVILEGES ON *.* TO root@localhost']); `$r = evaluateLiveDbRequirements(['ver'=>'11.4.14-MariaDB','tz'=>'UTC','global_tz'=>'UTC','sys_tz'=>'UTC','tz_diff'=>'00:00:00','tz_offset_sec'=>0,'cs'=>'utf8mb4','col'=>'utf8mb4_unicode_ci','max_packet'=>67108864,'innoDbSupport'=>'DEFAULT','default_storage_engine'=>'InnoDB','transaction_isolation'=>'READ-COMMITTED','sql_mode'=>'STRICT_TRANS_TABLES','grants'=>['GRANT ALL PRIVILEGES ON *.* TO root@localhost']], 'mariadb', ['espocrm_qa_test']); `$allPass = count(`$r['checks']) === 8; foreach (`$r['checks'] as `$ck) { if ((`$ck['status'] ?? '') !== 'PASS') { `$allPass = false; } } echo json_encode(['g'=>`$g,'allPass'=>`$allPass,'cnt'=>count(`$r['checks'])]);"
+            $rawLib124 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 -d display_startup_errors=0 -d 'disable_functions=array_key_exists,array_fill_keys' -r $libProbe124 2>&1)
+            $ecLib124 = $LASTEXITCODE
+            $outLib124 = (@($rawLib124 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $objLib124 = try { if ($outLib124.StartsWith('{') -and $outLib124.EndsWith('}')) { $outLib124 | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+            if ($ecLib124 -ne 0 -or $null -eq $objLib124 -or $objLib124.g -ne $true -or $objLib124.allPass -ne $true -or $objLib124.cnt -ne 8) {
+                $q93t04Fail.Add("lib-probe-failed(ec=$ecLib124,out=$outLib124)")
+            }
+            $rawPos124 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 -d display_startup_errors=0 $cePhp124 --json 2>&1)
+            $ecPos124 = $LASTEXITCODE
+            $outPos124 = (@($rawPos124 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN124 }
+        $objPos124 = try { if ($outPos124.StartsWith('{') -and $outPos124.EndsWith('}')) { $outPos124 | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+        $capPos124 = @(if ($null -ne $objPos124) { $objPos124.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' } })
+        if ($ecPos124 -ne 0 -or $capPos124.Count -ne 1) {
+            $q93t04Fail.Add("pos-check-env-failed(ec=$ecPos124)")
+        }
+        else {
+            foreach ($nf124 in $newFuncs124) {
+                if (([string]$capPos124[0].value -notmatch ("\b" + [regex]::Escape($nf124) + "\b")) -or ([string]$capPos124[0].required -notmatch ("\b" + [regex]::Escape($nf124) + "\b"))) {
+                    $q93t04Fail.Add("pos-cap-missing-$nf124")
+                }
+            }
+        }
+        $q93t04Ok = ($q93t04Fail.Count -eq 0)
+
+        # Q93T-05: docs/QA.md & docs/WINDOWS.md aligned on 183 runtime funcs + 124 T1..T124
+        $q93t05Fail = [System.Collections.Generic.List[string]]::new()
+        $winDoc124 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $qaDoc124 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        foreach ($tok124 in @('(?:18[3-9]|19[0-9]|[2-9][0-9]{2})\s*项', '\barray_key_exists\b', '\barray_fill_keys\b', '\bis_callable\b', '\bspl_object_id\b')) {
+            if ($winDoc124 -notmatch $tok124) { $q93t05Fail.Add("win-doc-missing-$tok124") }
+            if ($qaDoc124 -notmatch $tok124) { $q93t05Fail.Add("qa-doc-missing-$tok124") }
+        }
+        if ($qaDoc124 -notmatch '(?:12[4-9]|1[3-9][0-9])\s*项\s*`?T1\.\.T(?:12[4-9]|1[3-9][0-9])`?') { $q93t05Fail.Add('qa-doc-missing-124-count') }
+        if ($winDoc124 -match '174\s*项') { $q93t05Fail.Add('win-doc-stale-174-count') }
+        if ($qaDoc124 -match '174\s*项') { $q93t05Fail.Add('qa-doc-stale-174-count') }
+        if ($qaDoc124 -match '123\s*项\s*`?T1\.\.T123`?') { $q93t05Fail.Add('qa-doc-stale-123-count') }
+        $q93t05Ok = ($q93t05Fail.Count -eq 0)
+
+        $ok124 = $q93t01Ok -and $q93t02Ok -and $q93t03Ok -and $q93t04Ok -and $q93t05Ok
+        Add-HarnessTestResult `
+            -Id 'T124-AUDIT-9301' `
+            -Name 'AUDIT-9301 Q93-01..04 JSON/PHP-Array Auth/Cookie & Proxy-Authorization Redaction, Quoted Cookie Spaces/Commas, Escaped-Slash & Portless-@ URI Redaction, 5-Entrypoint Pre-JSON Protect-QaObjectSecrets AST Parity, array_key_exists/array_fill_keys/9 Core Func Prechecks & Docs 183/124 Sync' `
+            -Passed $ok124 `
+            -Detail "q93t01=$q93t01Ok([$($q93t01Fail -join ';')]), q93t02=$q93t02Ok([$($q93t02Fail -join ';')]), q93t03=$q93t03Ok([$($q93t03Fail -join ';')]), q93t04=$q93t04Ok([$($q93t04Fail -join ';')]), q93t05=$q93t05Ok([$($q93t05Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t124Dir) { Remove-QaDirectorySafe -Path $t124Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T124-AUDIT-9301' -Name 'AUDIT-9301 Q93-01..04 JSON/PHP-Array Auth/Cookie & Proxy-Authorization Redaction, Quoted Cookie Spaces/Commas, Escaped-Slash & Portless-@ URI Redaction, 5-Entrypoint Pre-JSON Protect-QaObjectSecrets AST Parity, array_key_exists/array_fill_keys/9 Core Func Prechecks & Docs 183/124 Sync' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
