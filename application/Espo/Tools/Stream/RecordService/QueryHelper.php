@@ -147,7 +147,7 @@ class QueryHelper implements
                 ->order([]);
         }
 
-        $this->applyWhereAndTextSecurityGuards($builder, $searchParams, false, false);
+        $this->applyWhereAndTextSecurityGuards($builder, $searchParams, false, true);
 
         return $builder;
     }
@@ -266,6 +266,25 @@ class QueryHelper implements
             ? $this->canReadEmailFromField()
             : $this->canReadEmailFrom();
 
+        $boolFilters = $searchParams->getBoolFilterList();
+        $hasCreatedByBoolFilter = in_array('skipOwn', $boolFilters, true) || in_array('onlyMy', $boolFilters, true);
+
+        if ($hasCreatedByBoolFilter) {
+            if (!$this->canReadNoteCreatedBy()) {
+                throw new Forbidden("Forbidden bool filter on 'createdBy'.");
+            }
+
+            if (count(array_unique($boolFilters)) > 1 && !$this->isCurrentUserSuperAdmin()) {
+                throw new Forbidden("Combining bool filters with 'createdBy' is forbidden.");
+            }
+
+            if (!$canReadEmailFrom || !$this->canReadAllEmailActors()) {
+                $builder->where($this->buildExcludeEmailNoteTypesWhere());
+            }
+
+            $this->applyUserColumnAclConstraint($builder, 'createdById');
+        }
+
         if ($where) {
             $createdByAttrs = $this->collectMatchingAttributes(
                 $where,
@@ -285,7 +304,7 @@ class QueryHelper implements
                     allowTopLevelNullAndNotEquals: true,
                 );
 
-                if (!$canReadEmailFrom || !$this->canReadAllUsers()) {
+                if (!$canReadEmailFrom || !$this->canReadAllEmailActors()) {
                     $builder->where($this->buildExcludeEmailNoteTypesWhere());
                 }
 
@@ -445,6 +464,12 @@ class QueryHelper implements
                 );
             }
 
+            $attDottedAttrs = $this->collectMatchingAttributes($where, [], ['attachments.']);
+
+            if ($attDottedAttrs !== []) {
+                $this->assertAllowedNoteAttachmentWhereAttributes($attDottedAttrs);
+            }
+
             $attCreatedByAttrs = $this->collectMatchingAttributes(
                 $where,
                 [
@@ -475,7 +500,7 @@ class QueryHelper implements
                     ['attachments.createdBy.'],
                 );
 
-                if (!$canReadEmailFrom || !$this->canReadAllUsers()) {
+                if (!$canReadEmailFrom || !$this->canReadAllEmailActors()) {
                     $builder->where($this->buildExcludeEmailNoteTypesWhere());
                 }
 
@@ -902,6 +927,116 @@ class QueryHelper implements
                 )
             )
         );
+    }
+
+    private function canReadNoteCreatedBy(): bool
+    {
+        $acl = $this->acl;
+
+        if ($acl === null) {
+            return false;
+        }
+
+        if (!$acl->checkField(Note::ENTITY_TYPE, 'createdBy')) {
+            return false;
+        }
+
+        $forbiddenFields = $acl->getScopeForbiddenFieldList(Note::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $acl->getScopeForbiddenLinkList(Note::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList(Note::ENTITY_TYPE, Table::ACTION_READ);
+
+        if ($this->currentUser !== null) {
+            $forbiddenFields = array_merge(
+                $forbiddenFields,
+                $this->aclManager->getScopeForbiddenFieldList($this->currentUser, Note::ENTITY_TYPE, Table::ACTION_READ)
+            );
+            $forbiddenLinks = array_merge(
+                $forbiddenLinks,
+                $this->aclManager->getScopeForbiddenLinkList($this->currentUser, Note::ENTITY_TYPE, Table::ACTION_READ)
+            );
+            $forbiddenAttrs = array_merge(
+                $forbiddenAttrs,
+                $this->aclManager->getScopeForbiddenAttributeList($this->currentUser, Note::ENTITY_TYPE, Table::ACTION_READ)
+            );
+        }
+
+        if (
+            in_array('createdBy', $forbiddenFields, true) ||
+            in_array('createdBy', $forbiddenLinks, true) ||
+            in_array('createdBy', $forbiddenAttrs, true) ||
+            in_array('createdById', $forbiddenAttrs, true)
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param string[] $dottedAttributes
+     * @throws Forbidden
+     */
+    private function assertAllowedNoteAttachmentWhereAttributes(array $dottedAttributes): void
+    {
+        $allowedWhereAttrs = [
+            'id',
+            'name',
+            'type',
+            'size',
+            'parentType',
+            'parentId',
+            'createdAt',
+            'createdBy',
+            'createdById',
+            'createdByName',
+            'createdByGender',
+            'createdBy.id',
+            'createdBy.name',
+            'createdBy.firstName',
+            'createdBy.lastName',
+            'createdBy.userName',
+        ];
+
+        $user = $this->currentUser;
+        /** @var ?Acl $acl */
+        $acl = $this->acl;
+
+        $forbiddenAttrs = $acl !== null ? $acl->getScopeForbiddenAttributeList(Attachment::ENTITY_TYPE) : [];
+        $forbiddenFields = $acl !== null ? $acl->getScopeForbiddenFieldList(Attachment::ENTITY_TYPE) : [];
+        $forbiddenLinks = $acl !== null ? $acl->getScopeForbiddenLinkList(Attachment::ENTITY_TYPE) : [];
+
+        if ($user !== null) {
+            $forbiddenAttrs = array_values(array_unique(array_merge(
+                $forbiddenAttrs,
+                $this->aclManager->getScopeForbiddenAttributeList($user, Attachment::ENTITY_TYPE)
+            )));
+            $forbiddenFields = array_values(array_unique(array_merge(
+                $forbiddenFields,
+                $this->aclManager->getScopeForbiddenFieldList($user, Attachment::ENTITY_TYPE)
+            )));
+            $forbiddenLinks = array_values(array_unique(array_merge(
+                $forbiddenLinks,
+                $this->aclManager->getScopeForbiddenLinkList($user, Attachment::ENTITY_TYPE)
+            )));
+        }
+
+        foreach ($dottedAttributes as $rawAttr) {
+            $normalized = preg_replace('/^attachments\./i', '', trim($rawAttr));
+
+            if (!is_string($normalized) || $normalized === '') {
+                throw new Forbidden("Forbidden attribute '$rawAttr' in where.");
+            }
+
+            $this->assertAllowedAttachmentAttribute(
+                $rawAttr,
+                $normalized,
+                $allowedWhereAttrs,
+                $forbiddenAttrs,
+                $forbiddenFields,
+                $forbiddenLinks,
+                isOrderBy: false,
+            );
+        }
     }
 
     /**
@@ -3081,6 +3216,117 @@ class QueryHelper implements
                 throw new Forbidden("Forbidden attribute '$attr' in where.");
             }
         }
+    }
+
+    private function canReadAllEmailActors(): bool
+    {
+        if (!$this->canReadAllUsers() || $this->acl === null) {
+            return false;
+        }
+
+        /** @var array<string, true> $scopeMap */
+        $scopeMap = [
+            'Contact' => true,
+            'Lead' => true,
+            'Account' => true,
+            'Target' => true,
+        ];
+
+        $defaultOrder = $this->config?->get('emailAddressEntityLookupDefaultOrder');
+
+        if (is_array($defaultOrder)) {
+            foreach ($defaultOrder as $scope) {
+                if (is_string($scope) && $scope !== '' && $scope !== User::ENTITY_TYPE) {
+                    $scopeMap[$scope] = true;
+                }
+            }
+        }
+
+        $allEntityDefs = $this->metadata?->get(['entityDefs']);
+
+        if (is_array($allEntityDefs)) {
+            foreach ($allEntityDefs as $scope => $defs) {
+                if (!is_string($scope) || $scope === '' || $scope === User::ENTITY_TYPE || !is_array($defs)) {
+                    continue;
+                }
+
+                $fields = $defs['fields'] ?? null;
+
+                if (!is_array($fields)) {
+                    continue;
+                }
+
+                foreach ($fields as $fieldDef) {
+                    if (is_array($fieldDef) && ($fieldDef['type'] ?? null) === 'email') {
+                        $scopeMap[$scope] = true;
+
+                        break;
+                    }
+                }
+            }
+        }
+
+        foreach (array_keys($scopeMap) as $scope) {
+            try {
+                if (!$this->acl->checkScope($scope, Table::ACTION_READ)) {
+                    return false;
+                }
+            } catch (AclNotImplemented) {
+                return false;
+            }
+
+            if ($this->acl->getLevel($scope, Table::ACTION_READ) !== Table::LEVEL_ALL) {
+                return false;
+            }
+
+            $forbiddenFields = $this->acl->getScopeForbiddenFieldList($scope, Table::ACTION_READ);
+            $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList($scope, Table::ACTION_READ);
+            $forbiddenLinks = $this->acl->getScopeForbiddenLinkList($scope, Table::ACTION_READ);
+
+            if (in_array('emailAddresses', $forbiddenLinks, true)) {
+                return false;
+            }
+
+            foreach (['name', 'emailAddress', 'emailAddressData', 'emailAddresses'] as $field) {
+                if (
+                    in_array($field, $forbiddenFields, true) ||
+                    in_array($field, $forbiddenAttrs, true)
+                ) {
+                    return false;
+                }
+            }
+
+            if (
+                !$this->acl->checkField($scope, 'name', Table::ACTION_READ) ||
+                !$this->acl->checkField($scope, 'emailAddress', Table::ACTION_READ)
+            ) {
+                return false;
+            }
+
+            $scopeFields = is_array($allEntityDefs) && isset($allEntityDefs[$scope]['fields']) && is_array($allEntityDefs[$scope]['fields'])
+                ? $allEntityDefs[$scope]['fields']
+                : [];
+
+            $isPersonName = isset($scopeFields['name']) &&
+                is_array($scopeFields['name']) &&
+                ($scopeFields['name']['type'] ?? null) === 'personName';
+
+            foreach (['firstName', 'middleName', 'lastName'] as $part) {
+                if (!$isPersonName && !isset($scopeFields[$part])) {
+                    continue;
+                }
+
+                if (
+                    in_array($part, $forbiddenFields, true) ||
+                    in_array($part, $forbiddenAttrs, true) ||
+                    !$this->acl->checkField($scope, $part, Table::ACTION_READ)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     private function canReadAllUsers(): bool

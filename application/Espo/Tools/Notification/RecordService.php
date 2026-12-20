@@ -79,6 +79,7 @@ use Espo\Tools\Stream\NoteAccessControl;
 use Espo\Tools\User\PreferencesProvider;
 use PDO;
 use stdClass;
+use Throwable;
 
 class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFactoryAware
 {
@@ -1622,8 +1623,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
         $builder = SelectBuilder::create()
             ->from($entityType)
-            ->select([Attribute::ID])
-            ->where([Attribute::DELETED => false]);
+            ->select([Attribute::ID]);
 
         if (!$hasCustomMandatory && !$hasCustomAll) {
             return $builder->build();
@@ -1644,37 +1644,38 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         if ($user->isPortal()) {
             if (
                 !$activeAcl instanceof PortalAcl ||
-                ($this->aclManager !== null && !$this->aclManager instanceof PortalAclManager)
+                !$this->aclManager instanceof PortalAclManager
             ) {
                 return $builder->where([Attribute::ID => null])->build();
             }
 
             $bindingsBuilder->bindInstance(PortalAcl::class, $activeAcl);
-
-            if ($this->aclManager instanceof PortalAclManager) {
-                $bindingsBuilder->bindInstance(PortalAclManager::class, $this->aclManager);
-            }
+            $bindingsBuilder->bindInstance(PortalAclManager::class, $this->aclManager);
         }
 
-        $filterFactory = $this->injectableFactory->createWithBinding(
-            AccessControlFilterFactory::class,
-            $bindingsBuilder->build()
-        );
+        try {
+            $filterFactory = $this->injectableFactory->createWithBinding(
+                AccessControlFilterFactory::class,
+                $bindingsBuilder->build()
+            );
 
-        if ($hasCustomMandatory) {
-            if (!$filterFactory->has($entityType, 'mandatory')) {
-                return $builder->where([Attribute::ID => null])->build();
+            if ($hasCustomMandatory) {
+                if (!$filterFactory->has($entityType, 'mandatory')) {
+                    return $builder->where([Attribute::ID => null])->build();
+                }
+
+                $filterFactory->create($entityType, $user, 'mandatory')->apply($builder);
             }
 
-            $filterFactory->create($entityType, $user, 'mandatory')->apply($builder);
-        }
+            if ($hasCustomAll) {
+                if (!$filterFactory->has($entityType, $allFilterName)) {
+                    return $builder->where([Attribute::ID => null])->build();
+                }
 
-        if ($hasCustomAll) {
-            if (!$filterFactory->has($entityType, $allFilterName)) {
-                return $builder->where([Attribute::ID => null])->build();
+                $filterFactory->create($entityType, $user, $allFilterName)->apply($builder);
             }
-
-            $filterFactory->create($entityType, $user, $allFilterName)->apply($builder);
+        } catch (Throwable) {
+            return $builder->where([Attribute::ID => null])->build();
         }
 
         return $builder

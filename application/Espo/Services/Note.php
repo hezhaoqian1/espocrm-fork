@@ -30,19 +30,24 @@
 namespace Espo\Services;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Table as AclTable;
+use Espo\Core\AclManager;
 use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\FieldProcessing\Loader\Params as FieldLoaderParams;
+use Espo\Core\Portal\Acl as PortalAcl;
+use Espo\Core\Portal\AclManager as PortalAclManager;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Record\FindParams;
 use Espo\Core\Record\Output\FilterProvider as OutputFilterProvider;
 use Espo\Core\Record\Select\ApplierClassNameListProvider;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Entities\Note as NoteEntity;
 use Espo\Entities\User;
 use Espo\ORM\Collection as OrmCollection;
@@ -68,6 +73,8 @@ use Throwable;
 class Note extends Record
 {
     private const int ACL_FIND_BATCH_SIZE = 200;
+    private const int MAX_PARENTED_READ_CACHE_SIZE = 10000;
+    private const int MAX_SEEN_IDS_SIZE = 50000;
 
     /** @var list<string> */
     private const array REQUIRED_ACL_ATTRIBUTES = [
@@ -188,10 +195,25 @@ class Note extends Record
             );
         }
 
-        $binding = BindingContainerBuilder::create()
+        $bindingBuilder = BindingContainerBuilder::create()
             ->bindInstance(User::class, $user)
-            ->bindInstance(Acl::class, $acl)
-            ->build();
+            ->bindInstance(Acl::class, $acl);
+
+        if ($acl instanceof PortalAcl) {
+            $bindingBuilder->bindInstance(PortalAcl::class, $acl);
+        }
+
+        $aclManager = $this->resolveUserAclManager($user);
+
+        if ($aclManager !== null) {
+            $bindingBuilder->bindInstance(AclManager::class, $aclManager);
+
+            if ($aclManager instanceof PortalAclManager) {
+                $bindingBuilder->bindInstance(PortalAclManager::class, $aclManager);
+            }
+        }
+
+        $binding = $bindingBuilder->build();
 
         $selectBuilder = $this->injectableFactory
             ->createWithBinding(SelectBuilderFactory::class, $binding)
@@ -313,6 +335,10 @@ class Note extends Record
                             continue;
                         }
 
+                        if (count($seenIds) >= self::MAX_SEEN_IDS_SIZE) {
+                            $seenIds = array_slice($seenIds, (int) (self::MAX_SEEN_IDS_SIZE / 2), null, true);
+                        }
+
                         $seenIds[$entityId] = true;
                     }
 
@@ -345,11 +371,19 @@ class Note extends Record
                     $nextId = $lastEntity->getId();
 
                     if ($keysetConfig['mode'] === 'number_id') {
-                        $rawNumber = $lastEntity->get('number');
+                        if ($nextId !== '') {
+                            $rawNumber = $lastEntity->get('number');
 
-                        if ($nextId !== '' && (is_int($rawNumber) || (is_string($rawNumber) && ctype_digit($rawNumber)))) {
-                            $cursorNumber = $rawNumber;
-                            $cursorId = $nextId;
+                            if (
+                                is_int($rawNumber) ||
+                                (is_string($rawNumber) && ctype_digit($rawNumber)) ||
+                                ($rawNumber === null && $lastEntity->has('number'))
+                            ) {
+                                $cursorNumber = $rawNumber;
+                                $cursorId = $nextId;
+                            } else {
+                                $useKeyset = false;
+                            }
                         } else {
                             $useKeyset = false;
                         }
@@ -517,23 +551,103 @@ class Note extends Record
             return;
         }
 
+        $nullsLast = $this->isNullsLastForOrder($config['numberDir']);
+
         if ($cursorNumber === null) {
+            if ($nullsLast) {
+                $builder->where([
+                    'number' => null,
+                    Attribute::ID . $idOp => $cursorId,
+                ]);
+
+                return;
+            }
+
+            $builder->where([
+                'OR' => [
+                    [
+                        'AND' => [
+                            'number' => null,
+                            Attribute::ID . $idOp => $cursorId,
+                        ],
+                    ],
+                    ['number!=' => null],
+                ],
+            ]);
+
             return;
         }
 
         $numOp = $config['numberDir'] === Order::DESC ? '<' : '>';
 
-        $builder->where([
-            'OR' => [
-                ['number' . $numOp => $cursorNumber],
-                [
-                    'AND' => [
-                        'number=' => $cursorNumber,
-                        Attribute::ID . $idOp => $cursorId,
-                    ],
+        $orConditions = [
+            ['number' . $numOp => $cursorNumber],
+            [
+                'AND' => [
+                    'number=' => $cursorNumber,
+                    Attribute::ID . $idOp => $cursorId,
                 ],
             ],
+        ];
+
+        if ($nullsLast) {
+            $orConditions[] = ['number' => null];
+        }
+
+        $builder->where([
+            'OR' => $orConditions,
         ]);
+    }
+
+    private function isNullsLastForOrder(string $direction): bool
+    {
+        try {
+            $driver = $this->entityManager->getPDO()->getAttribute(PDO::ATTR_DRIVER_NAME);
+
+            if ($driver === 'pgsql') {
+                return $direction !== Order::DESC;
+            }
+        } catch (Throwable) {
+            // Fall through to MySQL/MariaDB NULL ordering (NULL sorts smallest -> LAST on DESC).
+        }
+
+        return $direction === Order::DESC;
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function resolveUserAclManager(User $user): ?AclManager
+    {
+        $provider = $this->createOptionalService(UserAclManagerProvider::class);
+
+        if (!$provider instanceof UserAclManagerProvider) {
+            return null;
+        }
+
+        try {
+            $aclManager = $provider->get($user);
+        } catch (NotAvailable $e) {
+            throw new ForbiddenSilent("No portal access.", 403, $e);
+        }
+
+        if ($user->isPortal() && !$aclManager instanceof PortalAclManager) {
+            throw new ForbiddenSilent("No portal access.");
+        }
+
+        return $aclManager;
+    }
+
+    /**
+     * @param class-string $className
+     */
+    private function createOptionalService(string $className): ?object
+    {
+        try {
+            return $this->injectableFactory->create($className);
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     private function canMemoizeParentedReadCheck(User $user): bool
@@ -585,6 +699,16 @@ class Note extends Record
                     }
 
                     $allowed = $acl->checkEntityRead($entity);
+
+                    if (count($parentedReadCache) >= self::MAX_PARENTED_READ_CACHE_SIZE) {
+                        $parentedReadCache = array_slice(
+                            $parentedReadCache,
+                            (int) (self::MAX_PARENTED_READ_CACHE_SIZE / 2),
+                            null,
+                            true
+                        );
+                    }
+
                     $parentedReadCache[$cacheKey] = $allowed;
 
                     return $allowed;

@@ -32,6 +32,7 @@ namespace tests\integration\Espo\Stream;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\Job\Job\Data as JobData;
@@ -45,6 +46,7 @@ use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Entities\Attachment;
+use Espo\Entities\Email;
 use Espo\Entities\Export as ExportEntity;
 use Espo\Entities\Note;
 use Espo\Entities\Portal;
@@ -60,6 +62,9 @@ use Espo\Tools\Export\Jobs\Process as ExportProcessJob;
 use Espo\Tools\Export\Params as ExportParams;
 use Espo\Tools\Export\Service as ExportService;
 use Espo\Tools\Export\ServiceParams as ExportServiceParams;
+use Espo\Tools\Stream\RecordService as StreamRecordService;
+use Espo\Tools\Stream\RecordService\QueryHelper as StreamQueryHelper;
+use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
 use RuntimeException;
 use tests\integration\Core\BaseTestCase;
 
@@ -575,5 +580,203 @@ class NoteListAccessTest extends BaseTestCase
         $reloadedExport = $emSys->getRDBRepositoryByClass(ExportEntity::class)->getById($exportEntity->getId());
         $this->assertNotNull($reloadedExport);
         $this->assertSame(ExportEntity::STATUS_FAILED, $reloadedExport->getStatus());
+    }
+
+    /**
+     * Wave #224 end-to-end real-DB regression covering QA [16:10] Wave #221 red-team (2H/3M/1L)
+     * and NULL-safe multi-batch (>200) keyset pagination.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testWave224AttachmentsWhitelistStreamSuperParentSkipOwnAndMultiBatchKeyset(): void
+    {
+        $em = $this->getEntityManager();
+        $secretAccount = $em->createEntity(Account::ENTITY_TYPE, [Field::NAME => 'W224 Secret Account']);
+
+        $regAdmin = $this->createUser([
+            User::FIELD_USER_NAME => 'w224-reg-admin',
+            'lastName' => 'RegAdmin',
+            User::FIELD_TYPE => User::TYPE_ADMIN,
+        ]);
+
+        $staff = $this->createUser([
+            User::FIELD_USER_NAME => 'w224-staff',
+            'lastName' => 'Staff',
+        ], [
+            Role::FIELD_DATA => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+                Account::ENTITY_TYPE => false,
+            ],
+            Role::FIELD_FIELD_DATA => [
+                Email::ENTITY_TYPE => [
+                    'from' => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+
+        $ownCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'W224 Own Case',
+            'assignedUserId' => $staff->getId(),
+            'accountId' => $secretAccount->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        // Create 205 readable notes (spanning ACL_FIND_BATCH_SIZE=200), including 1 with number=NULL
+        // and 1 old note with createdAt in 2020 to test non-partial cleared-createdAt threshold enforcement.
+        $oldNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $oldNote->setParent($ownCase);
+        $oldNote->set('superParentType', Account::ENTITY_TYPE);
+        $oldNote->set('superParentId', $secretAccount->getId());
+        $oldNote->setType(Note::TYPE_POST);
+        $oldNote->setPost('W224-OLD-EXPIRED');
+        $em->saveEntity($oldNote, [
+            SaveOption::CREATED_BY_ID => $staff->getId(),
+            SaveOption::SILENT => true,
+        ]);
+        $em->getPDO()->prepare('UPDATE note SET created_at = :ts WHERE id = :id')
+            ->execute([':ts' => '2020-01-01 00:00:00', ':id' => $oldNote->getId()]);
+
+        $extraNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $extraNote->setParent($ownCase);
+        $extraNote->setType(Note::TYPE_POST);
+        $extraNote->setPost('W224-BATCH-EXTRA');
+        $em->saveEntity($extraNote, [
+            SaveOption::CREATED_BY_ID => $staff->getId(),
+            SaveOption::SILENT => true,
+        ]);
+
+        for ($i = 1; $i <= 203; $i++) {
+            $n = $em->getRDBRepositoryByClass(Note::class)->getNew();
+            $n->setParent($ownCase);
+            $n->setType(Note::TYPE_POST);
+            $n->setPost('W224-BATCH-' . $i);
+            $em->saveEntity($n, [
+                SaveOption::CREATED_BY_ID => $staff->getId(),
+                SaveOption::SILENT => true,
+            ]);
+        }
+
+        // 1a. HIGH-1: attachments.storageFilePath is rejected at both Note::find() (BadRequest/Forbidden)
+        //     and StreamService::find() (Forbidden), and QueryHelper::applyNoteListSecurityGuards()
+        //     strictly rejects attachments.storageFilePath with Forbidden while allowing attachments.name!
+        $attProbe = SearchParams::create()->withWhere(WhereItem::fromRaw([
+            'type' => 'equals',
+            'attribute' => 'attachments.storageFilePath',
+            'value' => 'data/upload/secret',
+        ]));
+        $this->authenticate('w224-reg-admin');
+        $adminNoteService = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(Note::class);
+        $adminStreamService = $this->getInjectableFactory()->create(StreamRecordService::class);
+        $adminQueryHelper = $this->getInjectableFactory()->create(StreamQueryHelper::class);
+
+        $attNoteBlocked = false;
+        try {
+            $adminNoteService->find($attProbe);
+        } catch (Forbidden | BadRequest) {
+            $attNoteBlocked = true;
+        }
+        $this->assertTrue($attNoteBlocked, 'Wave #224 HIGH-1: Regular admin Note where on attachments.storageFilePath must be rejected.');
+
+        $attStreamBlocked = false;
+        try {
+            $adminStreamService->find(CaseObj::ENTITY_TYPE, $ownCase->getId(), $attProbe);
+        } catch (Forbidden | BadRequest) {
+            $attStreamBlocked = true;
+        }
+        $this->assertTrue($attStreamBlocked, 'Wave #224 HIGH-1: Regular admin Stream where on attachments.storageFilePath must be rejected.');
+
+        $attQhBlocked = false;
+        try {
+            $adminQueryHelper->applyNoteListSecurityGuards(
+                OrmSelectBuilder::create()->from(Note::ENTITY_TYPE),
+                $attProbe
+            );
+        } catch (Forbidden) {
+            $attQhBlocked = true;
+        }
+        $this->assertTrue($attQhBlocked, 'Wave #224 HIGH-1: QueryHelper must reject attachments.storageFilePath with Forbidden.');
+
+        $adminQueryHelper->applyNoteListSecurityGuards(
+            OrmSelectBuilder::create()->from(Note::ENTITY_TYPE),
+            SearchParams::create()->withWhere(WhereItem::fromRaw([
+                'type' => 'equals',
+                'attribute' => 'attachments.name',
+                'value' => 'nonexistent.pdf',
+            ]))
+        );
+
+        // 1b. Switch to staff user for HIGH-2, MEDIUM-1, MEDIUM-3, and multi-batch keyset verification.
+        $this->authenticate('w224-staff');
+        $sc = $this->getContainer()->getByClass(ServiceContainer::class);
+        $noteService = $sc->getByClass(Note::class);
+        $streamService = $this->getInjectableFactory()->create(StreamRecordService::class);
+        $acl = $this->getContainer()->getByClass(Acl::class);
+
+        // 2. HIGH-2: Stream where on superParentId throws Forbidden!
+        $spBlocked = false;
+        try {
+            $streamService->find(
+                CaseObj::ENTITY_TYPE,
+                $ownCase->getId(),
+                SearchParams::create()->withWhere(WhereItem::fromRaw([
+                    'type' => 'equals',
+                    'attribute' => 'superParentId',
+                    'value' => $secretAccount->getId(),
+                ]))
+            );
+        } catch (Forbidden) {
+            $spBlocked = true;
+        }
+        $this->assertTrue($spBlocked, 'Wave #224 HIGH-2: Stream where on superParentId must throw Forbidden.');
+
+        $emailNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $emailNote->setParent($ownCase);
+        $emailNote->setType(Note::TYPE_EMAIL_RECEIVED);
+        $emailNote->setPost('W224-EMAIL-RECEIVED-NOTE');
+        $em->saveEntity($emailNote, [
+            SaveOption::CREATED_BY_ID => $regAdmin->getId(),
+            SaveOption::SILENT => true,
+        ]);
+
+        // 3. MEDIUM-1: boolFilterList=['skipOwn'] when Email.from is forbidden & User:read=own
+        //    must exclude the EmailReceived note in SQL (no 1-bit oracle on scrubbed email sender)!
+        $skipOwnStream = $streamService->find(
+            CaseObj::ENTITY_TYPE,
+            $ownCase->getId(),
+            SearchParams::create()->withBoolFilterList(['skipOwn'])
+        );
+        $skipOwnIds = array_map(static fn (Note $n): string => $n->getId(), iterator_to_array($skipOwnStream->getCollection()));
+        $this->assertNotContains(
+            $emailNote->getId(),
+            $skipOwnIds,
+            'Wave #224 MEDIUM-1: skipOwn must exclude EmailReceived note when Email.from is forbidden.'
+        );
+
+        // 4. MEDIUM-3: Non-partial persisted Note with cleared createdAt must still deny expired edit/delete!
+        $freshOld = $this->getEntityManager()->getRDBRepositoryByClass(Note::class)->getById($oldNote->getId());
+        $this->assertNotNull($freshOld);
+        $freshOld->clear('createdAt');
+        $this->assertFalse($freshOld->isPartiallyLoaded());
+        $this->assertFalse($acl->checkEntityEdit($freshOld), 'Wave #224 MEDIUM-3: Expired Note edit must be denied even after clear(createdAt).');
+        $this->assertFalse($acl->checkEntityDelete($freshOld), 'Wave #224 MEDIUM-3: Expired Note delete must be denied even after clear(createdAt).');
+
+        // 5. LOW-1: Multi-batch (>200) keyset pagination preserves all 205 notes across ACL_FIND_BATCH_SIZE=200!
+        $allRes = $noteService->find(SearchParams::create()->withOffset(200)->withMaxSize(10));
+        $tailIds = array_map(static fn (Note $n): string => $n->getId(), iterator_to_array($allRes->getCollection()));
+        $this->assertSame(205, $allRes->getTotal(), 'Wave #224: Multi-batch (>200) keyset scan must count all 205 notes without skips/dups.');
+        $this->assertCount(5, $tailIds);
+        $this->assertContains($oldNote->getId(), $tailIds, 'Wave #224: Oldest note (batch 2 tail) must be returned cleanly by keyset cursor.');
+        $this->assertContains($extraNote->getId(), $tailIds, 'Wave #224: Second-oldest note (batch 2 tail) must be returned cleanly by keyset cursor.');
     }
 }

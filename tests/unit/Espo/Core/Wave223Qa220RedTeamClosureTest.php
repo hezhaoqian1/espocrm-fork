@@ -318,6 +318,10 @@ class Wave223Qa220RedTeamClosureTest extends TestCase
                 ]
             );
 
+            $this->assertTrue(
+                $checkerMulti->checkEntityRead($actorMulti, $attShared, ScopeData::fromRaw(true)),
+                "HIGH-1e ($mode): Shared attachment read via allowed field='publicFile' must be permitted."
+            );
             $this->assertFalse(
                 $checkerMulti->checkEntityEdit($actorMulti, $attShared, ScopeData::fromRaw(true)),
                 "HIGH-1e ($mode): Shared attachment referenced by edit=no secretFile must deny edit even when field='publicFile'."
@@ -978,10 +982,14 @@ class Wave223Qa220RedTeamClosureTest extends TestCase
         if ($mode === 'portal') {
             /** @var PortalAclManager $aclManager */
             $defaultChecker = $this->createMock(PortalDefaultAccessChecker::class);
+            $defaultChecker->method('checkEntityEdit')->willReturn(true);
+            $defaultChecker->method('checkEntityDelete')->willReturn(true);
             $checker = new PortalAttachmentAccessChecker($defaultChecker, $aclManager, $em, $streamService);
             $checker->setMetadata($metadata);
         } else {
             $defaultChecker = $this->createMock(DefaultAccessChecker::class);
+            $defaultChecker->method('checkEntityEdit')->willReturn(true);
+            $defaultChecker->method('checkEntityDelete')->willReturn(true);
             $checker = new InternalAttachmentAccessChecker($defaultChecker, $aclManager, $em, $streamService);
             $checker->setMetadata($metadata);
         }

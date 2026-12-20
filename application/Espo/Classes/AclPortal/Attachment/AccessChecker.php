@@ -320,47 +320,200 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
     ): bool {
         $targetField = $entity->getTargetField();
         $hasTargetField = is_string($targetField) && $targetField !== '';
+        $attachmentId = $entity->hasId() ? $entity->getId() : null;
+        $hasAttachmentId = is_string($attachmentId) && $attachmentId !== '';
 
         if ($owner instanceof Note) {
-            if ($hasTargetField && $targetField !== Note::FIELD_ATTACHMENTS) {
-                $noteAttachmentFields = $this->getOwnerAttachmentFieldTypes(Note::ENTITY_TYPE);
+            $noteFileFields = $this->getOwnerAttachmentFieldTypes(Note::ENTITY_TYPE, false);
+            $noteWysiwygFields = $this->getOwnerAttachmentFieldTypes(Note::ENTITY_TYPE, true);
+            $allMatchedFields = $hasAttachmentId
+                ? array_values(array_unique(array_merge(
+                    $this->findMatchedOwnerAttachmentFields($owner, $attachmentId, $noteFileFields, false),
+                    $this->findMatchedOwnerAttachmentFields($owner, $attachmentId, $noteWysiwygFields, true),
+                )))
+                : [];
 
-                if (isset($noteAttachmentFields[$targetField])) {
-                    return $this->isFieldAndLinkAllowed($user, Note::ENTITY_TYPE, $targetField, $action);
-                }
-
-                return $this->isFieldAndLinkAllowed($user, Note::ENTITY_TYPE, $targetField, $action) &&
-                    $this->isFieldAndLinkAllowed($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, $action);
+            if ($hasTargetField && !$this->isFieldAndLinkAllowed($user, Note::ENTITY_TYPE, $targetField, $action)) {
+                return false;
             }
 
-            return $this->isFieldAndLinkAllowed($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, $action);
+            if ($allMatchedFields !== []) {
+                if ($action === Table::ACTION_EDIT) {
+                    foreach ($allMatchedFields as $fieldName) {
+                        if (!$this->isFieldAndLinkAllowed($user, Note::ENTITY_TYPE, $fieldName, $action)) {
+                            return false;
+                        }
+                    }
+
+                    if ($hasTargetField && $allMatchedFields === [$targetField]) {
+                        return true;
+                    }
+                } elseif ($hasTargetField && in_array($targetField, $allMatchedFields, true)) {
+                    return true;
+                } else {
+                    foreach ($allMatchedFields as $fieldName) {
+                        if (!$this->isFieldAndLinkAllowed($user, Note::ENTITY_TYPE, $fieldName, $action)) {
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            if ($hasTargetField && $targetField !== Note::FIELD_ATTACHMENTS) {
+                $targetType = $noteFileFields[$targetField] ?? $noteWysiwygFields[$targetField] ?? null;
+
+                if ($targetType === 'attachmentMultiple') {
+                    return true;
+                }
+
+                if ($targetType !== null) {
+                    if ($hasAttachmentId && in_array($targetField, $allMatchedFields, true)) {
+                        return true;
+                    }
+
+                    if (
+                        !$hasAttachmentId ||
+                        !$this->isOwnerFieldDisproven($owner, $targetField, $targetType, $attachmentId)
+                    ) {
+                        return true;
+                    }
+                }
+
+                return $this->areAllAttachmentMultipleFieldsAllowed(
+                    $user,
+                    Note::ENTITY_TYPE,
+                    $noteFileFields,
+                    Note::FIELD_ATTACHMENTS,
+                    $action,
+                    $targetField
+                );
+            }
+
+            if ($hasTargetField) {
+                return true;
+            }
+
+            return $this->areAllAttachmentMultipleFieldsAllowed(
+                $user,
+                Note::ENTITY_TYPE,
+                $noteFileFields,
+                Note::FIELD_ATTACHMENTS,
+                $action
+            );
         }
 
         if ($owner instanceof Email) {
+            $emailFileFields = $this->getOwnerAttachmentFieldTypes(Email::ENTITY_TYPE, false);
+            $emailWysiwygFields = $this->getOwnerAttachmentFieldTypes(Email::ENTITY_TYPE, true);
+            $allMatchedFields = $hasAttachmentId
+                ? array_values(array_unique(array_merge(
+                    $this->findMatchedOwnerAttachmentFields($owner, $attachmentId, $emailFileFields, false),
+                    $this->findMatchedOwnerAttachmentFields($owner, $attachmentId, $emailWysiwygFields, true),
+                )))
+                : [];
+
+            if ($hasTargetField && !$this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, $targetField, $action)) {
+                return false;
+            }
+
             if ($entity->getRole() === Attachment::ROLE_INLINE_ATTACHMENT) {
-                if (!$this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, 'body', $action)) {
+                if (
+                    $targetField !== 'body' &&
+                    !$this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, 'body', $action)
+                ) {
                     return false;
                 }
 
-                if ($hasTargetField && $targetField !== 'body') {
-                    return $this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, $targetField, $action);
+                foreach ($allMatchedFields as $fieldName) {
+                    if ($fieldName === 'body' || ($hasTargetField && $fieldName === $targetField)) {
+                        continue;
+                    }
+
+                    if (!$this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, $fieldName, $action)) {
+                        return false;
+                    }
+                }
+
+                $bodyDisproven = $hasAttachmentId &&
+                    $this->isOwnerFieldDisproven($owner, 'body', 'wysiwyg', $attachmentId);
+
+                if ($bodyDisproven || ($action === Table::ACTION_EDIT && !$hasTargetField)) {
+                    return $this->areAllAttachmentMultipleFieldsAllowed(
+                        $user,
+                        Email::ENTITY_TYPE,
+                        $emailFileFields,
+                        'attachments',
+                        $action,
+                        $hasTargetField ? $targetField : null
+                    );
                 }
 
                 return true;
             }
 
-            if ($hasTargetField && $targetField !== 'attachments') {
-                $emailAttachmentFields = $this->getOwnerAttachmentFieldTypes(Email::ENTITY_TYPE);
+            if ($allMatchedFields !== []) {
+                if ($action === Table::ACTION_EDIT) {
+                    foreach ($allMatchedFields as $fieldName) {
+                        if (!$this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, $fieldName, $action)) {
+                            return false;
+                        }
+                    }
 
-                if (isset($emailAttachmentFields[$targetField])) {
-                    return $this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, $targetField, $action);
+                    if ($hasTargetField && $allMatchedFields === [$targetField]) {
+                        return true;
+                    }
+                } elseif ($hasTargetField && in_array($targetField, $allMatchedFields, true)) {
+                    return true;
+                } else {
+                    foreach ($allMatchedFields as $fieldName) {
+                        if (!$this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, $fieldName, $action)) {
+                            return false;
+                        }
+                    }
                 }
-
-                return $this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, $targetField, $action) &&
-                    $this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, 'attachments', $action);
             }
 
-            return $this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, 'attachments', $action);
+            if ($hasTargetField && $targetField !== 'attachments') {
+                $targetType = $emailFileFields[$targetField] ?? $emailWysiwygFields[$targetField] ?? null;
+
+                if ($targetType === 'attachmentMultiple') {
+                    return true;
+                }
+
+                if ($targetType !== null) {
+                    if ($hasAttachmentId && in_array($targetField, $allMatchedFields, true)) {
+                        return true;
+                    }
+
+                    if (
+                        !$hasAttachmentId ||
+                        !$this->isOwnerFieldDisproven($owner, $targetField, $targetType, $attachmentId)
+                    ) {
+                        return true;
+                    }
+                }
+
+                return $this->areAllAttachmentMultipleFieldsAllowed(
+                    $user,
+                    Email::ENTITY_TYPE,
+                    $emailFileFields,
+                    'attachments',
+                    $action,
+                    $targetField
+                );
+            }
+
+            if ($hasTargetField) {
+                return true;
+            }
+
+            return $this->areAllAttachmentMultipleFieldsAllowed(
+                $user,
+                Email::ENTITY_TYPE,
+                $emailFileFields,
+                'attachments',
+                $action
+            );
         }
 
         $ownerType = $owner->getEntityType();
@@ -371,52 +524,84 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         }
 
         $roleFieldDefs = $this->getOwnerAttachmentFieldTypes($ownerType, $isInline);
-        $attachmentId = $entity->hasId() ? $entity->getId() : null;
+        $oppositeRoleFieldDefs = $this->getOwnerAttachmentFieldTypes($ownerType, !$isInline);
 
-        if ($roleFieldDefs === []) {
-            $oppositeRoleFieldDefs = $this->getOwnerAttachmentFieldTypes($ownerType, !$isInline);
+        $matchedFields = $hasAttachmentId
+            ? $this->findMatchedOwnerAttachmentFields($owner, $attachmentId, $roleFieldDefs, $isInline)
+            : [];
+        $oppositeMatched = $hasAttachmentId && $oppositeRoleFieldDefs !== []
+            ? $this->findMatchedOwnerAttachmentFields($owner, $attachmentId, $oppositeRoleFieldDefs, !$isInline)
+            : [];
+        $allMatchedFields = array_values(array_unique(array_merge($matchedFields, $oppositeMatched)));
 
-            if ($oppositeRoleFieldDefs !== [] && is_string($attachmentId) && $attachmentId !== '') {
-                $oppositeMatched = $this->findMatchedOwnerAttachmentFields(
-                    $owner,
-                    $attachmentId,
-                    $oppositeRoleFieldDefs,
-                    !$isInline
-                );
-
-                foreach ($oppositeMatched as $fieldName) {
+        if ($allMatchedFields !== []) {
+            if ($action === Table::ACTION_EDIT) {
+                foreach ($allMatchedFields as $fieldName) {
                     if (!$this->isFieldAndLinkAllowed($user, $ownerType, $fieldName, $action)) {
                         return false;
                     }
+                }
+
+                if (!$hasTargetField) {
+                    foreach (array_merge($roleFieldDefs, $oppositeRoleFieldDefs) as $fieldName => $fieldType) {
+                        if (
+                            $fieldType === 'attachmentMultiple' &&
+                            !in_array($fieldName, $allMatchedFields, true) &&
+                            !$this->isFieldAndLinkAllowed($user, $ownerType, $fieldName, $action)
+                        ) {
+                            return false;
+                        }
+                    }
+                }
+
+                return true;
+            }
+
+            if ($hasTargetField && in_array($targetField, $allMatchedFields, true)) {
+                return true;
+            }
+
+            foreach ($allMatchedFields as $fieldName) {
+                if (!$this->isFieldAndLinkAllowed($user, $ownerType, $fieldName, $action)) {
+                    return false;
                 }
             }
 
             return true;
         }
 
-        $matchedFields = is_string($attachmentId) && $attachmentId !== ''
-            ? $this->findMatchedOwnerAttachmentFields($owner, $attachmentId, $roleFieldDefs, $isInline)
-            : [];
-
-        $canTrustTargetField =
-            $hasTargetField &&
-            isset($roleFieldDefs[$targetField]) &&
-            (
-                $matchedFields === [] ||
-                (
-                    $action === Table::ACTION_EDIT
-                        ? $matchedFields === [$targetField]
-                        : in_array($targetField, $matchedFields, true)
-                )
-            );
-
-        if ($canTrustTargetField) {
+        if ($roleFieldDefs === [] && $oppositeRoleFieldDefs === []) {
             return true;
         }
 
-        $fieldsToCheck = $matchedFields !== [] ? $matchedFields : array_keys($roleFieldDefs);
+        if ($hasTargetField) {
+            $targetType = $roleFieldDefs[$targetField] ?? $oppositeRoleFieldDefs[$targetField] ?? null;
 
-        foreach ($fieldsToCheck as $fieldName) {
+            if ($targetType === 'attachmentMultiple') {
+                return true;
+            }
+
+            if (
+                $targetType !== null &&
+                (!$hasAttachmentId || !$this->isOwnerFieldDisproven($owner, $targetField, $targetType, $attachmentId))
+            ) {
+                return true;
+            }
+        }
+
+        $fallbackFields = array_keys($roleFieldDefs);
+
+        if ($fallbackFields === []) {
+            $fallbackFields = array_keys($oppositeRoleFieldDefs);
+        } else {
+            foreach ($oppositeRoleFieldDefs as $oppFieldName => $oppFieldType) {
+                if ($oppFieldType === 'attachmentMultiple' && !in_array($oppFieldName, $fallbackFields, true)) {
+                    $fallbackFields[] = $oppFieldName;
+                }
+            }
+        }
+
+        foreach ($fallbackFields as $fieldName) {
             if (!$this->isFieldAndLinkAllowed($user, $ownerType, $fieldName, $action)) {
                 return false;
             }
@@ -437,6 +622,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
     ): array {
         /** @var list<string> $matchedFields */
         $matchedFields = [];
+        $normalizedId = strtolower($attachmentId);
 
         if ($isInline) {
             foreach (array_keys($fieldDefs) as $fieldName) {
@@ -445,7 +631,11 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                 if (
                     is_string($rawHtml) &&
                     $rawHtml !== '' &&
-                    in_array($attachmentId, InlineAttachmentUtil::extractDecodedIds($rawHtml), true)
+                    in_array(
+                        $normalizedId,
+                        array_map('strtolower', InlineAttachmentUtil::extractDecodedIds($rawHtml)),
+                        true
+                    )
                 ) {
                     $matchedFields[] = $fieldName;
                 }
@@ -455,15 +645,89 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         }
 
         foreach ($fieldDefs as $fieldName => $fieldType) {
-            if (
-                in_array($fieldType, ['file', 'image'], true) &&
-                $owner->get($fieldName . 'Id') === $attachmentId
-            ) {
+            if (!in_array($fieldType, ['file', 'image'], true)) {
+                continue;
+            }
+
+            $rawValue = $owner->get($fieldName . 'Id');
+
+            if (is_string($rawValue) && strtolower($rawValue) === $normalizedId) {
                 $matchedFields[] = $fieldName;
             }
         }
 
         return $matchedFields;
+    }
+
+    private function isOwnerFieldDisproven(
+        Entity $owner,
+        string $fieldName,
+        string $fieldType,
+        string $attachmentId,
+    ): bool {
+        $normalizedId = strtolower($attachmentId);
+
+        if ($fieldType === 'wysiwyg') {
+            if (!$owner->has($fieldName)) {
+                return false;
+            }
+
+            $value = $owner->get($fieldName);
+
+            return !is_string($value) ||
+                !in_array(
+                    $normalizedId,
+                    array_map('strtolower', InlineAttachmentUtil::extractDecodedIds($value)),
+                    true
+                );
+        }
+
+        if ($fieldType === 'file' || $fieldType === 'image') {
+            $idAttr = $fieldName . 'Id';
+
+            if (!$owner->has($idAttr)) {
+                return false;
+            }
+
+            $rawValue = $owner->get($idAttr);
+
+            return !is_string($rawValue) || strtolower($rawValue) !== $normalizedId;
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<string, string> $fileFields
+     * @param Table::ACTION_READ|Table::ACTION_EDIT $action
+     */
+    private function areAllAttachmentMultipleFieldsAllowed(
+        User $user,
+        string $scope,
+        array $fileFields,
+        string $defaultField,
+        string $action,
+        ?string $alreadyCheckedField = null,
+    ): bool {
+        $fieldsToCheck = [$defaultField];
+
+        foreach ($fileFields as $fieldName => $fieldType) {
+            if ($fieldType === 'attachmentMultiple' && !in_array($fieldName, $fieldsToCheck, true)) {
+                $fieldsToCheck[] = $fieldName;
+            }
+        }
+
+        foreach ($fieldsToCheck as $fieldName) {
+            if ($alreadyCheckedField !== null && $fieldName === $alreadyCheckedField) {
+                continue;
+            }
+
+            if (!$this->isFieldAndLinkAllowed($user, $scope, $fieldName, $action)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

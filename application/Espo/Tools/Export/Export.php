@@ -54,6 +54,7 @@ use Espo\Core\Utils\Metadata;
 use Espo\ORM\Collection;
 use Espo\ORM\EntityManager;
 
+use PDO;
 use RuntimeException;
 use LogicException;
 use Throwable;
@@ -322,12 +323,31 @@ class Export
 
         $query = $builder->build();
 
-        /** @var Collection<Entity> */
-        return $this->entityManager
+        $rdbBuilder = $this->entityManager
             ->getRDBRepository($entityType)
-            ->clone($query)
-            ->sth()
-            ->find();
+            ->clone($query);
+
+        if (!$this->isUnbufferedMysqlConnection()) {
+            $rdbBuilder->sth();
+        }
+
+        /** @var Collection<Entity> */
+        return $rdbBuilder->find();
+    }
+
+    private function isUnbufferedMysqlConnection(): bool
+    {
+        try {
+            $pdo = $this->entityManager->getPDO();
+
+            if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'mysql') {
+                return false;
+            }
+
+            return !$pdo->getAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY);
+        } catch (Throwable) {
+            return false;
+        }
     }
 
     private function prepareSearchParams(Params $params): SearchParams

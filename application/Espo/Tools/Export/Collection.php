@@ -30,6 +30,8 @@
 namespace Espo\Tools\Export;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table as AclTable;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\FieldProcessing\Loader\Params as LoaderParams;
 use Espo\Core\Record\Service as RecordService;
@@ -65,7 +67,7 @@ class Collection implements IteratorAggregate
     {
         return (function () {
             foreach ($this->collection as $entity) {
-                if ($this->applyAccessControl && $this->acl !== null && !$this->acl->checkEntityRead($entity)) {
+                if (!$this->isEntityReadable($entity)) {
                     continue;
                 }
 
@@ -74,6 +76,25 @@ class Collection implements IteratorAggregate
                 yield $entity;
             }
         })();
+    }
+
+    private function isEntityReadable(Entity $entity): bool
+    {
+        if (!$this->applyAccessControl || $this->acl === null) {
+            return true;
+        }
+
+        try {
+            return $this->acl->checkEntityRead($entity);
+        } catch (NotImplemented) {
+            $entityType = $entity->getEntityType();
+
+            try {
+                return $this->acl->checkScope($entityType, AclTable::ACTION_READ);
+            } catch (NotImplemented) {
+                return $this->acl->tryCheck($entityType);
+            }
+        }
     }
 
     private function prepareEntity(Entity $entity): void

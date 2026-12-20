@@ -434,7 +434,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         $createdAt = $entity->get(Field::CREATED_AT);
 
         if (!$createdAt) {
-            return true;
+            return !$entity->hasId() || $entity->getId() === '';
         }
 
         $noteEditThresholdPeriod =
@@ -491,7 +491,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         $createdAt = $entity->get(Field::CREATED_AT);
 
         if (!$createdAt) {
-            return true;
+            return !$entity->hasId() || $entity->getId() === '';
         }
 
         $deleteThresholdPeriod =
@@ -672,10 +672,15 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
     private function hydrateNoteForAcl(Note $entity, bool $forModify = false): ?Note
     {
         if (
-            !$entity->isPartiallyLoaded() ||
             !$entity->hasId() ||
             $entity->getId() === ''
         ) {
+            return $entity;
+        }
+
+        $isPartial = $entity->isPartiallyLoaded();
+
+        if (!$isPartial && $entity->isNew()) {
             return $entity;
         }
 
@@ -697,7 +702,11 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         }
 
         foreach ($requiredAttrs as $attr) {
-            if (!$entity->hasLoadedAttribute($attr)) {
+            $isMissing = $isPartial
+                ? !$entity->hasLoadedAttribute($attr)
+                : ($entity->hasAttribute($attr) && !$entity->has($attr));
+
+            if ($isMissing) {
                 $loaded = $this->entityManager->getEntityById(Note::ENTITY_TYPE, $entity->getId());
 
                 return $loaded instanceof Note ? $loaded : null;
