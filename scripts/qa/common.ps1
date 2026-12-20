@@ -2312,7 +2312,7 @@ function Invoke-QaSecretRedaction {
         $uriMatchInput = $sanitized
         $sanitized = [regex]::Replace(
             $uriMatchInput,
-            '(?i)(\b[a-z][a-z0-9+.\-]{0,31}://)([^/\s:@\[\]]+)(:)((?>[^\s@?#:]+|:(?!//))+)(@[A-Za-z0-9.\-\[\]]+(?::[0-9]{1,5})?)(?=[/\s"''`,;?#)\]}]|$)',
+            '(?i)(\b[a-z][a-z0-9+.\-]{0,31}://)([^/\s:@\[\]]+)(:)((?>[^\s@?#:]+|:(?!//))+)(@[A-Za-z0-9_.\-\[\]]+(?::[0-9]{1,5})?)(?=[/\s"''`,;?#)\]}]|$)',
             [System.Text.RegularExpressions.MatchEvaluator]{
                 param([System.Text.RegularExpressions.Match]$m)
                 $schemePrefix = $m.Groups[1].Value
@@ -2321,17 +2321,26 @@ function Invoke-QaSecretRedaction {
                 $passOrPortPath = $m.Groups[4].Value
                 $atHost = $m.Groups[5].Value
                 # Skip benign http(s)/ws(s)://host:<validPort 1..65535>/<path>/<emailLocal>@<emailDomain> URLs
-                # (including single-label hosts like crm-core:8080/api/v1/Email/alice@example.com), while
-                # redacting credential URIs with numeric-slash or Base64 '=' passwords (e.g.
-                # https://alice.smith:1234/secretPw@api.internal/v1, https://admin:ab/cd==@127.0.0.1:8081/api).
+                # (including loopback/IPv4 sub-resource URLs such as /api/v1/Email/alice@example.com/attachments),
+                # while redacting credential URIs with numeric-slash, multi-slash, Base64 '=' or underscore-host creds.
                 $isHttpLikeScheme = $schemePrefix -match '^(?i)(?:https?|wss?)://$'
                 $validPortWithSubPath = ($passOrPortPath -match '^([1-9][0-9]{0,4})/([^/\s=]+(?:/[^/\s=]+)+)$') -and ([int]$Matches[1] -le 65535)
                 $atHostHasPort = $atHost -match ':[0-9]{1,5}$'
                 $atHostIsEmailDomain = $atHost -match '^@[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\.[A-Za-z]{2,}$'
+                $isLoopbackOrIpHost = ($userOrHost -ieq 'localhost') -or ($userOrHost -match '^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$')
                 $nextIdx = $m.Index + $m.Length
                 $followedBySlash = ($nextIdx -lt $uriMatchInput.Length) -and ($uriMatchInput[$nextIdx] -eq '/')
-                if ($isHttpLikeScheme -and $validPortWithSubPath -and (-not $atHostHasPort) -and $atHostIsEmailDomain -and (-not $followedBySlash)) {
-                    return $m.Value
+                if ($isHttpLikeScheme -and $validPortWithSubPath -and (-not $atHostHasPort) -and $atHostIsEmailDomain) {
+                    if ($isLoopbackOrIpHost) {
+                        return $m.Value
+                    }
+                    if (-not $followedBySlash) {
+                        $isDottedHost = $userOrHost -match '\.'
+                        $isHyphenHostWithDeepPath = ($userOrHost -match '^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+$') -and ($passOrPortPath -match '^[1-9][0-9]{0,4}/[^/\s=]+/[^/\s=]+/[^/\s=]+')
+                        if ($isDottedHost -or $isHyphenHostWithDeepPath) {
+                            return $m.Value
+                        }
+                    }
                 }
                 return ($schemePrefix + $userOrHost + $colon + $uriSlashRepl + $atHost)
             }
@@ -2654,6 +2663,59 @@ function Protect-QaObjectSecrets {
     if ($InputObject -is [System.Exception] -or $InputObject -is [System.Management.Automation.ErrorRecord]) {
         return Protect-QaSecretText -Text $InputObject.ToString() -Secrets $Secrets
     }
+    $sensitiveKeyPattern = '^(?i)(?:password|dbPassword|adminPassword|token|accessToken|refreshToken|apiKey|secretKey|secret|clientSecret|Authorization|Espo-Authorization(?:-By-Token)?|X-Api-Key)$'
+    $redactSensitiveValue = $null
+    $redactSensitiveValue = {
+        param([string]$KeyName, $Val, [int]$ItemDepth)
+        if ($null -eq $Val) {
+            return $null
+        }
+        if ($ItemDepth -gt $MaxDepth) {
+            return '<REDACTED_MAX_DEPTH>'
+        }
+        if ($Val -is [string]) {
+            if ([string]::IsNullOrEmpty($Val)) {
+                return ''
+            }
+            if ($KeyName -ieq 'Authorization' -and $Val -match '^(?i)(Basic|Bearer)\s+\S') {
+                return ($Matches[1] + ' <REDACTED>')
+            }
+            return '<REDACTED>'
+        }
+        if ($Val -is [byte[]] -or $Val -is [char[]]) {
+            if ($Val.Length -eq 0) {
+                return ,@()
+            }
+            return '<REDACTED>'
+        }
+        if ($Val -is [System.Collections.IDictionary] -or $Val -is [PSCustomObject]) {
+            return Protect-QaObjectSecrets -InputObject $Val -Secrets $Secrets -Depth $ItemDepth -MaxDepth $MaxDepth
+        }
+        if ($Val -is [System.Collections.IEnumerable]) {
+            $redactedList = [System.Collections.Generic.List[object]]::new()
+            foreach ($item in $Val) {
+                $redactedList.Add((& $redactSensitiveValue $KeyName $item ($ItemDepth + 1)))
+            }
+            return ,($redactedList.ToArray())
+        }
+        return '<REDACTED>'
+    }
+    $redactKeyValue = {
+        param([string]$KeyName, $Val)
+        if ($KeyName -match $sensitiveKeyPattern) {
+            $redactedVal = & $redactSensitiveValue $KeyName $Val ($Depth + 1)
+            if ($redactedVal -is [System.Array]) {
+                return ,$redactedVal
+            }
+            return $redactedVal
+        }
+        $normalVal = Protect-QaObjectSecrets -InputObject $Val -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth
+        if ($normalVal -is [System.Array]) {
+            return ,$normalVal
+        }
+        return $normalVal
+    }
+
     if ($InputObject -is [System.Collections.IDictionary]) {
         $cloneDict = [ordered]@{}
         foreach ($key in $InputObject.Keys) {
@@ -2663,7 +2725,8 @@ function Protect-QaObjectSecrets {
             else {
                 Protect-QaObjectSecrets -InputObject $key -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth
             }
-            $cloneDict[$safeKey] = Protect-QaObjectSecrets -InputObject $InputObject[$key] -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth
+            $keyStr = if ($key -is [string]) { $key } else { [string]$key }
+            $cloneDict[$safeKey] = & $redactKeyValue $keyStr $InputObject[$key]
         }
         return $cloneDict
     }
@@ -2677,8 +2740,9 @@ function Protect-QaObjectSecrets {
     if ($InputObject -is [PSCustomObject]) {
         $cloneObj = [ordered]@{}
         foreach ($prop in $InputObject.PSObject.Properties) {
-            $safePropName = Protect-QaSecretText -Text ([string]$prop.Name) -Secrets $Secrets
-            $cloneObj[$safePropName] = Protect-QaObjectSecrets -InputObject $prop.Value -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth
+            $rawPropName = [string]$prop.Name
+            $safePropName = Protect-QaSecretText -Text $rawPropName -Secrets $Secrets
+            $cloneObj[$safePropName] = & $redactKeyValue $rawPropName $prop.Value
         }
         return [PSCustomObject]$cloneObj
     }

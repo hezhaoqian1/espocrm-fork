@@ -3769,6 +3769,7 @@ $saveVcFailureArtifacts = {
             -DbPort $DbPort `
             -DbUser $DbUser `
             -DbPassword $DbPassword `
+            -RedactSecrets $vcRedactSecrets `
             -DumpDatabases $vcDumpDbs `
             -Metadata @{ baseRef = $BaseRef; targetRef = $TargetRef }
         $script:vcArtifactsSaved = $true
