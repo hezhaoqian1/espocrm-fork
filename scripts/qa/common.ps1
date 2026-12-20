@@ -1735,15 +1735,23 @@ function Resolve-QaMariaDbFailureDiagLogs {
 
     $mariaErrPath = ''
     $mariaExtraFiles = [System.Collections.Generic.List[string]]::new()
+    $cutoffUtc = if ($null -ne $AttemptedAtUtc) {
+        $dtVal = [DateTime]$AttemptedAtUtc
+        if ($dtVal.Kind -eq [System.DateTimeKind]::Local) { $dtVal.ToUniversalTime().AddSeconds(-2) } else { $dtVal.AddSeconds(-2) }
+    }
+    else { $null }
     if ($null -ne $MariaDbHandle -and $MariaDbHandle.PSObject.Properties['ErrorLog'] -and -not [string]::IsNullOrWhiteSpace([string]$MariaDbHandle.ErrorLog)) {
         $mariaErrPath = [string]$MariaDbHandle.ErrorLog
+        # Also include fresh non-empty -stderr.log on mid-run crashes (e.g., InnoDB assertions / fatal signals).
+        $midRunStderr = Join-Path $TmpRoot "espocrm-qa-mariadb-$DbPort-stderr.log"
+        if (Test-Path -LiteralPath $midRunStderr -PathType Leaf) {
+            $stderrItem = Get-Item -LiteralPath $midRunStderr -Force -ErrorAction SilentlyContinue
+            if ($null -ne $stderrItem -and $stderrItem.Length -gt 0 -and ($null -eq $cutoffUtc -or $stderrItem.LastWriteTimeUtc -ge $cutoffUtc)) {
+                $mariaExtraFiles.Add($midRunStderr)
+            }
+        }
     }
     elseif ($Attempted) {
-        $cutoffUtc = if ($null -ne $AttemptedAtUtc) {
-            $dtVal = [DateTime]$AttemptedAtUtc
-            if ($dtVal.Kind -eq [System.DateTimeKind]::Local) { $dtVal.ToUniversalTime().AddSeconds(-2) } else { $dtVal.AddSeconds(-2) }
-        }
-        else { $null }
         $fallbackErr = Join-Path $TmpRoot "espocrm-qa-mariadb-$DbPort-error.log"
         if (Test-Path -LiteralPath $fallbackErr -PathType Leaf) {
             $errItem = Get-Item -LiteralPath $fallbackErr -Force -ErrorAction SilentlyContinue
@@ -3537,6 +3545,26 @@ function Save-QaFailureArtifacts {
         [void]$textArtifactExtensions.Add($tExt)
     }
 
+    $removeUnredactedFailClosed = {
+        param([string]$TargetPath)
+        for ($delTry = 0; $delTry -lt 2; $delTry++) {
+            try {
+                if (Test-Path -LiteralPath $TargetPath -PathType Leaf) {
+                    [System.IO.File]::SetAttributes($TargetPath, [System.IO.FileAttributes]::Normal)
+                }
+            }
+            catch {}
+            Remove-Item -LiteralPath $TargetPath -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $TargetPath -PathType Leaf)) {
+                return $true
+            }
+            if ($delTry -eq 0) {
+                Start-Sleep -Milliseconds 50
+            }
+        }
+        return (-not (Test-Path -LiteralPath $TargetPath -PathType Leaf))
+    }
+
     $redactCopiedArtifactFile = {
         param(
             [string]$DestPath,
@@ -3544,15 +3572,15 @@ function Save-QaFailureArtifacts {
         )
 
         if (-not (Test-Path -LiteralPath $DestPath -PathType Leaf)) {
-            return
+            return $false
         }
         $ext = if (-not [string]::IsNullOrEmpty($SourceExtension)) { $SourceExtension } else { [System.IO.Path]::GetExtension($DestPath) }
         if (-not $textArtifactExtensions.Contains($ext)) {
-            return
+            return $true
         }
         $fileInfo = Get-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
         if ($null -eq $fileInfo -or $fileInfo.Length -le 0) {
-            return
+            return $true
         }
         if ($fileInfo.Length -gt $MaxRedactBytes) {
             # Fail-closed on oversized text artifacts: never leave >MaxRedactBytes raw unredacted bytes on disk.
@@ -3635,17 +3663,23 @@ function Save-QaFailureArtifacts {
                     [System.IO.File]::WriteAllText($DestPath, $stubText, [System.Text.UTF8Encoding]::new($false))
                 }
                 $copyWarnings.Add("Truncated and redacted oversized artifact '$DestPath' ($($fileInfo.Length) bytes > $MaxRedactBytes byte limit).")
+                return $true
             }
             catch {
-                Remove-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
-                $copyWarnings.Add("Removed oversized artifact '$DestPath' ($($fileInfo.Length) bytes > $MaxRedactBytes byte limit) after truncation redaction failed: $($_.Exception.Message)")
+                $overDeleted = [bool](& $removeUnredactedFailClosed $DestPath)
+                if ($overDeleted) {
+                    $copyWarnings.Add("Removed oversized artifact '$DestPath' ($($fileInfo.Length) bytes > $MaxRedactBytes byte limit) after truncation redaction failed: $($_.Exception.Message)")
+                }
+                else {
+                    $copyWarnings.Add("CRITICAL: failed to delete unredacted oversized artifact '$DestPath' ($($fileInfo.Length) bytes > $MaxRedactBytes byte limit) after redaction failed: $($_.Exception.Message)")
+                }
+                return $false
             }
-            return
         }
         try {
             $rawContent = [System.IO.File]::ReadAllText($DestPath, [System.Text.Encoding]::UTF8)
             if ([string]::IsNullOrEmpty($rawContent)) {
-                return
+                return $true
             }
             $redactedContent = $null
             if ($ext -ieq '.json') {
@@ -3766,16 +3800,17 @@ function Save-QaFailureArtifacts {
                 }
                 [System.IO.File]::WriteAllText($DestPath, $redactedContent, [System.Text.UTF8Encoding]::new($false))
             }
+            return $true
         }
         catch {
-            $copyWarnings.Add("Failed to redact artifact '$DestPath' (removed unredacted copy fail-closed): $($_.Exception.Message)")
-            try {
-                if (Test-Path -LiteralPath $DestPath -PathType Leaf) {
-                    [System.IO.File]::SetAttributes($DestPath, [System.IO.FileAttributes]::Normal)
-                }
+            $normDeleted = [bool](& $removeUnredactedFailClosed $DestPath)
+            if ($normDeleted) {
+                $copyWarnings.Add("Failed to redact artifact '$DestPath' (removed unredacted copy fail-closed): $($_.Exception.Message)")
             }
-            catch {}
-            Remove-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
+            else {
+                $copyWarnings.Add("CRITICAL: failed to delete unredacted artifact '$DestPath' after redaction failed: $($_.Exception.Message)")
+            }
+            return $false
         }
     }
 
@@ -3810,8 +3845,8 @@ function Save-QaFailureArtifacts {
         try {
             Copy-Item -LiteralPath $SourcePath -Destination $DestPath -Force
             & $normalizeCopiedArtifactAttrs $DestPath
-            & $redactCopiedArtifactFile $DestPath $srcExt
-            if (Test-Path -LiteralPath $DestPath -PathType Leaf) {
+            $redactedOk = [bool](& $redactCopiedArtifactFile $DestPath $srcExt)
+            if ($redactedOk -and (Test-Path -LiteralPath $DestPath -PathType Leaf)) {
                 $collected.Add($RelativeLabel)
             }
             return
@@ -3834,8 +3869,8 @@ function Save-QaFailureArtifacts {
                     $inStream.Dispose()
                 }
                 & $normalizeCopiedArtifactAttrs $DestPath
-                & $redactCopiedArtifactFile $DestPath $srcExt
-                if (Test-Path -LiteralPath $DestPath -PathType Leaf) {
+                $redactedOk = [bool](& $redactCopiedArtifactFile $DestPath $srcExt)
+                if ($redactedOk -and (Test-Path -LiteralPath $DestPath -PathType Leaf)) {
                     $collected.Add($RelativeLabel)
                 }
                 return

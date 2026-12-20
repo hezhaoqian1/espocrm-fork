@@ -608,12 +608,19 @@ function Export-LiveReproGitBlob {
         [string]$PackageRoot = ''
     )
 
+    $normPkgRoot = ''
+    if (-not [string]::IsNullOrWhiteSpace($PackageRoot)) {
+        $normPkgRoot = [System.IO.Path]::GetFullPath($PackageRoot).TrimEnd('\', '/')
+        $normDest = [System.IO.Path]::GetFullPath($DestinationPath).TrimEnd('\', '/')
+        if (-not $normDest.StartsWith($normPkgRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to export git blob outside PackageRoot: destination '$DestinationPath' is outside '$PackageRoot'."
+        }
+    }
     if (Test-Path -LiteralPath $DestinationPath -PathType Container) {
         Remove-QaDirectorySafe -Path $DestinationPath
     }
     $destParent = Split-Path -Parent $DestinationPath
     if (-not [string]::IsNullOrWhiteSpace($destParent)) {
-        $normPkgRoot = if (-not [string]::IsNullOrWhiteSpace($PackageRoot)) { [System.IO.Path]::GetFullPath($PackageRoot).TrimEnd('\', '/') } else { '' }
         $cursor = [System.IO.Path]::GetFullPath($destParent).TrimEnd('\', '/')
         while (-not [string]::IsNullOrWhiteSpace($cursor)) {
             if (-not [string]::IsNullOrWhiteSpace($normPkgRoot)) {
@@ -628,6 +635,13 @@ function Export-LiveReproGitBlob {
                 break
             }
             if (Test-Path -LiteralPath $cursor -PathType Leaf) {
+                try {
+                    $cAttrs = [System.IO.File]::GetAttributes($cursor)
+                    if (($cAttrs -band ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System)) -ne 0) {
+                        [System.IO.File]::SetAttributes($cursor, [System.IO.FileAttributes]::Normal)
+                    }
+                }
+                catch {}
                 Remove-Item -LiteralPath $cursor -Force -ErrorAction Stop
                 break
             }
