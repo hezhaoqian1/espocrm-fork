@@ -96,7 +96,10 @@ $knownBugIds = @(
     'BUG-61-optimistic-conflict-and-import-float-like-acl-bypass',
     'BUG-62-reminder-saver-duplicate-and-custom-wipe',
     'BUG-63-opportunity-reports-field-read-and-team-acl-bypass',
-    'BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass'
+    'BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass',
+    'BUG-65-meeting-invitation-ics-acl-leak-and-status-wipe',
+    'BUG-66-compose-address-list-parent-link-and-name-acl-bypass',
+    'BUG-67-user-team-position-allowlist-and-dangling-default-team-bypass'
 )
 
 $knownBugSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)

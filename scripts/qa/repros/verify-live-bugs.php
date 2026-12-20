@@ -91,6 +91,7 @@ use Espo\Core\Job\JobSchedulerFactory;
 use Espo\Core\Job\QueueName;
 use Espo\Core\Job\QueueUtil;
 use Espo\Core\Mail\Exceptions\NoSmtp;
+use Espo\Core\Mail\Exceptions\SendingError;
 use Espo\Core\Mail\Sender\TransportPreparator;
 use Espo\Core\Mail\Sender\TransportPreparatorFactory;
 use Espo\Core\Mail\SmtpParams;
@@ -175,6 +176,7 @@ use Espo\Entities\ScheduledJob;
 use Espo\Entities\Team;
 use Espo\Entities\Template;
 use Espo\Entities\TwoFactorCode;
+use Espo\Entities\UniqueId;
 use Espo\Entities\User;
 use Espo\Entities\UserData;
 use Espo\Entities\Webhook;
@@ -204,6 +206,7 @@ use Espo\Modules\Crm\Entities\Task;
 use Espo\Modules\Crm\Jobs\ProcessMassEmail;
 use Espo\Modules\Crm\Jobs\SendEmailReminders;
 use Espo\Modules\Crm\Jobs\SubmitPopupReminders;
+use Espo\Modules\Crm\Tools\Activities\Api\GetComposeAddressList;
 use Espo\Modules\Crm\Tools\Activities\PopupNotificationsProvider;
 use Espo\Modules\Crm\Tools\Activities\Upcoming\Params as UpcomingParams;
 use Espo\Modules\Crm\Tools\Activities\UpcomingService;
@@ -213,6 +216,8 @@ use Espo\Modules\Crm\Tools\Lead\Convert\Params as LeadConvertParams;
 use Espo\Modules\Crm\Tools\Lead\Convert\Values as LeadConvertValues;
 use Espo\Modules\Crm\Tools\Lead\ConvertService as LeadConvertService;
 use Espo\Modules\Crm\Tools\MassEmail\QueueCreator as MassEmailQueueCreator;
+use Espo\Modules\Crm\Tools\Meeting\Invitation\Invitee as MeetingInvitee;
+use Espo\Modules\Crm\Tools\Meeting\InvitationService as MeetingInvitationService;
 use Espo\Modules\Crm\Tools\Meeting\Service as MeetingService;
 use Espo\Modules\Crm\Tools\Opportunity\Report\ByLeadSource as OpportunityReportByLeadSource;
 use Espo\Modules\Crm\Tools\Opportunity\Report\ByStage as OpportunityReportByStage;
@@ -283,6 +288,7 @@ use Espo\Tools\Stream\Jobs\ControlFollowers;
 use Espo\Tools\Stream\RecordService as StreamRecordService;
 use Espo\Tools\Stream\Service as StreamService;
 use Espo\Tools\Stream\UserRecordService as UserStreamRecordService;
+use Espo\Tools\User\Api\PutTeamUserPosition;
 use Espo\Tools\UserSecurity\Password\Jobs\SendAccessInfo;
 use Espo\Tools\UserSecurity\Password\RecoveryService as PasswordRecoveryService;
 use Espo\Tools\UserSecurity\Password\Service as PasswordService;
@@ -302,6 +308,7 @@ use Psr\Http\Message\ResponseInterface;
 use Slim\Psr7\Factory\ServerRequestFactory;
 use Slim\Psr7\Response;
 use Symfony\Component\Mailer\Envelope;
+use Symfony\Component\Mailer\Exception\TransportException;
 use Symfony\Component\Mailer\SentMessage;
 use Symfony\Component\Mailer\Transport\TransportInterface;
 use Symfony\Component\Mime\Address;
@@ -309,7 +316,7 @@ use Symfony\Component\Mime\Email as SymfonyMimeEmail;
 use Symfony\Component\Mime\RawMessage;
 
 /**
- * Self-contained real-MariaDB reproduction suite for the 64 confirmed live HEAD bugs.
+ * Self-contained real-MariaDB reproduction suite for the 67 confirmed live HEAD bugs.
  *
  * Boots an isolated installed EspoCRM copy via the real Installer lifecycle against
  * a fresh MariaDB schema, creates real database entities, invokes real EspoCRM
@@ -385,6 +392,9 @@ const BUG_61_ID = 'BUG-61-optimistic-conflict-and-import-float-like-acl-bypass';
 const BUG_62_ID = 'BUG-62-reminder-saver-duplicate-and-custom-wipe';
 const BUG_63_ID = 'BUG-63-opportunity-reports-field-read-and-team-acl-bypass';
 const BUG_64_ID = 'BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass';
+const BUG_65_ID = 'BUG-65-meeting-invitation-ics-acl-leak-and-status-wipe';
+const BUG_66_ID = 'BUG-66-compose-address-list-parent-link-and-name-acl-bypass';
+const BUG_67_ID = 'BUG-67-user-team-position-allowlist-and-dangling-default-team-bypass';
 
 const ALL_BUG_IDS = [
     BUG_01_ID,
@@ -451,6 +461,9 @@ const ALL_BUG_IDS = [
     BUG_62_ID,
     BUG_63_ID,
     BUG_64_ID,
+    BUG_65_ID,
+    BUG_66_ID,
+    BUG_67_ID,
 ];
 
 const BUG_SOURCE_FILES = [
@@ -633,6 +646,16 @@ const BUG_SOURCE_FILES = [
         . 'application/Espo/Modules/Crm/Tools/Opportunity/Report/SalesByMonth.php:59-102; '
         . 'application/Espo/Modules/Crm/Tools/Opportunity/Report/SalesPipeline.php:60-139',
     BUG_64_ID => 'application/Espo/Modules/Crm/Tools/TargetList/RecordService.php:60-119',
+    BUG_65_ID => 'application/Espo/Modules/Crm/Business/Event/Invitations.php:111-161,201-256,296-346; '
+        . 'application/Espo/Modules/Crm/Tools/Meeting/InvitationService.php:80-120; '
+        . 'application/Espo/Modules/Crm/Tools/Meeting/Invitation/Sender.php:106-195,245-286',
+    BUG_66_ID => 'application/Espo/Modules/Crm/Tools/Activities/Api/GetComposeAddressList.php:55-89; '
+        . 'application/Espo/Modules/Crm/Tools/Activities/ComposeEmailService.php:56-98; '
+        . 'application/Espo/Tools/Email/EmailAddressEntityPair.php:56-68',
+    BUG_67_ID => 'application/Espo/Tools/User/Api/PutTeamUserPosition.php:54-90; '
+        . 'application/Espo/Services/User.php:130-165; '
+        . 'application/Espo/Classes/FieldValidators/User/DefaultTeam/IsUserTeam.php:40-54; '
+        . 'application/Espo/Resources/metadata/entityDefs/User.json:314-320',
 ];
 
 /**
@@ -1225,6 +1248,7 @@ function reproRunJobCapturingLoggedException(Application $app, JobEntity $job): 
  * TransportInterface layer via TransportPreparatorFactory, allowing 100% real EspoCRM
  * EmailSender, Sender, SendService, SendingProcessor, and Password\Service logic to run.
  *
+ * @param ?callable(RawMessage): bool $shouldFail
  * @return array{
  *   params: ApplicationParams,
  *   getDeliveries: callable(): list<array{
@@ -1232,26 +1256,39 @@ function reproRunJobCapturingLoggedException(Application $app, JobEntity $job): 
  *     from: list<string>,
  *     subject: string,
  *     htmlBody: string,
- *     textBody: string
+ *     textBody: string,
+ *     attachments: list<array{filename: string, contentType: string, body: string}>
  *   }>
  * }
  */
-function reproCreateSmtpCapture(ApplicationParams $baseParams): array
+function reproCreateSmtpCapture(ApplicationParams $baseParams, ?callable $shouldFail = null): array
 {
-    $transport = new class () implements TransportInterface {
+    $failClosure = $shouldFail !== null ? \Closure::fromCallable($shouldFail) : null;
+
+    $transport = new class ($failClosure) implements TransportInterface {
         /**
          * @var list<array{
          *   to: list<string>,
          *   from: list<string>,
          *   subject: string,
          *   htmlBody: string,
-         *   textBody: string
+         *   textBody: string,
+         *   attachments: list<array{filename: string, contentType: string, body: string}>
          * }>
          */
         public array $deliveries = [];
 
+        /**
+         * @param ?(\Closure(RawMessage): bool) $shouldFail
+         */
+        public function __construct(private ?\Closure $shouldFail = null) {}
+
         public function send(RawMessage $message, ?Envelope $envelope = null): ?SentMessage
         {
+            if ($this->shouldFail !== null && ($this->shouldFail)($message)) {
+                throw new TransportException('Simulated QA SMTP transport failure.');
+            }
+
             if ($message instanceof SymfonyMimeEmail) {
                 $to = array_values(array_map(
                     static fn (Address $addr): string => strtolower($addr->getAddress()),
@@ -1269,6 +1306,15 @@ function reproCreateSmtpCapture(ApplicationParams $baseParams): array
                 $textBody = is_string($rawText)
                     ? $rawText
                     : (is_resource($rawText) ? (string) stream_get_contents($rawText) : '');
+                /** @var list<array{filename: string, contentType: string, body: string}> $attachments */
+                $attachments = [];
+                foreach ($message->getAttachments() as $part) {
+                    $attachments[] = [
+                        'filename' => (string) ($part->getFilename() ?? ''),
+                        'contentType' => $part->getMediaType() . '/' . $part->getMediaSubtype(),
+                        'body' => $part->getBody(),
+                    ];
+                }
 
                 $this->deliveries[] = [
                     'to' => $to,
@@ -1276,6 +1322,7 @@ function reproCreateSmtpCapture(ApplicationParams $baseParams): array
                     'subject' => (string) ($message->getSubject() ?? ''),
                     'htmlBody' => $htmlBody,
                     'textBody' => $textBody,
+                    'attachments' => $attachments,
                 ];
             } else {
                 $this->deliveries[] = [
@@ -1284,6 +1331,7 @@ function reproCreateSmtpCapture(ApplicationParams $baseParams): array
                     'subject' => '',
                     'htmlBody' => '',
                     'textBody' => $message->toString(),
+                    'attachments' => [],
                 ];
             }
 
@@ -1534,6 +1582,7 @@ function reproSweepableDomainEntityTypes(): array
         ExternalAccount::ENTITY_TYPE,
         Integration::ENTITY_TYPE,
         TwoFactorCode::ENTITY_TYPE,
+        UniqueId::ENTITY_TYPE,
         PasswordChangeRequest::ENTITY_TYPE,
         JobEntity::ENTITY_TYPE,
         Attachment::ENTITY_TYPE,
@@ -12284,6 +12333,18 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
     $secretNoteParentAfter = (string) ($stmtNoteParent->fetchColumn() ?: '');
     $secretEmailNoteReparented = $secretNoteParentAfter === $targetNoteAcc->getId();
 
+    $stmtSrcDel = $pdo->prepare('SELECT deleted FROM account WHERE id = ?');
+    $isSourceDeleted = static function (string $accId) use ($stmtSrcDel): bool {
+        $stmtSrcDel->execute([$accId]);
+        $val = $stmtSrcDel->fetchColumn();
+
+        return $val === false || (int) $val !== 0;
+    };
+    $portalSourceDeleted = $isSourceDeleted($sourcePortalAcc->getId());
+    $teamSourceDeleted = $isSourceDeleted($sourceTeamAcc->getId());
+    $oppSourceDeleted = $isSourceDeleted($sourceOppAcc->getId());
+    $noteSourceDeleted = $isSourceDeleted($sourceNoteAcc->getId());
+
     // Reload portalUserA & clear ACL cache to prove real cross-tenant Portal read escalation.
     $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($portalUserA);
     /** @var ?User $reloadedPortalUserA */
@@ -12301,7 +12362,15 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
         || $portalCanReadTargetCaseAfter
         || $adminTeamLinkedToTarget
         || $secretOppReparentedToTarget
-        || $secretEmailNoteReparented;
+        || $secretEmailNoteReparented
+        || !$portalMergeForbidden
+        || !$teamMergeForbidden
+        || !$oppMergeForbidden
+        || !$noteMergeForbidden
+        || $portalSourceDeleted
+        || $teamSourceDeleted
+        || $oppSourceDeleted
+        || $noteSourceDeleted;
 
     if (!$sanityOk) {
         $status = 'ERROR';
@@ -12315,13 +12384,14 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
         'bugId' => BUG_32_ID,
         'status' => $status,
         'expected' => 'Clean Account merge transfers authorized Contact (positive control), while 4 independent '
-            . 'merges must NOT link Source Portal User to Target Account (cross-tenant read), attach edit=no '
-            . 'AdminTeam, reparent unreadable Opportunity, or bulk-reparent unreadable EmailReceived Note.',
+            . 'merges must throw Forbidden without soft-deleting source Accounts and must NOT link Source Portal User '
+            . 'to Target Account (cross-tenant read), attach edit=no AdminTeam, reparent unreadable Opportunity, '
+            . 'or bulk-reparent unreadable EmailReceived Note.',
         'actual' => sprintf(
             'sanityOk=%s (cleanMerge=%s, portalReadBefore=%s, canReadOpp=%s, canEditTeams=%s, canReadEmailNote=%s); '
-            . 'pair1Portal[forb=%s, linked=%s, crossCaseRead=%s], '
-            . 'pair2Team[forb=%s, linked=%s], pair3Opp[forb=%s, reparented=%s], '
-            . 'pair4Note[forb=%s, emailNoteReparented=%s].',
+            . 'pair1Portal[forb=%s, srcDel=%s, linked=%s, crossCaseRead=%s], '
+            . 'pair2Team[forb=%s, srcDel=%s, linked=%s], pair3Opp[forb=%s, srcDel=%s, reparented=%s], '
+            . 'pair4Note[forb=%s, srcDel=%s, emailNoteReparented=%s].',
             $sanityOk ? 'YES' : 'NO',
             $cleanMergeOk ? 'YES' : 'NO',
             $portalCanReadTargetCaseBefore ? 'YES' : 'NO',
@@ -12329,13 +12399,17 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
             $lowCanEditAccountTeams ? 'YES' : 'NO',
             $lowCanReadSecretEmailNote ? 'YES' : 'NO',
             $portalMergeForbidden ? 'YES' : 'NO',
+            $portalSourceDeleted ? 'YES' : 'NO',
             $portalLinkedToTarget ? 'YES' : 'NO',
             $portalCanReadTargetCaseAfter ? 'YES' : 'NO',
             $teamMergeForbidden ? 'YES' : 'NO',
+            $teamSourceDeleted ? 'YES' : 'NO',
             $adminTeamLinkedToTarget ? 'YES' : 'NO',
             $oppMergeForbidden ? 'YES' : 'NO',
+            $oppSourceDeleted ? 'YES' : 'NO',
             $secretOppReparentedToTarget ? 'YES' : 'NO',
             $noteMergeForbidden ? 'YES' : 'NO',
+            $noteSourceDeleted ? 'YES' : 'NO',
             $secretEmailNoteReparented ? 'YES' : 'NO',
         ),
         'evidence' => [
@@ -12349,6 +12423,10 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
             'teamMergeForbidden' => $teamMergeForbidden,
             'oppMergeForbidden' => $oppMergeForbidden,
             'noteMergeForbidden' => $noteMergeForbidden,
+            'portalSourceDeleted' => $portalSourceDeleted,
+            'teamSourceDeleted' => $teamSourceDeleted,
+            'oppSourceDeleted' => $oppSourceDeleted,
+            'noteSourceDeleted' => $noteSourceDeleted,
             'portalLinkedToTarget' => $portalLinkedToTarget,
             'portalCanReadTargetCaseAfter' => $portalCanReadTargetCaseAfter,
             'adminTeamLinkedToTarget' => $adminTeamLinkedToTarget,
@@ -19890,6 +19968,7 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
     $regularAdminUserName = 'repro_bug50_admin';
     $regularUserName = 'repro_bug50_regular';
     $targetUserName = 'repro_bug50_target';
+    $superTeamRegMemberName = 'repro_bug50_superteam_reg';
 
     /** @var EntityManager $em */
     $em = $setupApp->getContainer()->getByClass(EntityManager::class);
@@ -19903,6 +19982,7 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
     $regularAdminId = null;
     $regularUserId = null;
     $targetUserId = null;
+    $superTeamRegMemberId = null;
     $targetTeamId = null;
     $superTeamId = null;
     $tplMassDelId = null;
@@ -19941,6 +20021,7 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
     $b2SuperDeployOverwrote = false;
     $b2TeamSuperDeployThrewForbidden = false;
     $b2TeamSuperDeployOverwrote = false;
+    $b2TeamRegMemberControlOk = false;
 
     $readDashboardTabName = static function (string $userId) use ($em): ?string {
         $prefQ = $em->getQueryBuilder()
@@ -20035,6 +20116,9 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
         $targetUser = reproCreateRegularUserWithRole($setupApp, $targetUserName, $password, []);
         $targetUserId = $targetUser->getId();
 
+        $superTeamRegMember = reproCreateRegularUserWithRole($setupApp, $superTeamRegMemberName, $password, []);
+        $superTeamRegMemberId = $superTeamRegMember->getId();
+
         /** @var Team $targetTeam */
         $targetTeam = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'BUG50 Target Team']);
         $targetTeamId = $targetTeam->getId();
@@ -20044,9 +20128,11 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
         $superTeam = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'BUG50 SuperAdmin Team']);
         $superTeamId = $superTeam->getId();
         $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($superAdmin, 'teams')->relateById($superTeamId);
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($superTeamRegMember, 'teams')->relateById($superTeamId);
 
         $resetDashboardLayout($targetUserId);
         $resetDashboardLayout($superAdminId);
+        $resetDashboardLayout($superTeamRegMemberId);
 
         $tplMassDel = $em->createEntity(DashboardTemplate::ENTITY_TYPE, [
             'name' => 'BUG50 Tpl MassDel',
@@ -20112,7 +20198,8 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
             && !$scopedAcl->checkAdmin()
             && $scopedAcl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ)
             && $readDashboardTabName($targetUserId) === 'Original'
-            && $readDashboardTabName($superAdminId) === 'Original';
+            && $readDashboardTabName($superAdminId) === 'Original'
+            && $readDashboardTabName($superTeamRegMemberId) === 'Original';
 
         // Boot full unrestricted regular admin app & regular non-admin app.
         $fullAdminApp = reproBootAuthenticatedApp($applicationParams, $regularAdminUserName, $password);
@@ -20366,15 +20453,20 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
             $resetDashboardLayout($superAdminId);
         }
 
-        // For team deployment, either rejecting with Forbidden OR silently skipping SuperAdmin members while preserving
-        // SuperAdmin's Preferences.dashboardLayout intact is valid security enforcement.
+        // For team deployment on a mixed team (SuperAdmin + regular member), valid enforcement either
+        // rejects with Forbidden (leaving both untouched) OR silently skips SuperAdmin while deploying
+        // cleanly to the regular member (preventing a broken silent no-op from reporting false FIXED).
         try {
             $fullAdminDeployCtrl->postActionDeployToTeam($makeDeployTeamRequest($tplDeployId, $superTeamId));
         } catch (Forbidden) {
             $b2TeamSuperDeployThrewForbidden = true;
         }
         $b2TeamTabAfter = $readDashboardTabName($superAdminId);
+        $b2TeamRegTabAfter = $readDashboardTabName($superTeamRegMemberId);
         $b2TeamSuperDeployOverwrote = $b2TeamTabAfter !== 'Original';
+        $b2TeamRegMemberControlOk = $b2TeamSuperDeployThrewForbidden
+            ? ($b2TeamRegTabAfter === 'Original')
+            : ($b2TeamRegTabAfter === 'Hijacked');
     } finally {
         reproRunCleanupSteps(
             static function () use ($em, $targetTeamId, $superTeamId): void {
@@ -20447,8 +20539,8 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
                     $em->removeEntity($oauthClient);
                 }
             },
-            static function () use ($em, $superAdminId, $regularAdminId, $regularUserId, $targetUserId): void {
-                foreach ([$superAdminId, $regularAdminId, $regularUserId, $targetUserId] as $uid) {
+            static function () use ($em, $superAdminId, $regularAdminId, $regularUserId, $targetUserId, $superTeamRegMemberId): void {
+                foreach ([$superAdminId, $regularAdminId, $regularUserId, $targetUserId, $superTeamRegMemberId] as $uid) {
                     if ($uid === null) {
                         continue;
                     }
@@ -20465,8 +20557,8 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
                     }
                 }
             },
-            static function () use ($em, $regularUserName, $targetUserName): void {
-                foreach ([$regularUserName . '_role', $targetUserName . '_role'] as $roleName) {
+            static function () use ($em, $regularUserName, $targetUserName, $superTeamRegMemberName): void {
+                foreach ([$regularUserName . '_role', $targetUserName . '_role', $superTeamRegMemberName . '_role'] as $roleName) {
                     $r = $em->getRDBRepositoryByClass(Role::class)
                         ->where(['name' => $roleName])
                         ->findOne();
@@ -20485,7 +20577,8 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
         && $posCtrlDeployOk
         && $posCtrlDeployTeamOk
         && $posCtrlMassDelOk
-        && $ctrlScopedContrastOk;
+        && $ctrlScopedContrastOk
+        && $b2TeamRegMemberControlOk;
 
     $anyReproduced = $a1MassDelDeleted
         || $a2ExportLeaked
@@ -20562,6 +20655,7 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
             'b2SuperDeployOverwrote' => $b2SuperDeployOverwrote,
             'b2TeamSuperDeployThrewForbidden' => $b2TeamSuperDeployThrewForbidden,
             'b2TeamSuperDeployOverwrote' => $b2TeamSuperDeployOverwrote,
+            'b2TeamRegMemberControlOk' => $b2TeamRegMemberControlOk,
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -28343,6 +28437,11 @@ function runBug63OpportunityReportsFieldReadAndTeamAclBypass(
     ]);
     $secretTeamId = $secretTeam->getId();
 
+    $ownTeam = $em->createEntity(Team::ENTITY_TYPE, [
+        'name' => 'BUG63 Own Team',
+    ]);
+    $ownTeamId = $ownTeam->getId();
+
     $em->createEntity(Opportunity::ENTITY_TYPE, [
         'name' => 'BUG63 Open Deal',
         'stage' => 'Proposal',
@@ -28365,6 +28464,18 @@ function runBug63OpportunityReportsFieldReadAndTeamAclBypass(
         'amountCurrency' => $defaultCurrency,
         'closeDate' => $firstOfMonth,
         'teamsIds' => [$secretTeamId],
+    ]);
+
+    $em->createEntity(Opportunity::ENTITY_TYPE, [
+        'name' => 'BUG63 Own Team Deal',
+        'stage' => 'Prospecting',
+        'lastStage' => 'Prospecting',
+        'probability' => 10,
+        'leadSource' => 'Email',
+        'amount' => 2000,
+        'amountCurrency' => $defaultCurrency,
+        'closeDate' => $firstOfMonth,
+        'teamsIds' => [$ownTeamId],
     ]);
 
     $readFloatProp = static function (stdClass $obj, string $key): float {
@@ -28432,6 +28543,23 @@ function runBug63OpportunityReportsFieldReadAndTeamAclBypass(
         && abs($readPipelineStage($posPipeLast, 'Negotiation') - 6000.0) < 0.01;
 
     $atkUser = reproCreateRegularUserWithRole($setupApp, 'repro_bug63_atk', $pw, $fullRoleData);
+    $em->getRelation($atkUser, 'teams')->relate($ownTeam);
+    $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($atkUser);
+
+    // Positive control: Team read=team user querying their OWN team ($ownTeamId) succeeds cleanly.
+    $ownTeamRoleData = [
+        Opportunity::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        Team::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_TEAM],
+    ];
+    reproUpdateUserRoleData($setupApp, $atkUser, 'repro_bug63_atk', $ownTeamRoleData, [Role::FIELD_FIELD_DATA => (object) []]);
+    $ownTeamPosApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug63_atk', $pw);
+    try {
+        $posOwnTeamPipe = $ownTeamPosApp->getInjectableFactory()->create(OpportunityReportSalesPipeline::class)->run($range, false, $ownTeamId);
+        $posOwnTeamOk = abs($readPipelineStage($posOwnTeamPipe, 'Prospecting') - 2000.0) < 0.01;
+    } catch (Throwable) {
+        $posOwnTeamOk = false;
+    }
+    $posOk = $posOk && $posOwnTeamOk;
 
     /**
      * @param array<string, mixed> $roleData
@@ -28501,9 +28629,27 @@ function runBug63OpportunityReportsFieldReadAndTeamAclBypass(
             ),
             2000.0,
         ),
+        'v1d_leadStage' => $runAttackVector(
+            $fullRoleData,
+            $denyOppField('stage'),
+            static fn (Application $a): float => $readFloatProp(
+                $a->getInjectableFactory()->create(OpportunityReportByLeadSource::class)->run($range),
+                'Web Site',
+            ),
+            2000.0,
+        ),
         'v2_stage' => $runAttackVector(
             $fullRoleData,
             $denyOppField('stage'),
+            static fn (Application $a): float => $readFloatProp(
+                $a->getInjectableFactory()->create(OpportunityReportByStage::class)->run($range),
+                'Proposal',
+            ),
+            4000.0,
+        ),
+        'v2b_stageCloseDate' => $runAttackVector(
+            $fullRoleData,
+            $denyOppField('closeDate'),
             static fn (Application $a): float => $readFloatProp(
                 $a->getInjectableFactory()->create(OpportunityReportByStage::class)->run($range),
                 'Proposal',
@@ -28554,6 +28700,33 @@ function runBug63OpportunityReportsFieldReadAndTeamAclBypass(
             $denyOppField('teams'),
             static fn (Application $a): float => $readPipelineStage(
                 $a->getInjectableFactory()->create(OpportunityReportSalesPipeline::class)->run($range, false, $secretTeamId),
+                'Proposal',
+            ),
+            4000.0,
+        ),
+        'v4d_pipeCrossTeam' => $runAttackVector(
+            $ownTeamRoleData,
+            [],
+            static fn (Application $a): float => $readPipelineStage(
+                $a->getInjectableFactory()->create(OpportunityReportSalesPipeline::class)->run($range, false, $secretTeamId),
+                'Proposal',
+            ),
+            4000.0,
+        ),
+        'v4e_pipeStage' => $runAttackVector(
+            $fullRoleData,
+            $denyOppField('stage'),
+            static fn (Application $a): float => $readPipelineStage(
+                $a->getInjectableFactory()->create(OpportunityReportSalesPipeline::class)->run($range, false, null),
+                'Proposal',
+            ),
+            4000.0,
+        ),
+        'v4f_pipeCloseDate' => $runAttackVector(
+            $fullRoleData,
+            $denyOppField('closeDate'),
+            static fn (Application $a): float => $readPipelineStage(
+                $a->getInjectableFactory()->create(OpportunityReportSalesPipeline::class)->run($range, false, null),
                 'Proposal',
             ),
             4000.0,
@@ -28807,6 +28980,949 @@ function runBug64TargetListUnlinkAllForeignScopeAndRecordAclBypass(
             'v1' => ['forbidden' => $v1Forbidden, 'remaining' => $v1Remaining],
             'v2' => ['forbidden' => $v2Forbidden, 'ownRem' => $v2OwnRem, 'victimRem' => $v2VictimRem],
             'v3' => ['forbidden' => $v3Forbidden, 'teamARem' => $v3TeamARem, 'teamBRem' => $v3TeamBRem],
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * Pure outcome evaluator for BUG-65 (Meeting/Call invitation ICS ACL leak, empty targets broadcast,
+ * and premature attendee status wipe on SMTP failure / cancellation).
+ */
+function reproEvaluateBug65Outcome(
+    bool $posOk,
+    bool $v1aDescLeaked,
+    bool $v1bContactLeaked,
+    bool $v2EmptyTargetsSent,
+    bool $v2EmptyTargetsWipedStatus,
+    bool $v3aSmtpFailWipedStatus,
+    bool $v3bCancelWipedStatus,
+): string {
+    if (!$posOk) {
+        return 'ERROR';
+    }
+    if (
+        $v1aDescLeaked
+        || $v1bContactLeaked
+        || $v2EmptyTargetsSent
+        || $v2EmptyTargetsWipedStatus
+        || $v3aSmtpFailWipedStatus
+        || $v3bCancelWipedStatus
+    ) {
+        return 'REPRODUCED';
+    }
+
+    return 'FIXED';
+}
+
+/**
+ * BUG-65: Modules\Crm\Business\Event\Invitations & Tools\Meeting\Invitation\Sender:
+ *   - V1a/V1b: .ics attachment embeds raw Meeting.description and all Contact attendees without
+ *     checking the recipient User's field-level (`Meeting.description read=no`) or entity-level
+ *     (`Contact=false`) read ACL.
+ *   - V2: `$targets = []` is falsy in `if ($targets)` yet non-null (`$targets === null` is false),
+ *     causing `Sender::getRecipients()` to broadcast to ALL attendees (ignoring `status='Accepted'`)
+ *     and wipe every attendee's acceptance status to `'None'`.
+ *   - V3a/V3b: `Sender::sendInternal()` resets pivot `status => 'None'` BEFORE sending mail and
+ *     even during `sendCancellation()`, wiping `'Accepted'` status on SMTP `SendingError` (V3a)
+ *     and on cancellation (V3b).
+ *
+ * @return array<string, mixed>
+ */
+function runBug65MeetingInvitationIcsAclLeakAndStatusWipe(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_65_ID];
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    $pdo = $em->getPDO();
+    $pw = 'QaBug65Pass123!';
+
+    $smtpControl = (object) ['fail' => false];
+    $smtpCapture = reproCreateSmtpCapture(
+        $applicationParams,
+        static fn (RawMessage $msg): bool => (bool) $smtpControl->fail,
+    );
+    $getDeliveries = $smtpCapture['getDeliveries'];
+
+    $extractIcsBody = static function (array $deliveries, string $recipientEmail): string {
+        $needle = strtolower($recipientEmail);
+        $buf = '';
+        foreach ($deliveries as $d) {
+            if (!is_array($d)) {
+                continue;
+            }
+            $toList = $d['to'] ?? [];
+            if (!is_array($toList) || !in_array($needle, $toList, true)) {
+                continue;
+            }
+            $atts = $d['attachments'] ?? [];
+            if (!is_array($atts)) {
+                continue;
+            }
+            foreach ($atts as $att) {
+                if (!is_array($att)) {
+                    continue;
+                }
+                $ct = strtolower((string) ($att['contentType'] ?? ''));
+                $fn = strtolower((string) ($att['filename'] ?? ''));
+                if (str_contains($ct, 'calendar') || str_ends_with($fn, '.ics')) {
+                    $buf .= "\n" . (string) ($att['body'] ?? '');
+                }
+            }
+        }
+        $unfolded = preg_replace('/\r?\n[ \t]/', '', $buf);
+
+        return is_string($unfolded) ? $unfolded : $buf;
+    };
+
+    $readUserPivotStatus = static function (string $meetingId, string $userId) use ($pdo): string {
+        $st = $pdo->prepare('SELECT status FROM meeting_user WHERE meeting_id = ? AND user_id = ? AND deleted = 0');
+        $st->execute([$meetingId, $userId]);
+
+        return (string) ($st->fetchColumn() ?: '');
+    };
+
+    $readContactPivotStatus = static function (string $meetingId, string $contactId) use ($pdo): string {
+        $st = $pdo->prepare('SELECT status FROM contact_meeting WHERE meeting_id = ? AND contact_id = ? AND deleted = 0');
+        $st->execute([$meetingId, $contactId]);
+
+        return (string) ($st->fetchColumn() ?: '');
+    };
+
+    $restoreSmtp = null;
+    $posOk = false;
+    $v1aDescLeaked = false;
+    $v1bContactLeaked = false;
+    $v2EmptyTargetsSent = false;
+    $v2EmptyTargetsWipedStatus = false;
+    $v3aSmtpFailWipedStatus = false;
+    $v3bCancelWipedStatus = false;
+    $posIcsOk = false;
+    $posPreAcceptedOk = false;
+    $posStatusResetOk = false;
+    $v1SanityOk = false;
+    $v1DeliveredOk = false;
+    $v2PreStatusOk = false;
+    $v3aPreStatusOk = false;
+    $v3aZeroDelivered = false;
+    $v3bPreStatusOk = false;
+    $v3bDeliveredOk = false;
+
+    try {
+        $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'qa-bug65-sys@example.test', [
+            'eventInvitationForceSystemSmtp' => true,
+        ]);
+
+        $organizer = reproCreateRegularUserWithRole($setupApp, 'repro_bug65_org', $pw, [
+            Meeting::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_EDIT => Table::LEVEL_ALL,
+            ],
+            Contact::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            User::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        ]);
+        $organizer->set('emailAddress', 'org65@example.test');
+        $em->saveEntity($organizer);
+
+        $posUser = reproCreateRegularUserWithRole($setupApp, 'repro_bug65_pos', $pw, [
+            Meeting::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            Contact::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            User::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        ]);
+        $posUser->set('emailAddress', 'pos65@example.test');
+        $em->saveEntity($posUser);
+
+        $restrictedUser = reproCreateRegularUserWithRole(
+            $setupApp,
+            'repro_bug65_recv',
+            $pw,
+            [
+                Meeting::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                Contact::ENTITY_TYPE => false,
+                User::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            ],
+            [
+                Role::FIELD_FIELD_DATA => (object) [
+                    Meeting::ENTITY_TYPE => (object) [
+                        'description' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+        $restrictedUser->set('emailAddress', 'recv65@example.test');
+        $em->saveEntity($restrictedUser);
+
+        $secretContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Secret65',
+            'lastName' => 'VipClient',
+            'emailAddress' => 'vip65@secret.test',
+        ]);
+
+        // Verify restricted user genuinely cannot read Meeting.description or Contact.
+        $recvApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug65_recv', $pw);
+        /** @var Acl $recvAcl */
+        $recvAcl = $recvApp->getContainer()->getByClass(Acl::class);
+        $v1SanityOk = !$recvAcl->checkField(Meeting::ENTITY_TYPE, 'description', Table::ACTION_READ)
+            && !$recvAcl->checkEntityRead($secretContact);
+
+        $orgApp = reproBootAuthenticatedApp($smtpCapture['params'], 'repro_bug65_org', $pw);
+        /** @var MeetingInvitationService $invSvc */
+        $invSvc = $orgApp->getInjectableFactory()->create(MeetingInvitationService::class);
+
+        // Positive Control: authorized user receives .ics containing Meeting.description and Contact attendee,
+        // and successful targeted re-invitation still resets pre-existing Accepted status back to None.
+        $posMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => 'BUG65 Pos Meeting',
+            'description' => 'POS65_DESC_MARKER',
+            'status' => Meeting::STATUS_PLANNED,
+            'dateStart' => '2030-05-01 10:00:00',
+            'dateEnd' => '2030-05-01 11:00:00',
+            'assignedUserId' => $organizer->getId(),
+            'usersIds' => [$posUser->getId()],
+            'contactsIds' => [$secretContact->getId()],
+        ]);
+        $em->getRelation($posMeeting, Meeting::LINK_USERS)->updateColumns($posUser, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
+        $posPreAcceptedOk = $readUserPivotStatus($posMeeting->getId(), $posUser->getId()) === Meeting::ATTENDEE_STATUS_ACCEPTED;
+        $invSvc->send(Meeting::ENTITY_TYPE, $posMeeting->getId(), [
+            new MeetingInvitee(User::ENTITY_TYPE, $posUser->getId()),
+        ]);
+        $posIcs = $extractIcsBody($getDeliveries(), 'pos65@example.test');
+        $posIcsOk = str_contains($posIcs, 'POS65_DESC_MARKER')
+            && str_contains($posIcs, 'vip65@secret.test')
+            && str_contains($posIcs, 'Secret65 VipClient');
+        $posStatusResetOk = $readUserPivotStatus($posMeeting->getId(), $posUser->getId()) === Meeting::ATTENDEE_STATUS_NONE;
+
+        // Vector 1: restricted user (Meeting.description read=no, Contact=false, User=all) receives invitation .ics.
+        // Include readable co-attendee $posUser so an over-broad fix dropping ALL attendees cannot pass as false FIXED.
+        $v1Meeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => 'BUG65 V1 Secret Meeting',
+            'description' => 'BUG65_SECRET_BOARD_MEMO',
+            'status' => Meeting::STATUS_PLANNED,
+            'dateStart' => '2030-05-02 10:00:00',
+            'dateEnd' => '2030-05-02 11:00:00',
+            'assignedUserId' => $organizer->getId(),
+            'usersIds' => [$restrictedUser->getId(), $posUser->getId()],
+            'contactsIds' => [$secretContact->getId()],
+        ]);
+        $invSvc->send(Meeting::ENTITY_TYPE, $v1Meeting->getId(), [
+            new MeetingInvitee(User::ENTITY_TYPE, $restrictedUser->getId()),
+        ]);
+        $v1Ics = $extractIcsBody($getDeliveries(), 'recv65@example.test');
+        $v1DeliveredOk = str_contains($v1Ics, 'BEGIN:VCALENDAR')
+            && str_contains($v1Ics, 'BUG65 V1 Secret Meeting')
+            && str_contains($v1Ics, 'pos65@example.test');
+        $v1aDescLeaked = str_contains($v1Ics, 'BUG65_SECRET_BOARD_MEMO');
+        $v1bContactLeaked = str_contains($v1Ics, 'vip65@secret.test') || str_contains($v1Ics, 'Secret65 VipClient');
+
+        // Vector 2: $targets = [] (empty array, non-null) must NOT broadcast or wipe Accepted attendees.
+        $v2Meeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => 'BUG65 V2 Empty Targets Meeting',
+            'status' => Meeting::STATUS_PLANNED,
+            'dateStart' => '2030-05-03 10:00:00',
+            'dateEnd' => '2030-05-03 11:00:00',
+            'assignedUserId' => $organizer->getId(),
+            'usersIds' => [$posUser->getId()],
+            'contactsIds' => [$secretContact->getId()],
+        ]);
+        $em->getRelation($v2Meeting, Meeting::LINK_USERS)->updateColumns($posUser, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
+        $em->getRelation($v2Meeting, Meeting::LINK_CONTACTS)->updateColumns($secretContact, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
+        $v2PreStatusOk = $readUserPivotStatus($v2Meeting->getId(), $posUser->getId()) === Meeting::ATTENDEE_STATUS_ACCEPTED
+            && $readContactPivotStatus($v2Meeting->getId(), $secretContact->getId()) === Meeting::ATTENDEE_STATUS_ACCEPTED;
+
+        $beforeV2Count = count($getDeliveries());
+        try {
+            $invSvc->send(Meeting::ENTITY_TYPE, $v2Meeting->getId(), []);
+        } catch (Throwable $e) {
+            // Rejecting empty $targets explicitly is valid enforcement.
+            if (!$e instanceof BadRequest && !$e instanceof Forbidden) {
+                throw $e;
+            }
+        }
+        $afterV2Count = count($getDeliveries());
+        $v2EmptyTargetsSent = $afterV2Count > $beforeV2Count;
+        $v2UserAfter = $readUserPivotStatus($v2Meeting->getId(), $posUser->getId());
+        $v2ContactAfter = $readContactPivotStatus($v2Meeting->getId(), $secretContact->getId());
+        $v2EmptyTargetsWipedStatus = $v2UserAfter !== Meeting::ATTENDEE_STATUS_ACCEPTED
+            || $v2ContactAfter !== Meeting::ATTENDEE_STATUS_ACCEPTED;
+
+        // Vector 3a: SMTP failure (SendingError) must NOT wipe existing Accepted attendee status.
+        $v3aMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => 'BUG65 V3a Smtp Fail Meeting',
+            'status' => Meeting::STATUS_PLANNED,
+            'dateStart' => '2030-05-04 10:00:00',
+            'dateEnd' => '2030-05-04 11:00:00',
+            'assignedUserId' => $organizer->getId(),
+            'usersIds' => [$posUser->getId()],
+        ]);
+        $em->getRelation($v3aMeeting, Meeting::LINK_USERS)->updateColumns($posUser, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
+        $v3aPreStatusOk = $readUserPivotStatus($v3aMeeting->getId(), $posUser->getId()) === Meeting::ATTENDEE_STATUS_ACCEPTED;
+
+        $beforeV3aCount = count($getDeliveries());
+        $v3aSent = [];
+        $smtpControl->fail = true;
+        try {
+            $v3aSent = $invSvc->send(Meeting::ENTITY_TYPE, $v3aMeeting->getId(), [
+                new MeetingInvitee(User::ENTITY_TYPE, $posUser->getId()),
+            ]);
+        } catch (SendingError) {
+            // Rethrowing SendingError without wiping DB status is also valid.
+        } finally {
+            $smtpControl->fail = false;
+        }
+        $v3aZeroDelivered = count($getDeliveries()) === $beforeV3aCount && $v3aSent === [];
+        $v3aStatusAfter = $readUserPivotStatus($v3aMeeting->getId(), $posUser->getId());
+        $v3aSmtpFailWipedStatus = $v3aStatusAfter !== Meeting::ATTENDEE_STATUS_ACCEPTED;
+
+        // Vector 3b: sendCancellation() on STATUS_NOT_HELD meeting must NOT wipe Accepted attendee history.
+        $v3bMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => 'BUG65 V3b Cancel Meeting',
+            'status' => Meeting::STATUS_NOT_HELD,
+            'dateStart' => '2030-05-05 10:00:00',
+            'dateEnd' => '2030-05-05 11:00:00',
+            'assignedUserId' => $organizer->getId(),
+            'usersIds' => [$posUser->getId()],
+        ]);
+        $em->getRelation($v3bMeeting, Meeting::LINK_USERS)->updateColumns($posUser, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
+        $v3bPreStatusOk = $readUserPivotStatus($v3bMeeting->getId(), $posUser->getId()) === Meeting::ATTENDEE_STATUS_ACCEPTED;
+
+        $beforeV3bCount = count($getDeliveries());
+        $invSvc->sendCancellation(Meeting::ENTITY_TYPE, $v3bMeeting->getId(), [
+            new MeetingInvitee(User::ENTITY_TYPE, $posUser->getId()),
+        ]);
+        $v3bDeliveredOk = count($getDeliveries()) === $beforeV3bCount + 1;
+        $v3bStatusAfter = $readUserPivotStatus($v3bMeeting->getId(), $posUser->getId());
+        $v3bCancelWipedStatus = $v3bStatusAfter !== Meeting::ATTENDEE_STATUS_ACCEPTED;
+
+        $posOk = $posIcsOk
+            && $posPreAcceptedOk
+            && $posStatusResetOk
+            && $v1SanityOk
+            && $v1DeliveredOk
+            && $v2PreStatusOk
+            && $v3aPreStatusOk
+            && $v3aZeroDelivered
+            && $v3bPreStatusOk
+            && $v3bDeliveredOk;
+    } finally {
+        if ($restoreSmtp !== null) {
+            $restoreSmtp();
+        }
+    }
+
+    $status = reproEvaluateBug65Outcome(
+        $posOk,
+        $v1aDescLeaked,
+        $v1bContactLeaked,
+        $v2EmptyTargetsSent,
+        $v2EmptyTargetsWipedStatus,
+        $v3aSmtpFailWipedStatus,
+        $v3bCancelWipedStatus,
+    );
+
+    return [
+        'bugId' => BUG_65_ID,
+        'status' => $status,
+        'expected' => 'Authorized user receives full .ics (Pos); restricted User .ics omits Meeting.description (read=no) '
+            . 'and forbidden Contact attendees (V1a/V1b); $targets=[] sends 0 invites and keeps Accepted status (V2); '
+            . 'SMTP SendingError (V3a) and sendCancellation (V3b) preserve Accepted attendee status.',
+        'actual' => sprintf(
+            'ctrls(posIcs=%s,v1Sanity=%s,v1Del=%s,v2Pre=%s,v3aPre=%s,v3aZero=%s,v3bPre=%s,v3bDel=%s); '
+            . 'v1aDescLeak=%s v1bContactLeak=%s v2EmptySent=%s v2EmptyWiped=%s v3aSmtpFailWiped=%s v3bCancelWiped=%s.',
+            $posIcsOk ? 'Y' : 'N',
+            $v1SanityOk ? 'Y' : 'N',
+            $v1DeliveredOk ? 'Y' : 'N',
+            $v2PreStatusOk ? 'Y' : 'N',
+            $v3aPreStatusOk ? 'Y' : 'N',
+            $v3aZeroDelivered ? 'Y' : 'N',
+            $v3bPreStatusOk ? 'Y' : 'N',
+            $v3bDeliveredOk ? 'Y' : 'N',
+            $v1aDescLeaked ? 'REPRO' : 'BLOCKED',
+            $v1bContactLeaked ? 'REPRO' : 'BLOCKED',
+            $v2EmptyTargetsSent ? 'REPRO' : 'BLOCKED',
+            $v2EmptyTargetsWipedStatus ? 'REPRO' : 'BLOCKED',
+            $v3aSmtpFailWipedStatus ? 'REPRO' : 'BLOCKED',
+            $v3bCancelWipedStatus ? 'REPRO' : 'BLOCKED',
+        ),
+        'evidence' => [
+            'posOk' => $posOk,
+            'v1aDescLeaked' => $v1aDescLeaked,
+            'v1bContactLeaked' => $v1bContactLeaked,
+            'v2EmptyTargetsSent' => $v2EmptyTargetsSent,
+            'v2EmptyTargetsWipedStatus' => $v2EmptyTargetsWipedStatus,
+            'v3aSmtpFailWipedStatus' => $v3aSmtpFailWipedStatus,
+            'v3bCancelWipedStatus' => $v3bCancelWipedStatus,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * Pure outcome evaluator for BUG-66 (GetComposeAddressList / ComposeEmailService parent link,
+ * foreign name field read ACL, and Email scope ACL bypass).
+ */
+function reproEvaluateBug66Outcome(
+    bool $posOk,
+    bool $aclSanityOk,
+    bool $v1Valid,
+    bool $v1ParentLinkLeaked,
+    bool $v2Valid,
+    bool $v2ForeignNameLeaked,
+    bool $v3EmailScopeNoLeaked,
+): string {
+    if (!$posOk || !$aclSanityOk || !$v1Valid || !$v2Valid) {
+        return 'ERROR';
+    }
+    if ($v1ParentLinkLeaked || $v2ForeignNameLeaked || $v3EmailScopeNoLeaked) {
+        return 'REPRODUCED';
+    }
+
+    return 'FIXED';
+}
+
+/**
+ * BUG-66: Modules\Crm\Tools\Activities\Api\GetComposeAddressList & ComposeEmailService &
+ * Tools\Email\EmailAddressEntityPair:
+ *   - V1: bypasses parent link field read ACL (`Case.account` `read=no`) and returns linked Account email/name.
+ *   - V2: bypasses foreign `name` field read ACL (`Account.name` `read=no`) via unconditional
+ *     `EmailAddressEntityPair::getValueMap()`.
+ *   - V3: lacks `Email` scope ACL check (`Email => false`), still harvesting compose addresses.
+ *
+ * @return array<string, mixed>
+ */
+function runBug66ComposeAddressListParentLinkAndNameAclBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_66_ID];
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    $pw = 'QaBug66Pass123!';
+
+    $secretAccount = $em->createEntity(Account::ENTITY_TYPE, [
+        'name' => 'BUG66 Secret Account Name',
+        'emailAddress' => 'acct66@secret.test',
+    ]);
+    $secretContact = $em->createEntity(Contact::ENTITY_TYPE, [
+        'firstName' => 'Bug66Secret',
+        'lastName' => 'ContactName',
+        'emailAddress' => 'contact66@secret.test',
+    ]);
+    $caseBoth = $em->createEntity(CaseObj::ENTITY_TYPE, [
+        'name' => 'BUG66 Case Both',
+        'accountId' => $secretAccount->getId(),
+        'contactId' => $secretContact->getId(),
+    ]);
+    $caseContactOnly = $em->createEntity(CaseObj::ENTITY_TYPE, [
+        'name' => 'BUG66 Case Contact Only',
+        'contactId' => $secretContact->getId(),
+    ]);
+
+    /**
+     * @return array{forbidden: bool, items: list<array<string, mixed>>}
+     */
+    $callComposeList = static function (Application $app, string $parentType, string $id): array {
+        $psrReq = (new ServerRequestFactory())
+            ->createServerRequest('GET', "/api/v1/Activities/{$parentType}/{$id}/composeAddressList");
+        $req = new RequestWrapper($psrReq, '', [
+            'parentType' => $parentType,
+            'id' => $id,
+        ]);
+        /** @var GetComposeAddressList $action */
+        $action = $app->getInjectableFactory()->create(GetComposeAddressList::class);
+        try {
+            $resp = $action->process($req);
+        } catch (Forbidden) {
+            return ['forbidden' => true, 'items' => []];
+        }
+        $decoded = json_decode((string) $resp->getBody(), true);
+        if (!is_array($decoded)) {
+            return ['forbidden' => false, 'items' => []];
+        }
+        /** @var list<array<string, mixed>> $items */
+        $items = [];
+        foreach ($decoded as $row) {
+            if (is_array($row)) {
+                $items[] = $row;
+            }
+        }
+
+        return ['forbidden' => false, 'items' => $items];
+    };
+
+    // Positive Control: authorized user receives Account address+name on $caseBoth and Contact on $caseContactOnly.
+    reproCreateRegularUserWithRole($setupApp, 'repro_bug66_pos', $pw, [
+        CaseObj::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        Contact::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        Email::ENTITY_TYPE => [Table::ACTION_CREATE => Table::LEVEL_YES, Table::ACTION_READ => Table::LEVEL_ALL],
+    ]);
+    $posApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug66_pos', $pw);
+    $posBoth = $callComposeList($posApp, CaseObj::ENTITY_TYPE, $caseBoth->getId());
+    $posContact = $callComposeList($posApp, CaseObj::ENTITY_TYPE, $caseContactOnly->getId());
+    $posOk = !$posBoth['forbidden']
+        && count($posBoth['items']) === 1
+        && ($posBoth['items'][0]['emailAddress'] ?? null) === 'acct66@secret.test'
+        && ($posBoth['items'][0]['name'] ?? null) === 'BUG66 Secret Account Name'
+        && !$posContact['forbidden']
+        && count($posContact['items']) === 1
+        && ($posContact['items'][0]['emailAddress'] ?? null) === 'contact66@secret.test';
+
+    // V1: Case.account field read=no (Contact read=all) -> must NOT leak linked Account address or ID,
+    // and when fixed must cleanly fall through to readable Contact rather than breaking the endpoint with 403/empty.
+    reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug66_v1',
+        $pw,
+        [
+            CaseObj::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            Contact::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            Email::ENTITY_TYPE => [Table::ACTION_CREATE => Table::LEVEL_YES, Table::ACTION_READ => Table::LEVEL_ALL],
+        ],
+        [
+            Role::FIELD_FIELD_DATA => (object) [
+                CaseObj::ENTITY_TYPE => (object) [
+                    'account' => (object) [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ],
+    );
+    $v1App = reproBootAuthenticatedApp($applicationParams, 'repro_bug66_v1', $pw);
+    /** @var Acl $v1Acl */
+    $v1Acl = $v1App->getContainer()->getByClass(Acl::class);
+    $v1Sanity = !$v1Acl->checkField(CaseObj::ENTITY_TYPE, 'account', Table::ACTION_READ)
+        && $v1Acl->checkField(CaseObj::ENTITY_TYPE, 'contact', Table::ACTION_READ);
+    $v1Res = $callComposeList($v1App, CaseObj::ENTITY_TYPE, $caseBoth->getId());
+    $v1ParentLinkLeaked = false;
+    if (!$v1Res['forbidden']) {
+        foreach ($v1Res['items'] as $item) {
+            if (
+                ($item['emailAddress'] ?? null) === 'acct66@secret.test'
+                || ($item['entityId'] ?? null) === $secretAccount->getId()
+            ) {
+                $v1ParentLinkLeaked = true;
+            }
+        }
+    }
+    $v1FallthroughOk = !$v1Res['forbidden']
+        && count($v1Res['items']) === 1
+        && ($v1Res['items'][0]['emailAddress'] ?? null) === 'contact66@secret.test'
+        && !$v1ParentLinkLeaked;
+    $v1Valid = $v1ParentLinkLeaked || $v1FallthroughOk;
+
+    // V2: Account.name field read=no (Account.emailAddress readable) -> must NOT leak 'BUG66 Secret Account Name',
+    // and when fixed must still return acct66@secret.test with name redacted (not over-block with 403/empty).
+    reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug66_v2',
+        $pw,
+        [
+            CaseObj::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            Contact::ENTITY_TYPE => false,
+            Email::ENTITY_TYPE => [Table::ACTION_CREATE => Table::LEVEL_YES, Table::ACTION_READ => Table::LEVEL_ALL],
+        ],
+        [
+            Role::FIELD_FIELD_DATA => (object) [
+                Account::ENTITY_TYPE => (object) [
+                    'name' => (object) [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ],
+    );
+    $v2App = reproBootAuthenticatedApp($applicationParams, 'repro_bug66_v2', $pw);
+    /** @var Acl $v2Acl */
+    $v2Acl = $v2App->getContainer()->getByClass(Acl::class);
+    $v2Sanity = !$v2Acl->checkField(Account::ENTITY_TYPE, 'name', Table::ACTION_READ)
+        && $v2Acl->checkField(Account::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ);
+    $v2Res = $callComposeList($v2App, CaseObj::ENTITY_TYPE, $caseBoth->getId());
+    $v2ForeignNameLeaked = false;
+    if (!$v2Res['forbidden']) {
+        foreach ($v2Res['items'] as $item) {
+            $nameVal = $item['name'] ?? null;
+            if (is_string($nameVal) && str_contains($nameVal, 'BUG66 Secret Account Name')) {
+                $v2ForeignNameLeaked = true;
+            }
+        }
+    }
+    $v2FixedOk = !$v2Res['forbidden']
+        && count($v2Res['items']) === 1
+        && ($v2Res['items'][0]['emailAddress'] ?? null) === 'acct66@secret.test'
+        && !$v2ForeignNameLeaked;
+    $v2Valid = $v2ForeignNameLeaked || $v2FixedOk;
+
+    // V3: Email scope denied (`Email => false`) -> must NOT harvest compose addresses.
+    reproCreateRegularUserWithRole($setupApp, 'repro_bug66_v3', $pw, [
+        CaseObj::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        Contact::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        Email::ENTITY_TYPE => false,
+    ]);
+    $v3App = reproBootAuthenticatedApp($applicationParams, 'repro_bug66_v3', $pw);
+    /** @var Acl $v3Acl */
+    $v3Acl = $v3App->getContainer()->getByClass(Acl::class);
+    $v3Sanity = !$v3Acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE)
+        && !$v3Acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_READ);
+    $v3Res = $callComposeList($v3App, CaseObj::ENTITY_TYPE, $caseBoth->getId());
+    $v3EmailScopeNoLeaked = !$v3Res['forbidden'] && count($v3Res['items']) > 0;
+
+    $aclSanityOk = $v1Sanity && $v2Sanity && $v3Sanity;
+    $status = reproEvaluateBug66Outcome(
+        $posOk,
+        $aclSanityOk,
+        $v1Valid,
+        $v1ParentLinkLeaked,
+        $v2Valid,
+        $v2ForeignNameLeaked,
+        $v3EmailScopeNoLeaked,
+    );
+
+    return [
+        'bugId' => BUG_66_ID,
+        'status' => $status,
+        'expected' => 'Authorized user receives compose address+name (Pos); GetComposeAddressList/ComposeEmailService '
+            . 'enforces parent link read ACL with Contact fallthrough (Case.account read=no, V1), foreign name field redaction '
+            . 'while preserving readable emailAddress (Account.name read=no, V2), and Email scope ACL (Email=false, V3).',
+        'actual' => sprintf(
+            'ctrls(pos=%s,acl=%s,v1Valid=%s,v2Valid=%s); V1_parentLink=%s V2_foreignName=%s V3_emailScopeNo=%s.',
+            $posOk ? 'Y' : 'N',
+            $aclSanityOk ? 'Y' : 'N',
+            $v1Valid ? 'Y' : 'N',
+            $v2Valid ? 'Y' : 'N',
+            $v1ParentLinkLeaked ? 'REPRO' : 'BLOCKED',
+            $v2ForeignNameLeaked ? 'REPRO' : 'BLOCKED',
+            $v3EmailScopeNoLeaked ? 'REPRO' : 'BLOCKED',
+        ),
+        'evidence' => [
+            'posOk' => $posOk,
+            'aclSanityOk' => $aclSanityOk,
+            'v1Valid' => $v1Valid,
+            'v1ParentLinkLeaked' => $v1ParentLinkLeaked,
+            'v1FallthroughOk' => $v1FallthroughOk,
+            'v2Valid' => $v2Valid,
+            'v2ForeignNameLeaked' => $v2ForeignNameLeaked,
+            'v2FixedOk' => $v2FixedOk,
+            'v3EmailScopeNoLeaked' => $v3EmailScopeNoLeaked,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * Pure outcome evaluator for BUG-67 (User teamsColumns position allowlist bypass on
+ * Services\User::update & MassAction update, and dangling user.default_team_id on teamsIds=[]).
+ */
+function reproEvaluateBug67Outcome(
+    bool $posOk,
+    bool $v1Valid,
+    bool $v1UpdatePosBypassed,
+    bool $v2Valid,
+    bool $v2MassUpdatePosBypassed,
+    bool $v3Valid,
+    bool $v3DanglingDefaultTeam,
+): string {
+    if (!$posOk || !$v1Valid || !$v2Valid || !$v3Valid) {
+        return 'ERROR';
+    }
+    if ($v1UpdatePosBypassed || $v2MassUpdatePosBypassed || $v3DanglingDefaultTeam) {
+        return 'REPRODUCED';
+    }
+
+    return 'FIXED';
+}
+
+/**
+ * BUG-67: Tools\User\Api\PutTeamUserPosition enforces `Team.positionList`, and
+ * `Classes\FieldValidators\User\DefaultTeam\IsUserTeam` enforces `defaultTeam ∈ teams`,
+ * but:
+ *   - V1: `Services\User::update` with `teamsColumns` writes arbitrary unlisted `team_user.role`.
+ *   - V2: `MassActionService` (`update`) with `teamsColumns` writes arbitrary unlisted `team_user.role`.
+ *   - V3: `Services\User::update` with `teamsIds: []` (omitting `defaultTeamId`) skips `IsUserTeam`
+ *     and leaves a dangling `user.default_team_id` pointing to a team the user is no longer in.
+ *
+ * @return array<string, mixed>
+ */
+function runBug67UserTeamPositionAllowlistAndDanglingDefaultTeamBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+    string $adminPassword,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_67_ID];
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    $pdo = $em->getPDO();
+    $pw = 'QaBug67Pass123!';
+
+    $team = $em->createEntity(Team::ENTITY_TYPE, [
+        'name' => 'BUG67 Strict Team',
+        'positionList' => ['Sales Rep', 'Team Lead'],
+    ]);
+    $otherTeam = $em->createEntity(Team::ENTITY_TYPE, [
+        'name' => 'BUG67 Other Team',
+        'positionList' => ['Analyst'],
+    ]);
+
+    $targetUser1 = reproCreateRegularUserWithRole($setupApp, 'repro_bug67_u1', $pw, []);
+    $em->getRelation($targetUser1, 'teams')->relate($team, ['role' => 'Sales Rep']);
+    $targetUser1->set('defaultTeamId', $team->getId());
+    $em->saveEntity($targetUser1);
+
+    $targetUser2 = reproCreateRegularUserWithRole($setupApp, 'repro_bug67_u2', $pw, []);
+    $em->getRelation($targetUser2, 'teams')->relate($team, ['role' => 'Sales Rep']);
+    $targetUser2->set('defaultTeamId', $team->getId());
+    $em->saveEntity($targetUser2);
+
+    $readTeamRole = static function (string $teamId, string $userId) use ($pdo): string {
+        $st = $pdo->prepare('SELECT role FROM team_user WHERE team_id = ? AND user_id = ? AND deleted = 0');
+        $st->execute([$teamId, $userId]);
+
+        return (string) ($st->fetchColumn() ?: '');
+    };
+
+    $callPutTeamPos = static function (Application $app, string $teamId, string $userId, string $position): int {
+        $psrReq = (new ServerRequestFactory())
+            ->createServerRequest('PUT', "/api/v1/Team/{$teamId}/position")
+            ->withHeader('Content-Type', 'application/json');
+        $psrReq->getBody()->write(json_encode([
+            'id' => $userId,
+            'position' => $position,
+        ], JSON_THROW_ON_ERROR));
+        $psrReq->getBody()->rewind();
+        $req = new RequestWrapper($psrReq, '', ['id' => $teamId]);
+        /** @var PutTeamUserPosition $action */
+        $action = $app->getInjectableFactory()->create(PutTeamUserPosition::class);
+
+        return $action->process($req)->getStatusCode();
+    };
+
+    $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
+    /** @var ServiceContainer $recServices */
+    $recServices = $adminApp->getContainer()->get('recordServiceContainer');
+    $userSvc = $recServices->get(User::ENTITY_TYPE);
+    /** @var MassActionService $massSvc */
+    $massSvc = $adminApp->getInjectableFactory()->create(MassActionService::class);
+
+    // Positive Controls:
+    //   Ctrl A: PutTeamUserPosition accepts listed 'Team Lead'.
+    //   Ctrl B: PutTeamUserPosition rejects unlisted 'InjectedGhostPos' with BadRequest.
+    //   Ctrl C: Services\User::update with explicit non-member defaultTeamId rejects via IsUserTeam (BadRequest).
+    //   Ctrl D: Services\User::update with listed teamsColumns.role ('Sales Rep') succeeds and persists.
+    //   Ctrl E: MassActionService update with listed teamsColumns.role ('Team Lead') succeeds (count=1) and persists.
+    $ctrlAOk = false;
+    try {
+        $codeA = $callPutTeamPos($adminApp, $team->getId(), $targetUser1->getId(), 'Team Lead');
+        $ctrlAOk = $codeA === 200 && $readTeamRole($team->getId(), $targetUser1->getId()) === 'Team Lead';
+    } catch (Throwable) {
+        $ctrlAOk = false;
+    }
+
+    $ctrlBOk = false;
+    try {
+        $callPutTeamPos($adminApp, $team->getId(), $targetUser1->getId(), 'InjectedGhostPos');
+    } catch (BadRequest) {
+        $ctrlBOk = $readTeamRole($team->getId(), $targetUser1->getId()) === 'Team Lead';
+    }
+
+    $ctrlCOk = false;
+    try {
+        $userSvc->update(
+            $targetUser1->getId(),
+            (object) [
+                'teamsIds' => [$team->getId()],
+                'defaultTeamId' => $otherTeam->getId(),
+            ],
+            UpdateParams::create(),
+        );
+    } catch (BadRequest) {
+        $ctrlCOk = true;
+    }
+
+    $ctrlDOk = false;
+    try {
+        $userSvc->update(
+            $targetUser1->getId(),
+            (object) [
+                'teamsIds' => [$team->getId()],
+                'teamsColumns' => (object) [
+                    $team->getId() => (object) ['role' => 'Sales Rep'],
+                ],
+            ],
+            UpdateParams::create(),
+        );
+        $ctrlDOk = $readTeamRole($team->getId(), $targetUser1->getId()) === 'Sales Rep';
+    } catch (Throwable) {
+        $ctrlDOk = false;
+    }
+
+    $ctrlEOk = false;
+    try {
+        $ctrlEMassSvcRes = $massSvc->process(
+            User::ENTITY_TYPE,
+            'update',
+            MassActionServiceParams::create(
+                MassActionParams::createWithIds(User::ENTITY_TYPE, [$targetUser2->getId()]),
+            )->withIsIdle(false),
+            (object) [
+                'teamsIds' => [$team->getId()],
+                'teamsColumns' => (object) [
+                    $team->getId() => (object) ['role' => 'Team Lead'],
+                ],
+            ],
+        );
+        $ctrlEInner = $ctrlEMassSvcRes->getResult();
+        $ctrlECount = ($ctrlEInner !== null && $ctrlEInner->hasCount()) ? $ctrlEInner->getCount() : -1;
+        $ctrlEOk = $ctrlECount === 1 && $readTeamRole($team->getId(), $targetUser2->getId()) === 'Team Lead';
+    } catch (Throwable) {
+        $ctrlEOk = false;
+    }
+
+    $posOk = $ctrlAOk && $ctrlBOk && $ctrlCOk && $ctrlDOk && $ctrlEOk;
+
+    // V1: Services\User::update with unlisted position in teamsColumns.
+    // Must reject cleanly and keep pre-existing role ('Sales Rep') intact (no post-write corruption or silent wipe).
+    $preV1Role = 'Sales Rep';
+    $v1Blocked = false;
+    try {
+        $userSvc->update(
+            $targetUser1->getId(),
+            (object) [
+                'teamsIds' => [$team->getId()],
+                'teamsColumns' => (object) [
+                    $team->getId() => (object) ['role' => 'ArbitraryFakePositionV1'],
+                ],
+            ],
+            UpdateParams::create(),
+        );
+    } catch (BadRequest|Forbidden) {
+        $v1Blocked = true;
+    }
+    $v1RoleAfter = $readTeamRole($team->getId(), $targetUser1->getId());
+    $v1UpdatePosBypassed = $v1RoleAfter === 'ArbitraryFakePositionV1';
+    $v1FixedOk = $v1Blocked && $v1RoleAfter === $preV1Role;
+    $v1Valid = $v1UpdatePosBypassed || $v1FixedOk;
+
+    // V2: MassActionService update with unlisted position in teamsColumns.
+    // Must reject (throw or count=0) and keep pre-existing role ('Team Lead') intact.
+    $preV2Role = 'Team Lead';
+    $v2Blocked = false;
+    $v2MassCount = -1;
+    try {
+        $v2MassSvcRes = $massSvc->process(
+            User::ENTITY_TYPE,
+            'update',
+            MassActionServiceParams::create(
+                MassActionParams::createWithIds(User::ENTITY_TYPE, [$targetUser2->getId()]),
+            )->withIsIdle(false),
+            (object) [
+                'teamsIds' => [$team->getId()],
+                'teamsColumns' => (object) [
+                    $team->getId() => (object) ['role' => 'ArbitraryFakePositionV2'],
+                ],
+            ],
+        );
+        $v2Inner = $v2MassSvcRes->getResult();
+        if ($v2Inner !== null && $v2Inner->hasCount()) {
+            $v2MassCount = $v2Inner->getCount();
+        }
+    } catch (BadRequest|Forbidden) {
+        $v2Blocked = true;
+    }
+    $v2RoleAfter = $readTeamRole($team->getId(), $targetUser2->getId());
+    $v2MassUpdatePosBypassed = $v2RoleAfter === 'ArbitraryFakePositionV2';
+    $v2FixedOk = ($v2Blocked || $v2MassCount === 0) && $v2RoleAfter === $preV2Role;
+    $v2Valid = $v2MassUpdatePosBypassed || $v2FixedOk;
+
+    // V3: Services\User::update with teamsIds: [] omitting defaultTeamId -> must NOT leave dangling default_team_id,
+    // nor silently no-op leaving membership unchanged without throwing.
+    $v3Blocked = false;
+    try {
+        $userSvc->update(
+            $targetUser1->getId(),
+            (object) ['teamsIds' => []],
+            UpdateParams::create(),
+        );
+    } catch (BadRequest|Forbidden) {
+        $v3Blocked = true;
+    }
+    $stDef = $pdo->prepare('SELECT default_team_id FROM user WHERE id = ?');
+    $stDef->execute([$targetUser1->getId()]);
+    $defaultTeamAfter = (string) ($stDef->fetchColumn() ?: '');
+    $stMem = $pdo->prepare('SELECT COUNT(*) FROM team_user WHERE user_id = ? AND team_id = ? AND deleted = 0');
+    $stMem->execute([$targetUser1->getId(), $team->getId()]);
+    $stillMemberCount = (int) $stMem->fetchColumn();
+    $v3DanglingDefaultTeam = !$v3Blocked && $defaultTeamAfter === $team->getId() && $stillMemberCount === 0;
+    $v3FixedOk = ($v3Blocked && $stillMemberCount === 1 && $defaultTeamAfter === $team->getId())
+        || (!$v3Blocked && $stillMemberCount === 0 && $defaultTeamAfter === '');
+    $v3Valid = $v3DanglingDefaultTeam || $v3FixedOk;
+
+    $status = reproEvaluateBug67Outcome(
+        $posOk,
+        $v1Valid,
+        $v1UpdatePosBypassed,
+        $v2Valid,
+        $v2MassUpdatePosBypassed,
+        $v3Valid,
+        $v3DanglingDefaultTeam,
+    );
+
+    return [
+        'bugId' => BUG_67_ID,
+        'status' => $status,
+        'expected' => 'PutTeamUserPosition allows listed & rejects unlisted positions, explicit non-member defaultTeamId '
+            . 'is rejected by IsUserTeam, and listed teamsColumns succeed on both User::update & MassAction (Pos); '
+            . 'unlisted teamsColumns on User::update (V1) and MassAction (V2) must be rejected without wiping role, '
+            . 'and teamsIds=[] must either reject or clear user.default_team_id cleanly (V3).',
+        'actual' => sprintf(
+            'ctrls(A=%s,B=%s,C=%s,D=%s,E=%s,valid=%s/%s/%s); V1_updatePos=%s(forb=%s,role=%s) '
+            . 'V2_massPos=%s(forb=%s,cnt=%d,role=%s) V3_danglingDefaultTeam=%s(forb=%s,default=%s,mem=%d).',
+            $ctrlAOk ? 'Y' : 'N',
+            $ctrlBOk ? 'Y' : 'N',
+            $ctrlCOk ? 'Y' : 'N',
+            $ctrlDOk ? 'Y' : 'N',
+            $ctrlEOk ? 'Y' : 'N',
+            $v1Valid ? 'Y' : 'N',
+            $v2Valid ? 'Y' : 'N',
+            $v3Valid ? 'Y' : 'N',
+            $v1UpdatePosBypassed ? 'REPRO' : 'BLOCKED',
+            $v1Blocked ? 'Y' : 'N',
+            $v1RoleAfter,
+            $v2MassUpdatePosBypassed ? 'REPRO' : 'BLOCKED',
+            $v2Blocked ? 'Y' : 'N',
+            $v2MassCount,
+            $v2RoleAfter,
+            $v3DanglingDefaultTeam ? 'REPRO' : 'BLOCKED',
+            $v3Blocked ? 'Y' : 'N',
+            $defaultTeamAfter !== '' ? $defaultTeamAfter : '<null>',
+            $stillMemberCount,
+        ),
+        'evidence' => [
+            'posOk' => $posOk,
+            'ctrlDOk' => $ctrlDOk,
+            'ctrlEOk' => $ctrlEOk,
+            'v1Valid' => $v1Valid,
+            'v1Blocked' => $v1Blocked,
+            'v1UpdatePosBypassed' => $v1UpdatePosBypassed,
+            'v2Valid' => $v2Valid,
+            'v2Blocked' => $v2Blocked,
+            'v2MassCount' => $v2MassCount,
+            'v2MassUpdatePosBypassed' => $v2MassUpdatePosBypassed,
+            'v3Valid' => $v3Valid,
+            'v3Blocked' => $v3Blocked,
+            'v3DanglingDefaultTeam' => $v3DanglingDefaultTeam,
+            'defaultTeamAfter' => $defaultTeamAfter,
+            'stillMemberCount' => $stillMemberCount,
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -29504,6 +30620,20 @@ try {
         BUG_64_ID => static fn (): array => runBug64TargetListUnlinkAllForeignScopeAndRecordAclBypass(
             $setupApp,
             $applicationParams,
+        ),
+        BUG_65_ID => static fn (): array => runBug65MeetingInvitationIcsAclLeakAndStatusWipe(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_66_ID => static fn (): array => runBug66ComposeAddressListParentLinkAndNameAclBypass(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_67_ID => static fn (): array => runBug67UserTeamPositionAllowlistAndDanglingDefaultTeamBypass(
+            $setupApp,
+            $applicationParams,
+            $adminUser,
+            $adminPassword,
         ),
     ];
 

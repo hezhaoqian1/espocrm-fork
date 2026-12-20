@@ -122,7 +122,10 @@ $knownLiveBugIds = @(
     'BUG-61-optimistic-conflict-and-import-float-like-acl-bypass',
     'BUG-62-reminder-saver-duplicate-and-custom-wipe',
     'BUG-63-opportunity-reports-field-read-and-team-acl-bypass',
-    'BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass'
+    'BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass',
+    'BUG-65-meeting-invitation-ics-acl-leak-and-status-wipe',
+    'BUG-66-compose-address-list-parent-link-and-name-acl-bypass',
+    'BUG-67-user-team-position-allowlist-and-dangling-default-team-bypass'
 )
 $knownLiveBugSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 foreach ($kbId in $knownLiveBugIds) { [void]$knownLiveBugSet.Add($kbId) }
@@ -1492,7 +1495,7 @@ function Resolve-VcImpactMapping {
         $norm = $appRel.Replace('\', '/')
         $matchedAny = 0
 
-        # Auto-detect live-HEAD bug overlaps (BUG-01..64)
+        # Auto-detect live-HEAD bug overlaps (BUG-01..67)
         if ($norm -match 'Meeting/Where/DateTimeItemTransformer\.php$|Core/Select/Where/Item\.php$|Classes/Select/Event/PrimaryFilters/Todays\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-01-timezone-allday-date-filter')
         }
@@ -1684,6 +1687,15 @@ function Resolve-VcImpactMapping {
         }
         if ($norm -match 'Modules/Crm/Tools/TargetList/(RecordService|MetadataProvider)\.php$|Modules/Crm/Controllers/TargetList\.php$|Modules/Crm/Resources/metadata/(scopes|recordDefs)/TargetList\.json$') {
             [void]$autoDetectedBugIds.Add('BUG-64-targetlist-unlinkall-foreign-scope-and-record-acl-bypass')
+        }
+        if ($norm -match 'Modules/Crm/Business/Event/(Invitations|Ics)\.php$|Modules/Crm/Tools/Meeting/(InvitationService|Invitation/Sender)\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-65-meeting-invitation-ics-acl-leak-and-status-wipe')
+        }
+        if ($norm -match 'Modules/Crm/Tools/Activities/(Api/GetComposeAddressList|ComposeEmailService)\.php$|Tools/Email/EmailAddressEntityPair\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-66-compose-address-list-parent-link-and-name-acl-bypass')
+        }
+        if ($norm -match 'Tools/User/Api/PutTeamUserPosition\.php$|Services/User\.php$|Classes/FieldValidators/User/DefaultTeam/IsUserTeam\.php$|Resources/metadata/entityDefs/User\.json$') {
+            [void]$autoDetectedBugIds.Add('BUG-67-user-team-position-allowlist-and-dangling-default-team-bypass')
         }
 
         # 1. Exact stem match: application/Espo/<Sub>/<Class>.php -> tests/integration/Espo/<Sub>/<Class>Test.php
@@ -2019,6 +2031,10 @@ function Resolve-VcImpactMapping {
             }
             elseif ($toolSub -eq 'OAuthServer') {
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA OAuthServer PKCE/scope/revoke regression')
+            }
+            elseif ($toolSub -eq 'User') {
+                $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Record\FieldValidationTest.php') $norm 'FieldValidation integration tests (Tools/User)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Tools/User)')
             }
             elseif ($toolSub -eq 'EmailTemplate') {
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (EmailTemplate)')
