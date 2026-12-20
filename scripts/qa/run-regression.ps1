@@ -1937,6 +1937,7 @@ finally {
                 -DbPort $DbPort `
                 -DbUser $DbUser `
                 -DbPassword $DbPassword `
+                -RedactSecrets @($script:qaRedactionSecrets) `
                 -DumpDatabases @($dumpDbs) `
                 -ExtraLogDirs @($failedLogSnapshots) `
                 -ExtraFiles @($extraArtifactFiles) `

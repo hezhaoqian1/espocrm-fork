@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -31566,16 +31566,28 @@ try {
                 $q89t01Fail.Add('caller-input-object-mutated')
             }
         }
-        foreach ($jScript120 in @(
-            @{ Name = 'verify-repro.ps1';    Raw = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8) },
-            @{ Name = 'run-live-repros.ps1'; Raw = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-live-repros.ps1') -Raw -Encoding UTF8) },
-            @{ Name = 'verify-change.ps1';   Raw = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8) }
-        )) {
-            if ($jScript120.Raw -notmatch 'Protect-QaObjectSecrets') {
-                $q89t01Fail.Add("$($jScript120.Name)-missing-Protect-QaObjectSecrets")
+        foreach ($jScript120 in @('verify-repro.ps1', 'run-live-repros.ps1', 'verify-change.ps1')) {
+            $jAst120 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot $jScript120)
+            $objRedCalls120 = @($jAst120.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and
+                $n.GetCommandName() -eq 'Protect-QaObjectSecrets'
+            }, $true))
+            if ($objRedCalls120.Count -lt 1) {
+                $q89t01Fail.Add("$jScript120-missing-Protect-QaObjectSecrets-ast")
             }
-            if ($jScript120.Raw -match 'Protect-QaSecretText\s+-Text\s+\([^)]*ConvertTo-Json') {
-                $q89t01Fail.Add("$($jScript120.Name)-still-redacts-post-ConvertTo-Json")
+            $postJsonRedCalls120 = @($jAst120.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and
+                $n.GetCommandName() -eq 'Protect-QaSecretText' -and
+                @($n.FindAll({
+                    param($inner)
+                    $inner -is [System.Management.Automation.Language.CommandAst] -and
+                    $inner.GetCommandName() -eq 'ConvertTo-Json'
+                }, $true)).Count -gt 0
+            }, $true))
+            if ($postJsonRedCalls120.Count -gt 0) {
+                $q89t01Fail.Add("$jScript120-still-redacts-post-ConvertTo-Json-ast")
             }
         }
         $q89t01Ok = ($q89t01Fail.Count -eq 0)
@@ -31586,6 +31598,7 @@ try {
         New-Item -ItemType Directory -Path $lockRepo120 -Force | Out-Null
         $lockReadyFile120 = Join-Path $t120Dir 'lock-ready.flag'
         $lockStopFile120 = Join-Path $t120Dir 'lock-stop.flag'
+        $lockChildStderr120 = Join-Path $t120Dir 'lock-child.stderr.log'
         $lockChildScript120 = Join-Path $t120Dir 'hold-lock-120.ps1'
         $commonPath120 = Join-Path $PSScriptRoot 'common.ps1'
         [System.IO.File]::WriteAllText($lockChildScript120, @"
@@ -31593,7 +31606,7 @@ try {
 `$h = Enter-QaLiveBuildLock -RepoRoot '$($lockRepo120.Replace("'", "''"))' -EspoVersion '10.1.4' -CallerName 't120-child' -RunId 'c1'
 try {
     [System.IO.File]::WriteAllText('$($lockReadyFile120.Replace("'", "''"))', 'READY')
-    for (`$i = 0; `$i -lt 200; `$i++) {
+    for (`$i = 0; `$i -lt 400; `$i++) {
         if (Test-Path -LiteralPath '$($lockStopFile120.Replace("'", "''"))') { break }
         Start-Sleep -Milliseconds 50
     }
@@ -31605,16 +31618,17 @@ finally {
         $selfShell120 = (Get-Process -Id $PID).Path
         $childLockProc120 = $null
         try {
-            $childArgs120 = Format-QaProcessArgumentList -Arguments @('-NoProfile', '-File', $lockChildScript120)
-            $childLockProc120 = Start-Process -FilePath $selfShell120 -ArgumentList $childArgs120 -PassThru -WindowStyle Hidden
+            $childArgs120 = Format-QaProcessArgumentList -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $lockChildScript120)
+            $childLockProc120 = Start-Process -FilePath $selfShell120 -ArgumentList $childArgs120 -RedirectStandardError $lockChildStderr120 -PassThru -WindowStyle Hidden
             $childReady120 = $false
-            for ($w = 0; $w -lt 100; $w++) {
+            for ($w = 0; $w -lt 300; $w++) {
                 if (Test-Path -LiteralPath $lockReadyFile120 -PathType Leaf) { $childReady120 = $true; break }
                 if ($childLockProc120.HasExited) { break }
                 Start-Sleep -Milliseconds 50
             }
             if (-not $childReady120) {
-                $q89t02Fail.Add("child-lock-holder-not-ready(exited=$($childLockProc120.HasExited))")
+                $childErrTail120 = if (Test-Path -LiteralPath $lockChildStderr120 -PathType Leaf) { (Get-Content -LiteralPath $lockChildStderr120 -Raw -Encoding UTF8).Trim() } else { '' }
+                $q89t02Fail.Add("child-lock-holder-not-ready(exited=$($childLockProc120.HasExited),stderr=$childErrTail120)")
             }
             else {
                 $xprocBlocked120 = $false
@@ -31632,15 +31646,20 @@ finally {
                 }
             }
             [System.IO.File]::WriteAllText($lockStopFile120, 'STOP')
-            $null = $childLockProc120.WaitForExit(5000)
+            $childExited120 = $childLockProc120.WaitForExit(15000)
+            if (-not $childExited120) {
+                $q89t02Fail.Add('child-lock-holder-did-not-exit-within-15s')
+            }
             $lockFile120 = Join-Path $lockRepo120 'build\.qa-live-build-10.1.4.lock'
             if (-not (Test-Path -LiteralPath $lockFile120 -PathType Leaf)) {
                 $q89t02Fail.Add('lock-file-unlinked-after-exit-race-present')
             }
-            $lhReacq120 = Enter-QaLiveBuildLock -RepoRoot $lockRepo120 -EspoVersion '10.1.4' -CallerName 't120-reacq' -RunId 'p2'
-            Exit-QaLiveBuildLock -LockHandle $lhReacq120
-            if (-not (Test-Path -LiteralPath $lockFile120 -PathType Leaf)) {
-                $q89t02Fail.Add('lock-file-unlinked-on-parent-exit')
+            if ($childExited120) {
+                $lhReacq120 = Enter-QaLiveBuildLock -RepoRoot $lockRepo120 -EspoVersion '10.1.4' -CallerName 't120-reacq' -RunId 'p2'
+                Exit-QaLiveBuildLock -LockHandle $lhReacq120
+                if (-not (Test-Path -LiteralPath $lockFile120 -PathType Leaf)) {
+                    $q89t02Fail.Add('lock-file-unlinked-on-parent-exit')
+                }
             }
         }
         finally {
@@ -31715,16 +31734,21 @@ finally {
             $q89t03Fail.Add('verify-live-bugs-BUG60-loopback-missing-display_errors=0')
         }
         foreach ($runnerChk120 in @(
-            @{ Tag = 'check-env-composer';   Src = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'check-env.ps1') -Raw -Encoding UTF8);   Min = 1 },
-            @{ Tag = 'common-composer';      Src = (Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'common.ps1') -FunctionName 'Invoke-QaComposer').Extent.Text; Min = 1 },
-            @{ Tag = 'run-regression-php';   Src = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8); Min = 2 },
-            @{ Tag = 'verify-change-php';    Src = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8); Min = 3 },
-            @{ Tag = 'verify-repro-php';     Src = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8); Min = 1 }
+            @{ Tag = 'check-env-composer';   Ast = (Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'check-env.ps1'));   Min = 1 },
+            @{ Tag = 'common-composer';      Ast = (Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'common.ps1') -FunctionName 'Invoke-QaComposer'); Min = 1 },
+            @{ Tag = 'run-regression-php';   Ast = (Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'run-regression.ps1')); Min = 2 },
+            @{ Tag = 'verify-change-php';    Ast = (Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1')); Min = 3 },
+            @{ Tag = 'verify-repro-php';     Ast = (Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'verify-repro.ps1')); Min = 1 }
         )) {
-            $deCnt = ([regex]::Matches($runnerChk120.Src, 'display_errors=0')).Count
-            $dseCnt = ([regex]::Matches($runnerChk120.Src, 'display_startup_errors=0')).Count
+            $strLits120 = @($runnerChk120.Ast.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
+                $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst]
+            }, $true))
+            $deCnt = @($strLits120 | Where-Object { $_.Extent.Text -match 'display_errors=0' }).Count
+            $dseCnt = @($strLits120 | Where-Object { $_.Extent.Text -match 'display_startup_errors=0' }).Count
             if ($deCnt -lt $runnerChk120.Min -or $dseCnt -lt $runnerChk120.Min) {
-                $q89t03Fail.Add("$($runnerChk120.Tag)-missing-display_errors(de=$deCnt,dse=$dseCnt,min=$($runnerChk120.Min))")
+                $q89t03Fail.Add("$($runnerChk120.Tag)-missing-display_errors-ast(de=$deCnt,dse=$dseCnt,min=$($runnerChk120.Min))")
             }
         }
         $q89t03Ok = ($q89t03Fail.Count -eq 0)
@@ -31848,6 +31872,284 @@ echo json_encode(['fails' => $fails]);
 }
 catch {
     Add-HarnessTestResult -Id 'T120-AUDIT-8901' -Name 'AUDIT-8901 Q89-01..05 Pre-JSON Object Secret Redaction, Persistent Cross-Process Lock, ini_get & Runner display_errors Isolation, Case-Variant Bootstrap findFile Deny, HTTP Numeric-Slash URI Redaction & DEV_ENV fadce056bf Sync' -Passed $false -Detail $_.Exception.Message
+}
+
+# T121-AUDIT-9001: Close AUDIT-9001 Q90-01..05 + DEV_ENV 4e16a72ae9 sync:
+#   Q90T-01: repro-bootstrap.php missingClasses wrapper keeps exact case for Composer misses (non-canonical probes NEVER poison canonical autoloading) while blocking denied integration case-variants
+#   Q90T-02: check-env.php fails cleanly on disable_classes for 6 core interfaces (ArrayAccess/Iterator/IteratorAggregate/Countable/Traversable/JsonSerializable) & survives disable_functions=interface_exists
+#   Q90T-03: Invoke-QaSecretRedaction redacts dotted-user numeric-slash & Base64 '=' HTTP URI passwords while preserving single-label host:port/path/email URLs in O(N) time
+#   Q90T-04: Save-QaFailureArtifacts redacts manifest.json (with -RedactSecrets); Protect-QaObjectSecrets redacts IDictionary keys, Uri/Exception/FileSystemInfo & MaxDepth; T120 Q89T-01/Q89T-03 use AST
+#   Q90T-05: T120 Q89T-02 child process uses -ExecutionPolicy Bypass, redirects stderr, widens wait to 15s & verifies WaitForExit(15000) boolean
+#   Q90T-06: docs/WINDOWS.md synced with DEV_ENV 4e16a72ae9 (#220 rebuild 390.39s + #220-#221 pitfalls) & docs aligned on 6 core interfaces + 121 T1..T121
+try {
+    $t121Dir = Join-Path $env:TEMP ("qa-harness-t121-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t121Dir -Force | Out-Null
+    try {
+        # Q90T-01: repro-bootstrap.php non-canonical probes MUST NOT poison canonical class_exists()/findFile()
+        $q90t01Fail = [System.Collections.Generic.List[string]]::new()
+        $reproBoot121 = Join-Path $PSScriptRoot 'repro-bootstrap.php'
+        $probeBoot121 = Join-Path $t121Dir 'probe-boot-121.php'
+        [System.IO.File]::WriteAllText($probeBoot121, @'
+<?php
+declare(strict_types=1);
+$fails = [];
+// 1. Non-canonical Symfony probe must NOT poison canonical class_exists()
+if (class_exists('SYMFONY\\COMPONENT\\PROCESS\\PROCESS')) {
+    $fails[] = 'unexpected-uppercase-symfony-loaded';
+}
+if (!class_exists('Symfony\\Component\\Process\\Process')) {
+    $fails[] = 'canonical-symfony-process-poisoned';
+}
+// 2. Non-canonical Espo probe must NOT poison canonical class_exists()
+if (class_exists('ESPO\\CORE\\UTILS\\JSON')) {
+    $fails[] = 'unexpected-uppercase-espo-json-loaded';
+}
+if (!class_exists('Espo\\Core\\Utils\\Json')) {
+    $fails[] = 'canonical-espo-json-poisoned';
+}
+// 3. Non-canonical integration probe must NOT poison canonical findFile(), while denied case variants stay blocked
+foreach (\Composer\Autoload\ClassLoader::getRegisteredLoaders() as $l) {
+    $upperTester = $l->findFile('TESTS\\INTEGRATION\\CORE\\TESTER');
+    if ($upperTester !== false) {
+        $fails[] = "unexpected-upper-tester:$upperTester";
+    }
+    $canonTester = $l->findFile('tests\\integration\\Core\\Tester');
+    if ($canonTester === false) {
+        $fails[] = 'canonical-tester-findFile-poisoned';
+    }
+    foreach ([
+        'tests\\integration\\Espo\\Core\\Acl\\AclTest',
+        'tests\\integration\\espo\\core\\acl\\acltest',
+        'TESTS\\INTEGRATION\\ESPO\\CORE\\ACL\\ACLTEST',
+    ] as $deniedCls) {
+        $df = $l->findFile($deniedCls);
+        if ($df !== false) {
+            $fails[] = "denied-case-bypass:$deniedCls=$df";
+        }
+    }
+}
+echo json_encode(['fails' => $fails]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevDeny121 = [Environment]::GetEnvironmentVariable('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS', 'Process')
+        $prevOvr121 = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', 'Process')
+        $prevNBoot121 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $env:ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS = 'Espo/Core/Acl/AclTest.php'
+            Remove-Item Env:ESPO_QA_OVERRIDE_APP_DIR -ErrorAction SilentlyContinue
+            $rawB121 = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 -d display_startup_errors=0 -d "auto_prepend_file=$reproBoot121" $probeBoot121 2>&1)
+            $ecB121 = $LASTEXITCODE
+            $outB121 = (@($rawB121 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('ESPO_QA_DENY_INTEGRATION_TESTS_RELPATHS', $prevDeny121, 'Process')
+            [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', $prevOvr121, 'Process')
+            $PSNativeCommandUseErrorActionPreference = $prevNBoot121
+        }
+        $objB121 = try { if ($ecB121 -eq 0 -and $outB121.StartsWith('{') -and $outB121.EndsWith('}')) { $outB121 | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+        if ($null -eq $objB121) {
+            $q90t01Fail.Add("boot121-probe-failed(ec=$ecB121,out=$outB121)")
+        }
+        else {
+            foreach ($bf121 in @($objB121.fails)) { $q90t01Fail.Add("boot121-$bf121") }
+        }
+        $q90t01Ok = ($q90t01Fail.Count -eq 0)
+
+        # Q90T-02: check-env.php catches disabled core interfaces (6) & survives disable_functions=interface_exists
+        $q90t02Fail = [System.Collections.Generic.List[string]]::new()
+        $cePhp121 = Join-Path $PSScriptRoot 'check-env.php'
+        $reqIfaces121 = @('ArrayAccess', 'Iterator', 'IteratorAggregate', 'Countable', 'Traversable', 'JsonSerializable')
+        $prevN121 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            foreach ($iface121 in $reqIfaces121) {
+                $rawIfDis = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 -d display_startup_errors=0 -d "disable_classes=$iface121" $cePhp121 --json 2>&1)
+                $ecIfDis = $LASTEXITCODE
+                $outIfDis = (@($rawIfDis | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+                $objIfDis = try { if ($outIfDis.StartsWith('{') -and $outIfDis.EndsWith('}')) { $outIfDis | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+                $capIfDis = @(if ($null -ne $objIfDis) { $objIfDis.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' } })
+                if ($ecIfDis -ne 1 -or $null -eq $objIfDis -or $objIfDis.ok -ne $false -or $capIfDis.Count -ne 1 -or $capIfDis[0].status -ne 'FAIL' -or ([string]$capIfDis[0].value -notmatch ("\b" + [regex]::Escape($iface121) + "\b"))) {
+                    $q90t02Fail.Add("disable-iface-$iface121-failed(ec=$ecIfDis,ok=$(if ($null -ne $objIfDis) { $objIfDis.ok } else { 'null' }))")
+                }
+            }
+            $rawIfPos = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 -d display_startup_errors=0 $cePhp121 --json 2>&1)
+            $ecIfPos = $LASTEXITCODE
+            $outIfPos = (@($rawIfPos | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $rawIfFnDis = @(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d display_errors=0 -d display_startup_errors=0 -d disable_functions=interface_exists $cePhp121 --json 2>&1)
+            $ecIfFnDis = $LASTEXITCODE
+            $outIfFnDis = (@($rawIfFnDis | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN121 }
+        $objIfPos = try { if ($outIfPos.StartsWith('{') -and $outIfPos.EndsWith('}')) { $outIfPos | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+        $capIfPos = @(if ($null -ne $objIfPos) { $objIfPos.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' } })
+        if ($ecIfPos -ne 0 -or $capIfPos.Count -ne 1) {
+            $q90t02Fail.Add("pos-check-env-failed(ec=$ecIfPos)")
+        }
+        else {
+            foreach ($iface121 in $reqIfaces121) {
+                if (([string]$capIfPos[0].value -notmatch ("\b" + [regex]::Escape($iface121) + "\b")) -or ([string]$capIfPos[0].required -notmatch ("\b" + [regex]::Escape($iface121) + "\b"))) {
+                    $q90t02Fail.Add("pos-cap-missing-$iface121")
+                }
+            }
+        }
+        $objIfFnDis = try { if ($outIfFnDis.StartsWith('{') -and $outIfFnDis.EndsWith('}')) { $outIfFnDis | ConvertFrom-Json -ErrorAction Stop } else { $null } } catch { $null }
+        if ($ecIfFnDis -ne 1 -or $null -eq $objIfFnDis -or $objIfFnDis.ok -ne $false) {
+            $q90t02Fail.Add("disable-interface_exists-crashed(ec=$ecIfFnDis,json=$($null -ne $objIfFnDis))")
+        }
+        $q90t02Ok = ($q90t02Fail.Count -eq 0)
+
+        # Q90T-03: URI secret redaction (dotted-user numeric-slash & Base64 '=' HTTP passwords redacted; single-label host:port/path/email preserved; O(N) perf)
+        $q90t03Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($uCase121 in @(
+            @{ Tag = 'dotted-user-num-slash-noport'; In = 'https://alice.smith:1234/secretPw@api.internal/v1'; Leak = '1234/secretPw' },
+            @{ Tag = 'https-base64-eq-slash';        In = 'https://admin:ab/cd==@127.0.0.1:8081/api';          Leak = 'ab/cd==' },
+            @{ Tag = 'http-num-slash-eq';            In = 'http://admin:1234/pw=1@127.0.0.1:8081/api';         Leak = '1234/pw=1' },
+            @{ Tag = 'dotted-user-2slash-path';      In = 'https://alice.smith:8080/sec/ret@api.internal/v1';  Leak = '8080/sec/ret' },
+            @{ Tag = 'invalid-port-99999';           In = 'https://bob:99999/users/alice@example.com';         Leak = '99999/users/alice' }
+        )) {
+            $uOut121 = Protect-QaSecretText -Text $uCase121.In
+            if ($uOut121.Contains($uCase121.Leak) -or $uOut121 -notmatch '<REDACTED>') {
+                $q90t03Fail.Add("$($uCase121.Tag)-leaked($uOut121)")
+            }
+        }
+        foreach ($bUri121 in @(
+            'http://crm-core:8080/api/v1/Email/alice@example.com',
+            'http://127.0.0.1:8081/api/v1/Email/alice@example.com',
+            'http://127.0.0.1:8081/api/v1/User?email=alice@example.com',
+            'http://example.com:8080/users/alice@example.com',
+            'http://localhost:8081/users/bob@example.com',
+            'http://[::1]:8081/api/v1/Email/alice@example.com'
+        )) {
+            $bOut121 = Protect-QaSecretText -Text $bUri121
+            if ($bOut121 -cne $bUri121) {
+                $q90t03Fail.Add("benign-uri-corrupted($bOut121)")
+            }
+        }
+        $swUri121 = [System.Diagnostics.Stopwatch]::StartNew()
+        $null = Protect-QaSecretText -Text (('http://a:' * 1500) + ('mysql://b:' * 1500))
+        $swUri121.Stop()
+        if ($swUri121.ElapsedMilliseconds -gt 500) {
+            $q90t03Fail.Add("uri-regex-slow($($swUri121.ElapsedMilliseconds)ms)")
+        }
+        $q90t03Ok = ($q90t03Fail.Count -eq 0)
+
+        # Q90T-04: Save-QaFailureArtifacts manifest.json redaction, Protect-QaObjectSecrets keys/Uri/Exception/FileInfo/MaxDepth, AST Q89T-01/Q89T-03
+        $q90t04Fail = [System.Collections.Generic.List[string]]::new()
+        $artRoot121 = Join-Path $t121Dir 'art-root-121'
+        $saveCmd121 = Get-Command -Name 'Save-QaFailureArtifacts' -ErrorAction Stop
+        if (-not $saveCmd121.Parameters.ContainsKey('RedactSecrets')) {
+            $q90t04Fail.Add('Save-QaFailureArtifacts-missing-RedactSecrets-param')
+        }
+        else {
+            $artDir121 = Save-QaFailureArtifacts `
+                -RepoRoot $repoRoot `
+                -RunId 't121-manifest-redact' `
+                -ArtifactsRoot $artRoot121 `
+                -DbPassword 'DbArtSec90!' `
+                -RedactSecrets @('AdminArtSec90!') `
+                -Metadata @{
+                    cmd       = 'http://admin:1234/pw=1@127.0.0.1:8081/api'
+                    both      = 'DbArtSec90! and AdminArtSec90!'
+                    uriVal    = [System.Uri]::new('https://alice.smith:1234/secretPw@api.internal/v1')
+                    'key_AdminArtSec90!' = 'ok'
+                }
+            $manPath121 = Join-Path $artDir121 'manifest.json'
+            $manRaw121 = if (Test-Path -LiteralPath $manPath121 -PathType Leaf) { Get-Content -LiteralPath $manPath121 -Raw -Encoding UTF8 } else { '' }
+            $manObj121 = try { $manRaw121 | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+            if ($null -eq $manObj121) {
+                $q90t04Fail.Add('manifest-invalid-json')
+            }
+            foreach ($leak121 in @('DbArtSec90!', 'AdminArtSec90!', '1234/pw=1', '1234/secretPw')) {
+                if ($manRaw121.Contains($leak121)) {
+                    $q90t04Fail.Add("manifest-leaked-$leak121")
+                }
+            }
+            if ($manRaw121 -notmatch '<REDACTED>') {
+                $q90t04Fail.Add('manifest-missing-redacted-marker')
+            }
+        }
+        $edgeObj121 = [ordered]@{
+            'Authorization: Bearer KeyTok90!' = 'v1'
+            uriObj   = [System.Uri]::new('https://user:UriSec90!@host.internal/p')
+            excObj   = [System.InvalidOperationException]::new('boom --password=ExcSec90!')
+            fileObj  = [System.IO.FileInfo]::new('C:\tmp\FileSec90!\out.log')
+            deepObj  = @{ lvl1 = @{ lvl2 = @{ lvl3 = 'DeepSec90!' } } }
+        }
+        $edgeRed121 = Protect-QaObjectSecrets -InputObject $edgeObj121 -Secrets @('FileSec90!', 'DeepSec90!') -MaxDepth 2
+        $edgeJson121 = $edgeRed121 | ConvertTo-Json -Depth 10
+        foreach ($eLeak121 in @('KeyTok90!', 'UriSec90!', 'ExcSec90!', 'FileSec90!', 'DeepSec90!')) {
+            if ($edgeJson121.Contains($eLeak121)) {
+                $q90t04Fail.Add("object-edge-leaked-$eLeak121")
+            }
+        }
+        if ($edgeJson121 -notmatch '<REDACTED_MAX_DEPTH>') {
+            $q90t04Fail.Add('max-depth-not-replaced-with-redacted-marker')
+        }
+        foreach ($callerFile121 in @('http-smoke.ps1', 'run-regression.ps1', 'run-live-repros.ps1')) {
+            $cAst121 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot $callerFile121)
+            $cSaveCalls121 = @($cAst121.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and
+                $n.GetCommandName() -eq 'Save-QaFailureArtifacts' -and
+                $n.Extent.Text -match '-RedactSecrets\b'
+            }, $true))
+            if ($cSaveCalls121.Count -lt 1) {
+                $q90t04Fail.Add("$callerFile121-Save-QaFailureArtifacts-missing-RedactSecrets")
+            }
+        }
+        $selfSrc121 = Get-Content -LiteralPath $PSCommandPath -Raw -Encoding UTF8
+        $t120Start121 = $selfSrc121.IndexOf('# T120-AUDIT-8901:')
+        $t121Start121 = $selfSrc121.IndexOf('# T121-AUDIT-9001:')
+        $t120Block121 = if ($t120Start121 -ge 0 -and $t121Start121 -gt $t120Start121) { $selfSrc121.Substring($t120Start121, $t121Start121 - $t120Start121) } else { '' }
+        if ($t120Block121 -notmatch 'Parse-PowerShellAst') {
+            $q90t04Fail.Add('t120-q89t01-q89t03-missing-ast-checks')
+        }
+        $q90t04Ok = ($q90t04Fail.Count -eq 0)
+
+        # Q90T-05: T120 Q89T-02 child process uses -ExecutionPolicy Bypass, -RedirectStandardError, 15s wait & checks WaitForExit(15000) boolean
+        $q90t05Fail = [System.Collections.Generic.List[string]]::new()
+        if ($t120Block121 -notmatch "'-ExecutionPolicy',\s*'Bypass'") {
+            $q90t05Fail.Add('t120-q89t02-missing-ExecutionPolicy-Bypass')
+        }
+        if ($t120Block121 -notmatch '-RedirectStandardError\b') {
+            $q90t05Fail.Add('t120-q89t02-missing-RedirectStandardError')
+        }
+        if ($t120Block121 -match '\$null\s*=\s*\$childLockProc120\.WaitForExit\(5000\)') {
+            $q90t05Fail.Add('t120-q89t02-still-discards-5s-WaitForExit')
+        }
+        if ($t120Block121 -notmatch '\$childLockProc120\.WaitForExit\(15000\)') {
+            $q90t05Fail.Add('t120-q89t02-missing-15s-WaitForExit-check')
+        }
+        $q90t05Ok = ($q90t05Fail.Count -eq 0)
+
+        # Q90T-06: docs/WINDOWS.md synced with DEV_ENV 4e16a72ae9 (#220 rebuild 390.39s + #220-#221 pitfalls) & docs aligned on 6 core interfaces + 121 T1..T121
+        $q90t06Fail = [System.Collections.Generic.List[string]]::new()
+        $winDoc121 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $qaDoc121 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        foreach ($tok121 in @('4e16a72ae9', '23d9179698', '390\.39s', '3,569/3,569', 'TransactionManager::run', 'setTargetType', 'Where\\Scanner', 'DefaultImporter', 'MailMimeParser', 'in-Reply-To', '6\s*项核心接口', '\bArrayAccess\b', '\bJsonSerializable\b')) {
+            if ($winDoc121 -notmatch $tok121) { $q90t06Fail.Add("win-doc-missing-$tok121") }
+        }
+        foreach ($qTok121 in @('6\s*项核心接口', '\bArrayAccess\b', '\bJsonSerializable\b', '(?:12[1-9]|1[3-9][0-9])\s*项\s*`?T1\.\.T(?:12[1-9]|1[3-9][0-9])`?')) {
+            if ($qaDoc121 -notmatch $qTok121) { $q90t06Fail.Add("qa-doc-missing-$qTok121") }
+        }
+        if ($qaDoc121 -match '120\s*项\s*`?T1\.\.T120`?') {
+            $q90t06Fail.Add('qa-doc-stale-120-count')
+        }
+        $q90t06Ok = ($q90t06Fail.Count -eq 0)
+
+        $ok121 = $q90t01Ok -and $q90t02Ok -and $q90t03Ok -and $q90t04Ok -and $q90t05Ok -and $q90t06Ok
+        Add-HarnessTestResult `
+            -Id 'T121-AUDIT-9001' `
+            -Name 'AUDIT-9001 Q90-01..05 Non-Poisoning Bootstrap missingClasses, 6 Core Interface Prechecks, Hardened O(N) URI Redaction, Manifest/Object Secret Redaction, Robust Child Lock Probe & DEV_ENV 4e16a72ae9 Sync' `
+            -Passed $ok121 `
+            -Detail "q90t01=$q90t01Ok([$($q90t01Fail -join ';')]), q90t02=$q90t02Ok([$($q90t02Fail -join ';')]), q90t03=$q90t03Ok([$($q90t03Fail -join ';')]), q90t04=$q90t04Ok([$($q90t04Fail -join ';')]), q90t05=$q90t05Ok([$($q90t05Fail -join ';')]), q90t06=$q90t06Ok([$($q90t06Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t121Dir) { Remove-QaDirectorySafe -Path $t121Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T121-AUDIT-9001' -Name 'AUDIT-9001 Q90-01..05 Non-Poisoning Bootstrap missingClasses, 6 Core Interface Prechecks, Hardened O(N) URI Redaction, Manifest/Object Secret Redaction, Robust Child Lock Probe & DEV_ENV 4e16a72ae9 Sync' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

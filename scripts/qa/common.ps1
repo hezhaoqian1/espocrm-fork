@@ -2307,11 +2307,12 @@ function Invoke-QaSecretRedaction {
         $sanitized = [regex]::Replace($sanitized, '(?i)([''"](?:password|dbPassword|adminPassword|token|accessToken|refreshToken|apiKey|secretKey|secret|clientSecret)[''"]\s*=>\s*'')([^''\\\r\n]*(?:\\.[^''\\\r\n]*)*)('')', "`$1$regexRepl`$3")
         $sanitized = [regex]::Replace($sanitized, '(?i)([''"](?:password|dbPassword|adminPassword|token|accessToken|refreshToken|apiKey|secretKey|secret|clientSecret)[''"]\s*=>\s*")([^"\\\r\n]*(?:\\.[^"\\\r\n]*)*)(")', "`$1$regexRepl`$3")
         $sanitized = [regex]::Replace($sanitized, '(?i)(\b[a-z][a-z0-9+.\-]{0,31}://[^/\s:@\[\]]+:)([^/\s@]+)(@)', "`$1$regexRepl`$3")
-        $sanitized = [regex]::Replace($sanitized, '(?i)(\b(?:mysql|mariadb|postgres|postgresql|redis|amqps?|mongodb(?:\+srv)?|smtps?|imaps?)://[^/\s:@\[\]]+:)([^\s@?#]+)(@)', "`$1$regexRepl`$3")
+        $sanitized = [regex]::Replace($sanitized, '(?i)(\b(?:mysql|mariadb|postgres|postgresql|redis|amqps?|mongodb(?:\+srv)?|smtps?|imaps?)://[^/\s:@\[\]]+:)((?>[^\s@?#:]+|:(?!//))+)(@)', "`$1$regexRepl`$3")
         $uriSlashRepl = $Replacement
+        $uriMatchInput = $sanitized
         $sanitized = [regex]::Replace(
-            $sanitized,
-            '(?i)(\b[a-z][a-z0-9+.\-]{0,31}://)([^/\s:@\[\]]+)(:)([^\s@?#=]+)(@[A-Za-z0-9.\-\[\]]+(?::[0-9]{1,5})?)(?=[/\s"''`,;?#)\]}]|$)',
+            $uriMatchInput,
+            '(?i)(\b[a-z][a-z0-9+.\-]{0,31}://)([^/\s:@\[\]]+)(:)((?>[^\s@?#:]+|:(?!//))+)(@[A-Za-z0-9.\-\[\]]+(?::[0-9]{1,5})?)(?=[/\s"''`,;?#)\]}]|$)',
             [System.Text.RegularExpressions.MatchEvaluator]{
                 param([System.Text.RegularExpressions.Match]$m)
                 $schemePrefix = $m.Groups[1].Value
@@ -2319,12 +2320,17 @@ function Invoke-QaSecretRedaction {
                 $colon = $m.Groups[3].Value
                 $passOrPortPath = $m.Groups[4].Value
                 $atHost = $m.Groups[5].Value
-                # Skip benign http://host:port/path/user@domain URLs where the left side is a host (IPv4/localhost/dotted)
-                # followed by <port>/... and @domain has no explicit :port.
-                $looksLikeHost = ($userOrHost -ieq 'localhost') -or ($userOrHost -match '^\d{1,3}(?:\.\d{1,3}){3}$') -or ($userOrHost -match '\.')
-                $startsWithPortSlash = $passOrPortPath -match '^[0-9]{1,5}/'
+                # Skip benign http(s)/ws(s)://host:<validPort 1..65535>/<path>/<emailLocal>@<emailDomain> URLs
+                # (including single-label hosts like crm-core:8080/api/v1/Email/alice@example.com), while
+                # redacting credential URIs with numeric-slash or Base64 '=' passwords (e.g.
+                # https://alice.smith:1234/secretPw@api.internal/v1, https://admin:ab/cd==@127.0.0.1:8081/api).
+                $isHttpLikeScheme = $schemePrefix -match '^(?i)(?:https?|wss?)://$'
+                $validPortWithSubPath = ($passOrPortPath -match '^([1-9][0-9]{0,4})/([^/\s=]+(?:/[^/\s=]+)+)$') -and ([int]$Matches[1] -le 65535)
                 $atHostHasPort = $atHost -match ':[0-9]{1,5}$'
-                if ($looksLikeHost -and $startsWithPortSlash -and (-not $atHostHasPort)) {
+                $atHostIsEmailDomain = $atHost -match '^@[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\.[A-Za-z]{2,}$'
+                $nextIdx = $m.Index + $m.Length
+                $followedBySlash = ($nextIdx -lt $uriMatchInput.Length) -and ($uriMatchInput[$nextIdx] -eq '/')
+                if ($isHttpLikeScheme -and $validPortWithSubPath -and (-not $atHostHasPort) -and $atHostIsEmailDomain -and (-not $followedBySlash)) {
                     return $m.Value
                 }
                 return ($schemePrefix + $userOrHost + $colon + $uriSlashRepl + $atHost)
@@ -2627,8 +2633,11 @@ function Protect-QaObjectSecrets {
         [int]$MaxDepth = 16
     )
 
-    if ($null -eq $InputObject -or $Depth -gt $MaxDepth) {
-        return $InputObject
+    if ($null -eq $InputObject) {
+        return $null
+    }
+    if ($Depth -gt $MaxDepth) {
+        return '<REDACTED_MAX_DEPTH>'
     }
     if ($InputObject -is [string]) {
         return Protect-QaSecretText -Text $InputObject -Secrets $Secrets
@@ -2636,10 +2645,25 @@ function Protect-QaObjectSecrets {
     if ($InputObject.GetType().IsPrimitive -or $InputObject -is [decimal] -or $InputObject -is [datetime] -or $InputObject -is [datetimeoffset] -or $InputObject -is [guid] -or $InputObject -is [timespan] -or $InputObject -is [enum]) {
         return $InputObject
     }
+    if ($InputObject -is [System.Uri]) {
+        return Protect-QaSecretText -Text $InputObject.OriginalString -Secrets $Secrets
+    }
+    if ($InputObject -is [System.IO.FileSystemInfo]) {
+        return Protect-QaSecretText -Text $InputObject.FullName -Secrets $Secrets
+    }
+    if ($InputObject -is [System.Exception] -or $InputObject -is [System.Management.Automation.ErrorRecord]) {
+        return Protect-QaSecretText -Text $InputObject.ToString() -Secrets $Secrets
+    }
     if ($InputObject -is [System.Collections.IDictionary]) {
         $cloneDict = [ordered]@{}
         foreach ($key in $InputObject.Keys) {
-            $cloneDict[$key] = Protect-QaObjectSecrets -InputObject $InputObject[$key] -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth
+            $safeKey = if ($key -is [string]) {
+                Protect-QaSecretText -Text $key -Secrets $Secrets
+            }
+            else {
+                Protect-QaObjectSecrets -InputObject $key -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth
+            }
+            $cloneDict[$safeKey] = Protect-QaObjectSecrets -InputObject $InputObject[$key] -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth
         }
         return $cloneDict
     }
@@ -2653,11 +2677,12 @@ function Protect-QaObjectSecrets {
     if ($InputObject -is [PSCustomObject]) {
         $cloneObj = [ordered]@{}
         foreach ($prop in $InputObject.PSObject.Properties) {
-            $cloneObj[$prop.Name] = Protect-QaObjectSecrets -InputObject $prop.Value -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth
+            $safePropName = Protect-QaSecretText -Text ([string]$prop.Name) -Secrets $Secrets
+            $cloneObj[$safePropName] = Protect-QaObjectSecrets -InputObject $prop.Value -Secrets $Secrets -Depth ($Depth + 1) -MaxDepth $MaxDepth
         }
         return [PSCustomObject]$cloneObj
     }
-    return $InputObject
+    return Protect-QaSecretText -Text ([string]$InputObject) -Secrets $Secrets
 }
 
 function Get-QaLogTailSafe {
@@ -3188,6 +3213,7 @@ function Save-QaFailureArtifacts {
         [int]$DbPort = 3307,
         [string]$DbUser = 'root',
         [string]$DbPassword = '',
+        [string[]]$RedactSecrets = @(),
         [string[]]$DumpDatabases = @(),
         [string[]]$ExtraLogDirs = @(),
         [string[]]$ExtraFiles = @(),
@@ -3379,7 +3405,7 @@ function Save-QaFailureArtifacts {
         }
     }
 
-    # 7. Manifest
+    # 7. Manifest (recursively redact secrets before JSON serialization)
     $manifest = [ordered]@{
         runId       = $RunId
         capturedAt  = (Get-Date).ToString('o')
@@ -3388,7 +3414,9 @@ function Save-QaFailureArtifacts {
         warnings    = @($copyWarnings)
         metadata    = $Metadata
     }
-    $manifestJson = $manifest | ConvertTo-Json -Depth 6
+    $manifestSecrets = @(@($DbPassword) + @($RedactSecrets) | Where-Object { -not [string]::IsNullOrEmpty($_) })
+    $safeManifest = Protect-QaObjectSecrets -InputObject $manifest -Secrets $manifestSecrets
+    $manifestJson = $safeManifest | ConvertTo-Json -Depth 6
     [System.IO.File]::WriteAllText((Join-Path $artifactDir 'manifest.json'), $manifestJson, [System.Text.UTF8Encoding]::new($false))
 
     return $artifactDir

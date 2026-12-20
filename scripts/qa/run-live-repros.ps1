@@ -1179,6 +1179,7 @@ finally {
                 -DbPort $DbPort `
                 -DbUser $DbUser `
                 -DbPassword $DbPassword `
+                -RedactSecrets $rlrRedactSecrets `
                 -DumpDatabases $rlrDumpDbs `
                 -Metadata @{ targetRef = $TargetRef; only = ($Only -join ','); dbName = $DbName }
             Write-Host "[ARTIFACTS] Failure artifacts saved: $rlrArtDir" -ForegroundColor Yellow

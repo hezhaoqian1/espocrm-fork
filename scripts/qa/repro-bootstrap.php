@@ -531,8 +531,11 @@ if ($realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
             }
         }
         if ($deniedIntegRelMap !== []) {
-            /** @var array<string, bool> $mc */
-            $mc = $missingClassesProp->getValue($loader);
+            $existingMissingRaw = $missingClassesProp->getValue($loader);
+            /** @var array<string, bool> $exactInitial */
+            $exactInitial = is_array($existingMissingRaw) ? $existingMissingRaw : [];
+            /** @var array<string, bool> $deniedLowerInitial */
+            $deniedLowerInitial = [];
             $isWinFsInteg = DIRECTORY_SEPARATOR === '\\';
             $realRepoIntegDir = realpath($repoIntegDir) ?: $repoIntegDir;
             $realRepoIntegNorm = rtrim(str_replace('\\', '/', $realRepoIntegDir), '/');
@@ -559,7 +562,7 @@ if ($realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
                         : null;
                     if ($overrideCand === null || !is_file($overrideCand)) {
                         $deniedClass = 'tests\\integration\\' . str_replace('/', '\\', substr($relEntry, 0, -4));
-                        $mc[$deniedClass] = true;
+                        $deniedLowerInitial[strtolower($deniedClass)] = true;
                     }
                 }
             }
@@ -600,32 +603,33 @@ if ($realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
                         : null;
                     if ($overrideCand === null || !is_file($overrideCand)) {
                         $deniedClass = 'tests\\integration\\' . str_replace('/', '\\', substr($relFromRoot, 0, -4));
-                        $mc[$deniedClass] = true;
+                        $deniedLowerInitial[strtolower($deniedClass)] = true;
                     }
                 }
             }
             /** @implements ArrayAccess<string, bool> */
-            $caseInsensitiveMissing = new class ($mc, $isDeniedIntegRel, $realOverrideIntegDir) implements ArrayAccess {
+            $caseInsensitiveMissing = new class ($exactInitial, $deniedLowerInitial, $isDeniedIntegRel, $realOverrideIntegDir) implements ArrayAccess {
                 /** @var array<string, bool> */
                 private array $exact = [];
                 /** @var array<string, bool> */
-                private array $lower = [];
+                private array $deniedLower = [];
                 /** @var callable(string): bool */
                 private $isDeniedIntegRel;
                 private ?string $overrideIntegDir;
 
                 /**
-                 * @param array<string, bool> $initial
+                 * @param array<string, bool> $exactInitial
+                 * @param array<string, bool> $deniedLowerInitial
                  * @param callable(string): bool $isDeniedIntegRel
                  */
-                public function __construct(array $initial, callable $isDeniedIntegRel, ?string $overrideIntegDir)
-                {
-                    $this->exact = $initial;
-                    foreach ($initial as $k => $v) {
-                        if ($v) {
-                            $this->lower[strtolower($k)] = true;
-                        }
-                    }
+                public function __construct(
+                    array $exactInitial,
+                    array $deniedLowerInitial,
+                    callable $isDeniedIntegRel,
+                    ?string $overrideIntegDir
+                ) {
+                    $this->exact = $exactInitial;
+                    $this->deniedLower = $deniedLowerInitial;
                     $this->isDeniedIntegRel = $isDeniedIntegRel;
                     $this->overrideIntegDir = $overrideIntegDir;
                 }
@@ -639,7 +643,7 @@ if ($realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
                         return true;
                     }
                     $low = strtolower($offset);
-                    if (isset($this->lower[$low])) {
+                    if (isset($this->deniedLower[$low])) {
                         return true;
                     }
                     if (str_starts_with($low, 'tests\\integration\\')) {
@@ -649,9 +653,15 @@ if ($realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
                             $overrideCand = $this->overrideIntegDir !== null
                                 ? $this->overrideIntegDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $rel) . '.php'
                                 : null;
-                            if ($overrideCand === null || !is_file($overrideCand)) {
+                            if ($overrideCand === null) {
+                                $this->deniedLower[$low] = true;
+
+                                return true;
+                            }
+                            if (!is_file($overrideCand)) {
+                                // Do not populate $deniedLower when an override directory is configured so a
+                                // non-canonical probe cannot poison canonical case lookups on POSIX filesystems.
                                 $this->exact[$offset] = true;
-                                $this->lower[$low] = true;
 
                                 return true;
                             }
@@ -671,18 +681,19 @@ if ($realOverrideIntegDir !== null || $deniedIntegRelMap !== []) {
                     if (!is_string($offset)) {
                         return;
                     }
+                    // Keep Composer's runtime missingClasses cache strictly case-sensitive so
+                    // non-canonical probes never poison subsequent canonical autoloading.
                     if ($value) {
                         $this->exact[$offset] = true;
-                        $this->lower[strtolower($offset)] = true;
                     } else {
-                        unset($this->exact[$offset], $this->lower[strtolower($offset)]);
+                        unset($this->exact[$offset]);
                     }
                 }
 
                 public function offsetUnset(mixed $offset): void
                 {
                     if (is_string($offset)) {
-                        unset($this->exact[$offset], $this->lower[strtolower($offset)]);
+                        unset($this->exact[$offset]);
                     }
                 }
             };

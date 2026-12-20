@@ -2191,6 +2191,7 @@ finally {
                 -DbPort $DbPort `
                 -DbUser $DbUser `
                 -DbPassword $DbPassword `
+                -RedactSecrets (@($secretValues) + @($shortSecretValues)) `
                 -DumpDatabases $(if ($dbReady) { @($InstallDbName) } else { @() }) `
                 -ExtraFiles @($extraFiles) `
                 -Metadata @{
