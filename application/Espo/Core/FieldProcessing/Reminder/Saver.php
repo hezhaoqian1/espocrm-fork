@@ -86,72 +86,228 @@ class Saver implements SaverInterface
 
         $onlyRemindersFieldChanged = $this->onlyRemindersFieldChanged($entity, $dateAttribute);
 
-        if (!$entity->isNew() && !$onlyRemindersFieldChanged) {
-            $this->deleteAll($entity);
-        }
+        if ($onlyRemindersFieldChanged) {
+            $userIdList = $this->getUserIdList($entity);
 
-        if (!$entity->isNew() && $onlyRemindersFieldChanged) {
-            $this->deleteAllForUser($entity);
+            if (!in_array($this->user->getId(), $userIdList, true)) {
+                return;
+            }
+
+            if (!$entity->isNew()) {
+                $this->deleteAllForUser($entity);
+            }
+
+            $startString = $this->getStartString($entity, $dateAttribute);
+
+            if (!$startString) {
+                return;
+            }
+
+            $start = DateTime::fromString($startString);
+            $reminderList = $this->getReminderList($entity, $typeList);
+
+            $this->createReminders($reminderList, $entity, $this->user->getId(), $start);
+
+            return;
         }
 
         $startString = $this->getStartString($entity, $dateAttribute);
 
-        if (!$startString) {
+        /** @var list<string> $userIdList */
+        $userIdList = [];
+
+        foreach ($this->getUserIdList($entity) as $rawId) {
+            /** @var mixed $rawId */
+            if (is_string($rawId) && $rawId !== '' && !in_array($rawId, $userIdList, true)) {
+                $userIdList[] = $rawId;
+            }
+        }
+
+        $canPreserveExisting =
+            !$entity->isNew() &&
+            !$this->toReCreate($entity) &&
+            !$this->hadEmptyPreviousDate($entity, $dateAttribute);
+
+        $existingReminderMap = $canPreserveExisting ?
+            $this->getExistingReminderDataMap($entity, $typeList) :
+            [];
+
+        $previousUserIdMap = $canPreserveExisting ?
+            $this->getPreviousUserIdMap($entity, $existingReminderMap) :
+            [];
+
+        $isDateChanged = $entity->isAttributeChanged($dateAttribute);
+        $isRemindersExplicitlyChanged =
+            $entity->has('reminders') &&
+            ($entity->isNew() || $entity->isAttributeChanged('reminders'));
+
+        if ($canPreserveExisting && !$isDateChanged) {
+            if (!$startString || $userIdList === []) {
+                $this->deleteAll($entity);
+
+                return;
+            }
+
+            $this->deleteAllExceptUsers($entity, $userIdList);
+
+            $start = DateTime::fromString($startString);
+
+            foreach ($userIdList as $userId) {
+                $isExistingUser = isset($previousUserIdMap[$userId]);
+
+                if ($userId === $this->user->getId() && $isRemindersExplicitlyChanged) {
+                    $this->deleteAllForUser($entity);
+                    $this->createReminders($this->getReminderList($entity, $typeList), $entity, $userId, $start);
+
+                    continue;
+                }
+
+                if ($isExistingUser) {
+                    continue;
+                }
+
+                $reminderList = $this->getPreferencesReminderList($typeList, $userId, $entityType);
+                $this->createReminders($reminderList, $entity, $userId, $start);
+            }
+
             return;
         }
 
-        $userIdList = $this->getUserIdList($entity);
-
-        if ($userIdList === []) {
-            return;
+        if (!$entity->isNew()) {
+            $this->deleteAll($entity);
         }
 
-        if ($onlyRemindersFieldChanged && in_array($this->user->getId(), $userIdList)) {
-            $userIdList = [$this->user->getId()];
+        if (!$startString || $userIdList === []) {
+            return;
         }
 
         $start = DateTime::fromString($startString);
 
         foreach ($userIdList as $userId) {
-            $usePreferences = $userId !== $this->user->getId() ||
-                !$entity->has('reminders') && $entity->isNew();
+            $isExistingUser = $canPreserveExisting && isset($previousUserIdMap[$userId]);
 
-            $reminderList = $usePreferences ?
-                $this->getPreferencesReminderList($typeList, $userId, $entityType) :
-                $this->getReminderList($entity, $typeList);
+            if ($userId === $this->user->getId()) {
+                if ($isRemindersExplicitlyChanged) {
+                    $reminderList = $this->getReminderList($entity, $typeList);
+                } elseif ($isExistingUser) {
+                    $reminderList = $existingReminderMap[$userId] ?? [];
+                } else {
+                    $reminderList = $this->getPreferencesReminderList($typeList, $userId, $entityType);
+                }
+            } elseif ($isExistingUser) {
+                $reminderList = $existingReminderMap[$userId] ?? [];
+            } else {
+                $reminderList = $this->getPreferencesReminderList($typeList, $userId, $entityType);
+            }
 
             $this->createReminders($reminderList, $entity, $userId, $start);
         }
     }
 
     /**
-     * @return array{seconds: int, type: string}[]
+     * @param string[] $typeList
+     * @return array<string, array{seconds: int, type: string}[]>
      */
-    private function getEntityReminderDataList(CoreEntity $entity): array
+    private function getExistingReminderDataMap(CoreEntity $entity, array $typeList): array
     {
-        $dataList = [];
+        $map = [];
+        $seen = [];
 
         /** @var iterable<Reminder> $collection */
         $collection = $this->entityManager
             ->getRDBRepository(Reminder::ENTITY_TYPE)
-            ->select(['seconds', 'type'])
+            ->select(['userId', 'seconds', 'type'])
             ->where([
                 'entityType' => $entity->getEntityType(),
                 'entityId' => $entity->getId(),
-                'userId' => $this->user->getId(),
             ])
-            ->distinct()
             ->order('seconds')
             ->find();
 
         foreach ($collection as $reminder) {
-            $dataList[] = [
-                'seconds' => $reminder->getSeconds(),
-                'type' => $reminder->getType(),
+            $userId = $reminder->get('userId');
+            $type = $reminder->get('type');
+
+            if (!is_string($userId) || $userId === '' || !is_string($type) || !in_array($type, $typeList, true)) {
+                continue;
+            }
+
+            $rawSeconds = $reminder->get('seconds');
+
+            if ($rawSeconds === null) {
+                $seconds = 0;
+            } elseif (is_int($rawSeconds) || (is_string($rawSeconds) && preg_match('/^-?\d+$/', $rawSeconds) === 1)) {
+                $seconds = (int) $rawSeconds;
+            } else {
+                continue;
+            }
+
+            $dedupKey = $userId . "\0" . $type . "\0" . $seconds;
+
+            if (isset($seen[$dedupKey])) {
+                continue;
+            }
+
+            $seen[$dedupKey] = true;
+
+            $map[$userId][] = [
+                'seconds' => $seconds,
+                'type' => $type,
             ];
         }
 
-        return $dataList;
+        return $map;
+    }
+
+    /**
+     * @param array<string, array{seconds: int, type: string}[]> $existingReminderMap
+     * @return array<string, true>
+     */
+    private function getPreviousUserIdMap(CoreEntity $entity, array $existingReminderMap): array
+    {
+        $map = [];
+
+        foreach (array_keys($existingReminderMap) as $userId) {
+            $map[$userId] = true;
+        }
+
+        if ($entity->hasLinkMultipleField('users')) {
+            $sourceList = !$entity->isAttributeChanged('usersIds') ?
+                $this->getUserIdList($entity) :
+                $entity->getFetched('usersIds');
+        } elseif ($entity->hasLinkMultipleField(Field::ASSIGNED_USERS)) {
+            $sourceList = !$entity->isAttributeChanged(Field::ASSIGNED_USERS . 'Ids') ?
+                $this->getUserIdList($entity) :
+                $entity->getFetched(Field::ASSIGNED_USERS . 'Ids');
+        } else {
+            if (!$entity->isAttributeChanged('assignedUserId')) {
+                $sourceList = $this->getUserIdList($entity);
+            } else {
+                $fetched = $entity->getFetched('assignedUserId');
+                $sourceList = is_string($fetched) && $fetched !== '' ? [$fetched] : [];
+            }
+        }
+
+        if (is_array($sourceList)) {
+            foreach ($sourceList as $id) {
+                if (is_string($id) && $id !== '') {
+                    $map[$id] = true;
+                }
+            }
+        }
+
+        return $map;
+    }
+
+    private function hadEmptyPreviousDate(CoreEntity $entity, string $dateAttribute): bool
+    {
+        if (!$entity->hasFetched($dateAttribute)) {
+            return false;
+        }
+
+        $fetchedDate = $entity->getFetched($dateAttribute);
+
+        return $fetchedDate === null || $fetchedDate === '';
     }
 
     private function getDateAttribute(string $entityType): string
@@ -187,7 +343,8 @@ class Saver implements SaverInterface
 
     private function toProcess(CoreEntity $entity, string $dateAttribute): bool
     {
-        return $this->isNewOrChanged($entity, $dateAttribute) || $entity->has('reminders');
+        return $this->isNewOrChanged($entity, $dateAttribute) ||
+            ($entity->has('reminders') && $entity->isAttributeChanged('reminders'));
     }
 
     private function onlyRemindersFieldChanged(CoreEntity $entity, string $dateAttribute): bool
@@ -196,7 +353,7 @@ class Saver implements SaverInterface
             return false;
         }
 
-        return $entity->isAttributeChanged('reminders');
+        return $entity->has('reminders') && $entity->isAttributeChanged('reminders');
     }
 
     /**
@@ -236,6 +393,25 @@ class Saver implements SaverInterface
                 'entityId' => $entity->getId(),
                 'entityType' => $entity->getEntityType(),
                 'userId' => $this->user->getId(),
+            ])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($query);
+    }
+
+    /**
+     * @param string[] $keepUserIdList
+     */
+    private function deleteAllExceptUsers(CoreEntity $entity, array $keepUserIdList): void
+    {
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->delete()
+            ->from(Reminder::ENTITY_TYPE)
+            ->where([
+                'entityId' => $entity->getId(),
+                'entityType' => $entity->getEntityType(),
+                'userId!=' => $keepUserIdList,
             ])
             ->build();
 
@@ -296,7 +472,7 @@ class Saver implements SaverInterface
             return $this->sanitizeList($list, $typeList);
         }
 
-        return $this->getEntityReminderDataList($entity);
+        return [];
     }
 
     /**

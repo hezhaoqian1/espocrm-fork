@@ -66,8 +66,19 @@ class SalesByMonth
             throw new Forbidden();
         }
 
-        if (!$this->acl->checkField(Opportunity::ENTITY_TYPE, 'amount')) {
+        if (
+            !$this->acl->checkField(Opportunity::ENTITY_TYPE, 'amount') ||
+            !$this->acl->checkField(Opportunity::ENTITY_TYPE, 'amountConverted')
+        ) {
             throw new Forbidden("No access to 'amount' field.");
+        }
+
+        if (!$this->acl->checkField(Opportunity::ENTITY_TYPE, 'stage')) {
+            throw new Forbidden("No access to 'stage' field.");
+        }
+
+        if (!$this->acl->checkField(Opportunity::ENTITY_TYPE, 'closeDate')) {
+            throw new Forbidden("No access to 'closeDate' field.");
         }
 
         [$from, $to] = $range->getRange();

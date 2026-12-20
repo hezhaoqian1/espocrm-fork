@@ -80,11 +80,22 @@ class ByStage
             throw new Forbidden();
         }
 
-        if (!$this->acl->checkField(Opportunity::ENTITY_TYPE, 'amount')) {
+        if (
+            !$this->acl->checkField(Opportunity::ENTITY_TYPE, 'amount') ||
+            !$this->acl->checkField(Opportunity::ENTITY_TYPE, 'amountConverted')
+        ) {
             throw new Forbidden("No access to 'amount' field.");
         }
 
+        if (!$this->acl->checkField(Opportunity::ENTITY_TYPE, 'stage')) {
+            throw new Forbidden("No access to 'stage' field.");
+        }
+
         [$from, $to] = $range->getRange();
+
+        if (($from || $to) && !$this->acl->checkField(Opportunity::ENTITY_TYPE, 'closeDate')) {
+            throw new Forbidden("No access to 'closeDate' field.");
+        }
 
         $options = $this->metadata->get('entityDefs.Opportunity.fields.stage.options') ?? [];
 

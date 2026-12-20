@@ -30,24 +30,46 @@
 namespace Espo\Modules\Crm\Tools\TargetList;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\Acl\Table;
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\HookManager;
+use Espo\Core\InjectableFactory;
+use Espo\Core\Record\Access\LinkCheck;
+use Espo\Core\Utils\Metadata;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\TargetList;
 use Espo\ORM\Defs\Params\RelationParam;
+use Espo\ORM\Defs\RelationDefs;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use RuntimeException;
+use stdClass;
 
 class RecordService
 {
+    private const UNLINK_BATCH_SIZE = 200;
+
+    /** @var string[] */
+    private const DEFAULT_READ_FOREIGN_LINK_LIST = [
+        'accounts',
+        'contacts',
+        'leads',
+        'users',
+    ];
+
     public function __construct(
         private EntityManager $entityManager,
         private Acl $acl,
         private HookManager $hookManager,
-        private MetadataProvider $metadataProvider
+        private MetadataProvider $metadataProvider,
+        private ?InjectableFactory $injectableFactory = null,
+        private ?Metadata $metadata = null,
+        private ?User $user = null,
     ) {}
 
     /**
@@ -59,20 +81,308 @@ class RecordService
      */
     public function unlinkAll(string $id, string $link): void
     {
+        if (!$this->acl->checkScope(TargetList::ENTITY_TYPE, Table::ACTION_EDIT)) {
+            throw new Forbidden();
+        }
+
+        if (!in_array($link, $this->metadataProvider->getTargetLinkList(), true)) {
+            throw new BadRequest("Not supported link.");
+        }
+
+        $relationDefs = $this->entityManager
+            ->getDefs()
+            ->getEntity(TargetList::ENTITY_TYPE)
+            ->tryGetRelation($link);
+
+        $this->processForbiddenLinkEditCheck($link, $relationDefs);
+
+        $foreignEntityType = $relationDefs?->hasForeignEntityType() ?
+            $relationDefs->getForeignEntityType() :
+            null;
+
+        $linkForeignAccessCheckDisabled = (bool) (
+            $this->metadata?->get([
+                'recordDefs',
+                TargetList::ENTITY_TYPE,
+                'relationships',
+                $link,
+                'linkForeignAccessCheckDisabled',
+            ]) ?? false
+        );
+
+        /** @var Table::ACTION_* $requiredForeignAction */
+        $requiredForeignAction = $this->metadata !== null ?
+            (
+                $this->metadata->get([
+                    'recordDefs',
+                    TargetList::ENTITY_TYPE,
+                    'relationships',
+                    $link,
+                    'linkRequiredForeignAccess',
+                ]) ?? Table::ACTION_EDIT
+            ) :
+            (
+                in_array($link, self::DEFAULT_READ_FOREIGN_LINK_LIST, true) ?
+                    Table::ACTION_READ :
+                    Table::ACTION_EDIT
+            );
+
+        if (
+            !$linkForeignAccessCheckDisabled &&
+            $foreignEntityType !== null &&
+            !$this->acl->checkScope($foreignEntityType, $requiredForeignAction)
+        ) {
+            throw new Forbidden();
+        }
+
         $entity = $this->getEntity($id);
 
-        $linkEntityType = $this->getLinkEntityType($entity, $link);
+        $linkCheck = $this->createLinkCheck();
+        $linkCheck?->processUnlink($entity, $link);
 
-        $updateQuery = $this->entityManager->getQueryBuilder()
-            ->update()
-            ->in($linkEntityType)
-            ->set([Attribute::DELETED => true])
-            ->where(['targetListId' => $entity->getId()])
-            ->build();
+        $foreignEntityType ??= $entity->getRelationParam($link, RelationParam::ENTITY);
 
-        $this->entityManager->getQueryExecutor()->execute($updateQuery);
+        if (!is_string($foreignEntityType) || $foreignEntityType === '') {
+            throw new RuntimeException();
+        }
+
+        if (
+            !$linkForeignAccessCheckDisabled &&
+            !$this->acl->checkScope($foreignEntityType, $requiredForeignAction)
+        ) {
+            throw new Forbidden();
+        }
+
+        $isManyToMany = $relationDefs === null || $relationDefs->isManyToMany();
+        $linkEntityType = $isManyToMany ? $this->getLinkEntityType($entity, $link) : null;
+
+        $midKey = ($relationDefs !== null && $relationDefs->hasMidKey()) ?
+            $relationDefs->getMidKey() :
+            'targetListId';
+        $foreignMidKey = ($relationDefs !== null && $relationDefs->hasForeignMidKey()) ?
+            $relationDefs->getForeignMidKey() :
+            lcfirst($foreignEntityType) . 'Id';
+        $relationConditions = ($relationDefs !== null && $isManyToMany) ?
+            $relationDefs->getConditions() :
+            [];
+
+        $relation = $this->entityManager
+            ->getRDBRepositoryByClass(TargetList::class)
+            ->getRelation($entity, $link);
+
+        $lastId = null;
+
+        while (true) {
+            $finder = $relation
+                ->order(Attribute::ID)
+                ->limit(0, self::UNLINK_BATCH_SIZE);
+
+            if ($lastId !== null) {
+                $finder = $finder->where([Attribute::ID . '>' => $lastId]);
+            }
+
+            /** @var iterable<Entity> $foreignCollection */
+            $foreignCollection = $finder->find();
+
+            $count = 0;
+            $authorizedIdList = [];
+            /** @var Entity[] $authorizedEntityList */
+            $authorizedEntityList = [];
+
+            foreach ($foreignCollection as $foreignEntity) {
+                $count++;
+                $foreignId = $foreignEntity->getId();
+                $lastId = $foreignId;
+
+                if (
+                    $this->canUnlinkForeign(
+                        $entity,
+                        $link,
+                        $foreignEntity,
+                        $linkCheck,
+                        $requiredForeignAction,
+                        $linkForeignAccessCheckDisabled
+                    )
+                ) {
+                    $authorizedIdList[] = $foreignId;
+
+                    if (!$isManyToMany) {
+                        $authorizedEntityList[] = $foreignEntity;
+                    }
+                }
+            }
+
+            if ($isManyToMany && $authorizedIdList !== [] && $linkEntityType !== null) {
+                $where = array_merge($relationConditions, [
+                    $midKey => $entity->getId(),
+                    $foreignMidKey => $authorizedIdList,
+                    Attribute::DELETED => false,
+                ]);
+
+                $updateQuery = $this->entityManager->getQueryBuilder()
+                    ->update()
+                    ->in($linkEntityType)
+                    ->set([Attribute::DELETED => true])
+                    ->where($where)
+                    ->build();
+
+                $this->entityManager->getQueryExecutor()->execute($updateQuery);
+            } elseif (!$isManyToMany) {
+                foreach ($authorizedEntityList as $authorizedEntity) {
+                    $relation->unrelate($authorizedEntity);
+                }
+            }
+
+            if ($count < self::UNLINK_BATCH_SIZE) {
+                break;
+            }
+        }
 
         $this->hookManager->process(TargetList::ENTITY_TYPE, 'afterUnlinkAll', $entity, [], ['link' => $link]);
+    }
+
+    private function createLinkCheck(): ?LinkCheck
+    {
+        if ($this->injectableFactory === null) {
+            return null;
+        }
+
+        $bindingBuilder = BindingContainerBuilder::create()
+            ->bindInstance(Acl::class, $this->acl);
+
+        if ($this->user !== null) {
+            $bindingBuilder->bindInstance(User::class, $this->user);
+        }
+
+        return $this->injectableFactory->createWithBinding(
+            LinkCheck::class,
+            $bindingBuilder->build()
+        );
+    }
+
+    /**
+     * @param Table::ACTION_* $requiredForeignAction
+     */
+    private function canUnlinkForeign(
+        TargetList $entity,
+        string $link,
+        Entity $foreignEntity,
+        ?LinkCheck $linkCheck,
+        string $requiredForeignAction,
+        bool $linkForeignAccessCheckDisabled,
+    ): bool {
+        if ($linkCheck !== null) {
+            try {
+                $linkCheck->processUnlinkForeign($entity, $link, $foreignEntity);
+
+                return true;
+            } catch (Forbidden) {
+                return false;
+            }
+        }
+
+        if ($linkForeignAccessCheckDisabled) {
+            return true;
+        }
+
+        return $this->acl->check($foreignEntity, $requiredForeignAction);
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function processForbiddenLinkEditCheck(string $link, ?RelationDefs $relationDefs): void
+    {
+        $type = $relationDefs?->getType();
+
+        if (
+            $type !== null &&
+            !in_array($type, [Entity::MANY_MANY, Entity::HAS_MANY, Entity::HAS_CHILDREN], true)
+        ) {
+            throw new Forbidden("Only manyMany, hasMany & hasChildren relations are allowed.");
+        }
+
+        if (!$this->acl->checkLink(TargetList::ENTITY_TYPE, $link, Table::ACTION_EDIT)) {
+            throw new Forbidden();
+        }
+
+        $mapData = $this->acl->getMapData();
+
+        $this->assertLinkAndFieldEditAllowed(TargetList::ENTITY_TYPE, $link, $mapData);
+
+        if (
+            $relationDefs !== null &&
+            $relationDefs->hasForeignEntityType() &&
+            $relationDefs->hasForeignRelationName()
+        ) {
+            $foreignEntityType = $relationDefs->getForeignEntityType();
+            $foreignRelationName = $relationDefs->getForeignRelationName();
+
+            if (!$this->acl->checkLink($foreignEntityType, $foreignRelationName, Table::ACTION_EDIT)) {
+                throw new Forbidden();
+            }
+
+            $this->assertLinkAndFieldEditAllowed($foreignEntityType, $foreignRelationName, $mapData);
+        }
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function assertLinkAndFieldEditAllowed(string $scope, string $link, stdClass $mapData): void
+    {
+        if (
+            in_array($link, $this->acl->getScopeForbiddenLinkList($scope, Table::ACTION_EDIT), true) ||
+            in_array($link, $this->acl->getScopeForbiddenFieldList($scope, Table::ACTION_READ), true)
+        ) {
+            throw new Forbidden();
+        }
+
+        $isAdmin = $this->acl->checkAdmin();
+
+        $restrictionTypes = [
+            GlobalRestriction::TYPE_FORBIDDEN,
+        ];
+
+        $allowAdminNonAdminReadOnlyLink =
+            $isAdmin &&
+            in_array(
+                $link,
+                $this->acl->getScopeRestrictedLinkList(
+                    $scope,
+                    [GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY]
+                ),
+                true
+            ) &&
+            !in_array(
+                $link,
+                $this->acl->getScopeRestrictedLinkList(
+                    $scope,
+                    [GlobalRestriction::TYPE_READ_ONLY]
+                ),
+                true
+            );
+
+        if (!$allowAdminNonAdminReadOnlyLink) {
+            $restrictionTypes[] = GlobalRestriction::TYPE_READ_ONLY;
+        }
+
+        if (!$isAdmin) {
+            $restrictionTypes[] = GlobalRestriction::TYPE_ONLY_ADMIN;
+            $restrictionTypes[] = GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY;
+        }
+
+        if (in_array($link, $this->acl->getScopeRestrictedFieldList($scope, $restrictionTypes), true)) {
+            throw new Forbidden();
+        }
+
+        $fieldTable = $mapData->fieldTable ?? null;
+        $scopeTable = is_object($fieldTable) ? ($fieldTable->$scope ?? null) : null;
+        $fieldRule = is_object($scopeTable) ? ($scopeTable->$link ?? null) : null;
+
+        if (is_object($fieldRule) && ($fieldRule->edit ?? null) === Table::LEVEL_NO) {
+            throw new Forbidden();
+        }
     }
 
     /**
@@ -99,7 +409,7 @@ class RecordService
      */
     private function getLinkEntityType(TargetList $entity, string $link): string
     {
-        if (!in_array($link, $this->metadataProvider->getTargetLinkList())) {
+        if (!in_array($link, $this->metadataProvider->getTargetLinkList(), true)) {
             throw new BadRequest("Not supported link.");
         }
 

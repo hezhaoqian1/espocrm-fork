@@ -62,7 +62,13 @@ class Loader implements LoaderInterface
             return;
         }
 
-        $entity->set('reminders', $this->fetchReminderDataList($entity));
+        $list = $this->fetchReminderDataList($entity);
+
+        $entity->set('reminders', $list);
+
+        if (!$entity->isNew() && !$entity->hasFetched('reminders')) {
+            $entity->setFetched('reminders', $list);
+        }
     }
 
     /**

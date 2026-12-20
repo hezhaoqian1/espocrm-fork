@@ -36,6 +36,7 @@ use Espo\Core\Name\Field;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Metadata;
+use Espo\Entities\Team;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Query\Part\Expression;
@@ -67,11 +68,45 @@ class SalesPipeline
             throw new Forbidden();
         }
 
-        if (!$this->acl->checkField(Opportunity::ENTITY_TYPE, 'amount')) {
+        if (
+            !$this->acl->checkField(Opportunity::ENTITY_TYPE, 'amount') ||
+            !$this->acl->checkField(Opportunity::ENTITY_TYPE, 'amountConverted')
+        ) {
             throw new Forbidden("No access to 'amount' field.");
         }
 
+        $stageField = $useLastStage ? 'lastStage' : 'stage';
+
+        if (!$this->acl->checkField(Opportunity::ENTITY_TYPE, $stageField)) {
+            throw new Forbidden("No access to '$stageField' field.");
+        }
+
         [$from, $to] = $range->getRange();
+
+        if (($from || $to) && !$this->acl->checkField(Opportunity::ENTITY_TYPE, 'closeDate')) {
+            throw new Forbidden("No access to 'closeDate' field.");
+        }
+
+        $hasTeamFilter = $teamId !== null && $teamId !== '';
+
+        if ($hasTeamFilter) {
+            if (
+                !$this->acl->checkField(Opportunity::ENTITY_TYPE, Field::TEAMS) ||
+                !$this->acl->checkLink(Opportunity::ENTITY_TYPE, Field::TEAMS)
+            ) {
+                throw new Forbidden("No access to 'teams' field.");
+            }
+
+            if (!$this->acl->checkScope(Team::ENTITY_TYPE, Acl\Table::ACTION_READ)) {
+                throw new Forbidden("No access to 'Team' scope.");
+            }
+
+            $team = $this->entityManager->getEntityById(Team::ENTITY_TYPE, $teamId);
+
+            if (!$team || !$this->acl->checkEntityRead($team)) {
+                throw new Forbidden("No access to team.");
+            }
+        }
 
         $lostStageList = $this->util->getLostStageList();
 
@@ -82,12 +117,6 @@ class SalesPipeline
             ->from(Opportunity::ENTITY_TYPE)
             ->withStrictAccessControl()
             ->buildQueryBuilder();
-
-        $stageField = 'stage';
-
-        if ($useLastStage) {
-            $stageField = 'lastStage';
-        }
 
         $whereClause = [
             [$stageField . '!=' => $lostStageList],
@@ -113,7 +142,7 @@ class SalesPipeline
             ];
         }
 
-        if ($teamId) {
+        if ($hasTeamFilter) {
             $whereClause[] = [
                 'teamsFilter.id' => $teamId,
             ];
@@ -133,8 +162,10 @@ class SalesPipeline
             ->group($stageField)
             ->where($whereClause);
 
-        if ($teamId) {
-            $queryBuilder->join(Field::TEAMS, 'teamsFilter');
+        if ($hasTeamFilter) {
+            $queryBuilder
+                ->join(Field::TEAMS, 'teamsFilter')
+                ->distinct();
         }
 
         $this->util->handleDistinctReportQueryBuilder($queryBuilder, $whereClause);

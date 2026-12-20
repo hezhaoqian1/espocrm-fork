@@ -68,6 +68,16 @@ class SelectBuilder implements Builder
     }
 
     /**
+     * Reset all parameters to an empty state.
+     */
+    public function reset(): self
+    {
+        $this->params = [];
+
+        return $this;
+    }
+
+    /**
      * Set FROM. For what entity type to build a query.
      */
     public function from(string $entityType, ?string $alias = null): self

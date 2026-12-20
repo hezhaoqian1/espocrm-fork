@@ -33,6 +33,7 @@ use Espo\Core\Utils\Metadata;
 use Espo\Modules\Crm\Entities\Opportunity as OpportunityEntity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
 
 class Util
@@ -55,21 +56,105 @@ class Util
      */
     public function handleDistinctReportQueryBuilder(SelectBuilder $queryBuilder, array $whereClause): void
     {
-        if (!$queryBuilder->build()->isDistinct()) {
+        $originalQuery = $queryBuilder->build();
+
+        if (!$originalQuery->isDistinct()) {
             return;
         }
 
-        $subQuery = $this->entityManager
+        $subQueryBuilder = $this->entityManager
             ->getQueryBuilder()
             ->select()
-            ->from(OpportunityEntity::ENTITY_TYPE)
-            ->select(Attribute::ID)
-            ->where($whereClause)
-            ->build();
+            ->clone($originalQuery)
+            ->select([Attribute::ID])
+            ->group([])
+            ->order([])
+            ->limit(null, null);
 
-        $queryBuilder->where([
-            'id=s' => $subQuery,
-        ]);
+        if ($whereClause !== []) {
+            $missingClause = $this->extractMissingWhereClause(
+                $originalQuery->getRaw()['whereClause'] ?? [],
+                $whereClause
+            );
+
+            if ($missingClause !== []) {
+                $subQueryBuilder->where($missingClause);
+            }
+        }
+
+        $subQueryRaw = $subQueryBuilder->build()->getRaw();
+        unset(
+            $subQueryRaw['havingClause'],
+            $subQueryRaw['forUpdate'],
+            $subQueryRaw['forShare'],
+            $subQueryRaw['lockWait']
+        );
+
+        $subQuery = Select::fromRaw($subQueryRaw);
+
+        $raw = $originalQuery->getRaw();
+        $outerRaw = [
+            'from' => $originalQuery->getFrom() ?? OpportunityEntity::ENTITY_TYPE,
+            'whereClause' => [
+                'id=s' => $subQuery,
+            ],
+        ];
+
+        $preservedKeys = [
+            'fromAlias',
+            'select',
+            'groupBy',
+            'orderBy',
+            'havingClause',
+            'offset',
+            'limit',
+            'withDeleted',
+            'useIndex',
+        ];
+
+        foreach ($preservedKeys as $key) {
+            if (array_key_exists($key, $raw)) {
+                $outerRaw[$key] = $raw[$key];
+            }
+        }
+
+        $queryBuilder
+            ->reset()
+            ->clone(Select::fromRaw($outerRaw));
+    }
+
+    /**
+     * @param mixed $existingWhereClause
+     * @param array<string|int, mixed> $whereClause
+     * @return array<string|int, mixed>
+     */
+    private function extractMissingWhereClause(mixed $existingWhereClause, array $whereClause): array
+    {
+        if (!is_array($existingWhereClause) || $existingWhereClause === []) {
+            return $whereClause;
+        }
+
+        if (in_array($whereClause, $existingWhereClause, true)) {
+            return [];
+        }
+
+        $missing = [];
+
+        foreach ($whereClause as $key => $value) {
+            if (is_int($key)) {
+                if (!in_array($value, $existingWhereClause, true)) {
+                    $missing[] = $value;
+                }
+
+                continue;
+            }
+
+            if (!array_key_exists($key, $existingWhereClause) || $existingWhereClause[$key] !== $value) {
+                $missing[$key] = $value;
+            }
+        }
+
+        return $missing;
     }
 
     /**

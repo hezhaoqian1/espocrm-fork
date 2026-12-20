@@ -66,11 +66,30 @@ class ByLeadSource
             throw new Forbidden();
         }
 
-        if (!$this->acl->checkField(Opportunity::ENTITY_TYPE, 'amount')) {
+        if (
+            !$this->acl->checkField(Opportunity::ENTITY_TYPE, 'amount') ||
+            !$this->acl->checkField(Opportunity::ENTITY_TYPE, 'amountWeightedConverted')
+        ) {
             throw new Forbidden("No access to 'amount' field.");
         }
 
+        if (!$this->acl->checkField(Opportunity::ENTITY_TYPE, 'probability')) {
+            throw new Forbidden("No access to 'probability' field.");
+        }
+
+        if (!$this->acl->checkField(Opportunity::ENTITY_TYPE, 'stage')) {
+            throw new Forbidden("No access to 'stage' field.");
+        }
+
+        if (!$this->acl->checkField(Opportunity::ENTITY_TYPE, 'leadSource')) {
+            throw new Forbidden("No access to 'leadSource' field.");
+        }
+
         [$from, $to] = $range->getRange();
+
+        if (($from || $to) && !$this->acl->checkField(Opportunity::ENTITY_TYPE, 'closeDate')) {
+            throw new Forbidden("No access to 'closeDate' field.");
+        }
 
         $options = $this->metadata->get('entityDefs.Lead.fields.source.options', []);
 
@@ -80,8 +99,8 @@ class ByLeadSource
                 ->from(Opportunity::ENTITY_TYPE)
                 ->withStrictAccessControl()
                 ->buildQueryBuilder();
-        } catch (BadRequest|Forbidden $e) {
-            throw new RuntimeException($e->getMessage());
+        } catch (BadRequest $e) {
+            throw new RuntimeException($e->getMessage(), 0, $e);
         }
 
         $whereClause = [
