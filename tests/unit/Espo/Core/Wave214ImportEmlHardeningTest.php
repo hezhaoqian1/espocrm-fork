@@ -253,7 +253,10 @@ class Wave214ImportEmlHardeningTest extends TestCase
         $userAcl = $this->createMock(Acl::class);
         $userAcl->method('checkScope')->willReturn(true);
         $userAcl->method('checkEntityRead')->willReturnCallback(
-            static fn (Entity $e): bool => $e->getId() === 'email-own-111'
+            static fn (Entity $e): bool => $e instanceof Attachment || $e->getId() === 'email-own-111'
+        );
+        $userAcl->method('checkEntityDelete')->willReturnCallback(
+            static fn (Entity $e): bool => $e instanceof Attachment
         );
 
         $aclManager = $this->createMock(AclManager::class);
@@ -357,6 +360,7 @@ class Wave214ImportEmlHardeningTest extends TestCase
         $contactSb = $this->createMock(RDBSelectBuilder::class);
         $contactSb->method('where')->willReturnSelf();
         $contactSb->method('order')->willReturnSelf();
+        $contactSb->method('limit')->willReturnSelf();
         $contactSb->method('sth')->willReturnSelf();
         $contactSb->method('findOne')->willReturn($secretContact);
         $contactSb->method('find')->willReturn(new EntityCollection([$secretContact, $ownContact], Contact::ENTITY_TYPE));
@@ -367,6 +371,7 @@ class Wave214ImportEmlHardeningTest extends TestCase
         $emptySb = $this->createMock(RDBSelectBuilder::class);
         $emptySb->method('where')->willReturnSelf();
         $emptySb->method('order')->willReturnSelf();
+        $emptySb->method('limit')->willReturnSelf();
         $emptySb->method('sth')->willReturnSelf();
         $emptySb->method('findOne')->willReturn(null);
         $emptySb->method('find')->willReturn(new EntityCollection([]));
@@ -476,6 +481,7 @@ class Wave214ImportEmlHardeningTest extends TestCase
         $contactSb2 = $this->createMock(RDBSelectBuilder::class);
         $contactSb2->method('where')->willReturnSelf();
         $contactSb2->method('order')->willReturnSelf();
+        $contactSb2->method('limit')->willReturnSelf();
         $contactSb2->method('sth')->willReturnSelf();
         $contactSb2->method('find')->willReturn(new EntityCollection([$contactWithSecretAcc], Contact::ENTITY_TYPE));
         $contactRepo2 = $this->createMock(RDBRepository::class);

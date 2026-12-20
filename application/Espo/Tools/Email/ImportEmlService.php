@@ -101,21 +101,28 @@ class ImportEmlService implements AclManagerAware
         if ($effectiveUser !== null) {
             if (
                 $effectiveUser->isPortal() ||
-                ($effectiveUser->has('isActive') && !$effectiveUser->isActive())
+                ($effectiveUser->has('isActive') && !$effectiveUser->isActive()) ||
+                $this->aclManager === null
             ) {
                 throw new Forbidden('User is not allowed to import EML.');
             }
 
-            if ($this->aclManager !== null) {
-                $userAcl = $this->aclManager->createUserAcl($effectiveUser);
+            $userAcl = $this->aclManager->createUserAcl($effectiveUser);
 
-                if (
-                    !$userAcl->checkScope('ImportEml') ||
-                    !$userAcl->checkScope('Import') ||
-                    !$userAcl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE)
-                ) {
-                    throw new Forbidden('User is not allowed to import EML.');
-                }
+            if (
+                !$userAcl->checkScope('ImportEml') ||
+                !$userAcl->checkScope('Import') ||
+                !$userAcl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE)
+            ) {
+                throw new Forbidden('User is not allowed to import EML.');
+            }
+
+            if (
+                $attachment->isBeingUploaded() ||
+                !$userAcl->checkEntityRead($attachment) ||
+                !$userAcl->checkEntityDelete($attachment)
+            ) {
+                throw new Forbidden('User is not allowed to import this attachment.');
             }
         }
 

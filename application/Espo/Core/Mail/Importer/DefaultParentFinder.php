@@ -213,47 +213,63 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
         return null;
     }
 
+    private const int ADDRESS_LOOKUP_BATCH_SIZE = 50;
+
     private function getByAddressForAcl(string $emailAddress, Acl $acl): ?Entity
     {
         if (
             $acl->checkScope(Contact::ENTITY_TYPE, Table::ACTION_READ) &&
             $acl->checkField(Contact::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ)
         ) {
-            $contacts = $this->entityManager
-                ->getRDBRepositoryByClass(Contact::class)
-                ->where(['emailAddress' => $emailAddress])
-                ->order(Attribute::ID)
-                ->sth()
-                ->find();
+            $offset = 0;
 
-            foreach ($contacts as $contact) {
-                if (!$acl->checkEntityRead($contact)) {
-                    continue;
-                }
+            while (true) {
+                $contacts = $this->entityManager
+                    ->getRDBRepositoryByClass(Contact::class)
+                    ->where(['emailAddress' => $emailAddress])
+                    ->order(Attribute::ID)
+                    ->limit($offset, self::ADDRESS_LOOKUP_BATCH_SIZE)
+                    ->find();
 
-                if (
-                    !$this->config->get('b2cMode') &&
-                    $this->isEntityTypeAllowed(Account::ENTITY_TYPE) &&
-                    $acl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ) &&
-                    $acl->checkField(Contact::ENTITY_TYPE, 'account', Table::ACTION_READ)
-                ) {
-                    $contactAccount = $contact->getAccount();
+                $count = 0;
 
-                    if ($contactAccount !== null) {
-                        $fullAccount = $this->entityManager->getEntityById(
-                            Account::ENTITY_TYPE,
-                            $contactAccount->getId()
-                        );
+                foreach ($contacts as $contact) {
+                    $count++;
 
-                        if ($fullAccount !== null && $acl->checkEntityRead($fullAccount)) {
-                            return $fullAccount;
+                    if (!$acl->checkEntityRead($contact)) {
+                        continue;
+                    }
+
+                    if (
+                        !$this->config->get('b2cMode') &&
+                        $this->isEntityTypeAllowed(Account::ENTITY_TYPE) &&
+                        $acl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ) &&
+                        $acl->checkField(Contact::ENTITY_TYPE, 'account', Table::ACTION_READ)
+                    ) {
+                        $contactAccount = $contact->getAccount();
+
+                        if ($contactAccount !== null) {
+                            $fullAccount = $this->entityManager->getEntityById(
+                                Account::ENTITY_TYPE,
+                                $contactAccount->getId()
+                            );
+
+                            if ($fullAccount !== null && $acl->checkEntityRead($fullAccount)) {
+                                return $fullAccount;
+                            }
                         }
+                    }
+
+                    if ($this->isEntityTypeAllowed(Contact::ENTITY_TYPE)) {
+                        return $contact;
                     }
                 }
 
-                if ($this->isEntityTypeAllowed(Contact::ENTITY_TYPE)) {
-                    return $contact;
+                if ($count < self::ADDRESS_LOOKUP_BATCH_SIZE) {
+                    break;
                 }
+
+                $offset += self::ADDRESS_LOOKUP_BATCH_SIZE;
             }
         }
 
@@ -262,17 +278,31 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
             $acl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ) &&
             $acl->checkField(Account::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ)
         ) {
-            $accounts = $this->entityManager
-                ->getRDBRepositoryByClass(Account::class)
-                ->where(['emailAddress' => $emailAddress])
-                ->order(Attribute::ID)
-                ->sth()
-                ->find();
+            $offset = 0;
 
-            foreach ($accounts as $account) {
-                if ($acl->checkEntityRead($account)) {
-                    return $account;
+            while (true) {
+                $accounts = $this->entityManager
+                    ->getRDBRepositoryByClass(Account::class)
+                    ->where(['emailAddress' => $emailAddress])
+                    ->order(Attribute::ID)
+                    ->limit($offset, self::ADDRESS_LOOKUP_BATCH_SIZE)
+                    ->find();
+
+                $count = 0;
+
+                foreach ($accounts as $account) {
+                    $count++;
+
+                    if ($acl->checkEntityRead($account)) {
+                        return $account;
+                    }
                 }
+
+                if ($count < self::ADDRESS_LOOKUP_BATCH_SIZE) {
+                    break;
+                }
+
+                $offset += self::ADDRESS_LOOKUP_BATCH_SIZE;
             }
         }
 
@@ -281,17 +311,31 @@ class DefaultParentFinder implements ParentFinder, AclManagerAware
             $acl->checkScope(Lead::ENTITY_TYPE, Table::ACTION_READ) &&
             $acl->checkField(Lead::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ)
         ) {
-            $leads = $this->entityManager
-                ->getRDBRepositoryByClass(Lead::class)
-                ->where(['emailAddress' => $emailAddress])
-                ->order(Attribute::ID)
-                ->sth()
-                ->find();
+            $offset = 0;
 
-            foreach ($leads as $lead) {
-                if ($acl->checkEntityRead($lead)) {
-                    return $lead;
+            while (true) {
+                $leads = $this->entityManager
+                    ->getRDBRepositoryByClass(Lead::class)
+                    ->where(['emailAddress' => $emailAddress])
+                    ->order(Attribute::ID)
+                    ->limit($offset, self::ADDRESS_LOOKUP_BATCH_SIZE)
+                    ->find();
+
+                $count = 0;
+
+                foreach ($leads as $lead) {
+                    $count++;
+
+                    if ($acl->checkEntityRead($lead)) {
+                        return $lead;
+                    }
                 }
+
+                if ($count < self::ADDRESS_LOOKUP_BATCH_SIZE) {
+                    break;
+                }
+
+                $offset += self::ADDRESS_LOOKUP_BATCH_SIZE;
             }
         }
 

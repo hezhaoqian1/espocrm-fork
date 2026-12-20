@@ -65,12 +65,14 @@ use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Entity;
+use Espo\ORM\Exceptions\DeadlockException;
 use Espo\ORM\Name\Attribute;
 use Espo\Repositories\Email as EmailRepository;
 use Espo\ORM\EntityManager;
 use Espo\Tools\Email\GroupFolderApplier;
 use Espo\Tools\Stream\Jobs\ProcessNoteAcl;
 
+use Closure;
 use DateTime;
 use Exception;
 use Throwable;
@@ -185,33 +187,45 @@ class DefaultImporter implements Importer, AclManagerAware
 
         try {
             if (!$data->fetchOnlyHeader()) {
-                $canCreateAttachments = $importingUser === null || (
+                $canCreateRegularAttachments = $importingUser === null || (
                     $importingUserAcl !== null &&
                     $importingUserAcl->checkScope(Attachment::ENTITY_TYPE, Table::ACTION_CREATE) &&
-                    $importingUserAcl->checkField(Email::ENTITY_TYPE, 'attachments', Table::ACTION_EDIT)
+                    $importingUserAcl->checkField(Email::ENTITY_TYPE, 'attachments', Table::ACTION_EDIT) &&
+                    !in_array(
+                        'attachments',
+                        $importingUserAcl->getScopeForbiddenLinkList(Email::ENTITY_TYPE, Table::ACTION_EDIT),
+                        true
+                    )
+                );
+                $canCreateInlineAttachments = $importingUser === null || (
+                    $importingUserAcl !== null &&
+                    $importingUserAcl->checkScope(Attachment::ENTITY_TYPE, Table::ACTION_CREATE) &&
+                    $importingUserAcl->checkField(Email::ENTITY_TYPE, 'body', Table::ACTION_EDIT)
                 );
 
                 if ($parser instanceof MailMimeParser) {
                     $inlineAttachmentList = $parser->parseBodyAndAttachments(
                         $message,
                         $email,
-                        !$canCreateAttachments,
-                        $importingUser?->getId()
+                        !$canCreateRegularAttachments,
+                        $importingUser?->getId(),
+                        !$canCreateInlineAttachments,
                     );
                 } else {
                     $inlineAttachmentList = $parser->getInlineAttachmentList($message, $email);
 
                     if ($importingUser !== null) {
-                        if (!$canCreateAttachments) {
+                        if (!$canCreateInlineAttachments && $inlineAttachmentList !== []) {
+                            $this->cleanupInlineAttachmentEntities($inlineAttachmentList, false);
+                            $inlineAttachmentList = [];
+                        }
+
+                        if (!$canCreateRegularAttachments) {
                             $hasRegularAttachments = is_array($email->get('attachmentsIds')) && $email->get('attachmentsIds') !== [];
 
-                            if ($inlineAttachmentList !== [] || $hasRegularAttachments) {
-                                $this->cleanupAttachments($inlineAttachmentList, $email);
-                                $inlineAttachmentList = [];
-
-                                if ($hasRegularAttachments) {
-                                    $email->set('attachmentsIds', []);
-                                }
+                            if ($hasRegularAttachments) {
+                                $this->cleanupAttachments([], $email, false);
+                                $email->set('attachmentsIds', []);
                             }
                         } else {
                             $this->stampRegularAttachmentsCreatedBy($email, $importingUser->getId());
@@ -224,7 +238,7 @@ class DefaultImporter implements Importer, AclManagerAware
                 $toSkip = $this->processFilters($email, $data->getFilterList());
 
                 if ($toSkip) {
-                    $this->cleanupAttachments($inlineAttachmentList, $email);
+                    $this->cleanupAttachments($inlineAttachmentList, $email, false);
 
                     return null;
                 }
@@ -264,7 +278,9 @@ class DefaultImporter implements Importer, AclManagerAware
                 $this->applyGroupFolder($email, $email->getGroupFolder()->getId());
             }
         } catch (Throwable $e) {
-            $this->cleanupAttachments($inlineAttachmentList, $email);
+            if (!($e instanceof DeadlockException && $this->entityManager->getTransactionManager()->getLevel() > 0)) {
+                $this->cleanupAttachments($inlineAttachmentList, $email, true);
+            }
 
             throw $e;
         }
@@ -287,7 +303,7 @@ class DefaultImporter implements Importer, AclManagerAware
                     }
 
                     if ($duplicate->getStatus() !== Email::STATUS_BEING_IMPORTED) {
-                        $this->cleanupAttachments($inlineAttachmentList, $email);
+                        $this->cleanupAttachments($inlineAttachmentList, $email, false);
                         $this->entityManager->refreshEntity($duplicate);
 
                         $this->processDuplicate($duplicate, $data, $email->getGroupFolder()?->getId());
@@ -300,22 +316,27 @@ class DefaultImporter implements Importer, AclManagerAware
                     $this->entityManager->getLocker()->rollback();
                 }
 
-                $this->cleanupAttachments($inlineAttachmentList, $email);
+                if (!($e instanceof DeadlockException && $this->entityManager->getTransactionManager()->getLevel() > 0)) {
+                    $this->cleanupAttachments($inlineAttachmentList, $email, true);
+                }
 
                 throw $e;
             }
         }
 
         if ($duplicate) {
+            $duplicateSucceeded = false;
+
             try {
                 $this->copyAttributesToDuplicate($email, $duplicate);
                 $this->getEmailRepository()->fillAccount($duplicate, $importingUser !== null, $importingUserAcl);
 
                 $this->processDuplicate($duplicate, $data, $email->getGroupFolder()?->getId());
+                $duplicateSucceeded = true;
 
                 return $duplicate;
             } finally {
-                $this->cleanupAttachments($inlineAttachmentList, $email);
+                $this->cleanupAttachments($inlineAttachmentList, $email, !$duplicateSucceeded);
             }
         }
 
@@ -344,7 +365,9 @@ class DefaultImporter implements Importer, AclManagerAware
                 $this->entityManager->getLocker()->rollback();
             }
 
-            $this->cleanupAttachments($inlineAttachmentList, $email);
+            if (!($e instanceof DeadlockException && $this->entityManager->getTransactionManager()->getLevel() > 0)) {
+                $this->cleanupAttachments($inlineAttachmentList, $email, true);
+            }
 
             throw $e;
         }
@@ -374,8 +397,11 @@ class DefaultImporter implements Importer, AclManagerAware
 
             $this->processAttachmentSave($inlineAttachmentList, $email, $importingUser);
         } catch (Throwable $e) {
-            if (!$finalized) {
-                $this->cleanupAttachments($inlineAttachmentList, $email);
+            if (
+                !$finalized &&
+                !($e instanceof DeadlockException && $this->entityManager->getTransactionManager()->getLevel() > 0)
+            ) {
+                $this->cleanupAttachments($inlineAttachmentList, $email, true);
                 $this->cleanupFailedImportStub($email);
             }
 
@@ -530,8 +556,11 @@ class DefaultImporter implements Importer, AclManagerAware
      *
      * @param Attachment[] $inlineAttachmentList
      */
-    private function cleanupAttachments(array $inlineAttachmentList, Email $email): void
-    {
+    private function cleanupAttachments(
+        array $inlineAttachmentList,
+        Email $email,
+        bool $inExceptionHandler = false,
+    ): void {
         /** @var array<string, Attachment> $byId */
         $byId = [];
 
@@ -549,11 +578,10 @@ class DefaultImporter implements Importer, AclManagerAware
                     continue;
                 }
 
-                try {
-                    $loaded = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $id);
-                } catch (Throwable) {
-                    continue;
-                }
+                $loaded = $this->runBestEffortCleanupStep(
+                    fn (): ?Entity => $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $id),
+                    !$inExceptionHandler
+                );
 
                 if ($loaded instanceof Attachment) {
                     $byId[$id] = $loaded;
@@ -562,11 +590,33 @@ class DefaultImporter implements Importer, AclManagerAware
         }
 
         foreach ($byId as $attachment) {
-            try {
-                $this->entityManager->removeEntity($attachment);
-            } catch (Throwable) {
-                // Best-effort cleanup; preserve original import error.
+            $this->runBestEffortCleanupStep(
+                function () use ($attachment): void {
+                    $this->entityManager->removeEntity($attachment);
+                },
+                !$inExceptionHandler
+            );
+        }
+    }
+
+    /**
+     * @param Attachment[] $inlineAttachmentList
+     */
+    private function cleanupInlineAttachmentEntities(
+        array $inlineAttachmentList,
+        bool $inExceptionHandler = false,
+    ): void {
+        foreach ($inlineAttachmentList as $attachment) {
+            if (!$attachment->hasId()) {
+                continue;
             }
+
+            $this->runBestEffortCleanupStep(
+                function () use ($attachment): void {
+                    $this->entityManager->removeEntity($attachment);
+                },
+                !$inExceptionHandler
+            );
         }
     }
 
@@ -580,14 +630,48 @@ class DefaultImporter implements Importer, AclManagerAware
             return;
         }
 
-        try {
-            $fresh = $this->entityManager->getEntityById(Email::ENTITY_TYPE, $email->getId());
+        $this->runBestEffortCleanupStep(
+            function () use ($email): void {
+                $fresh = $this->entityManager->getEntityById(Email::ENTITY_TYPE, $email->getId());
 
-            if ($fresh instanceof Email && $fresh->getStatus() === Email::STATUS_BEING_IMPORTED) {
-                $this->entityManager->removeEntity($fresh, [SaveOption::SILENT => true]);
+                if ($fresh instanceof Email && $fresh->getStatus() === Email::STATUS_BEING_IMPORTED) {
+                    $this->entityManager->removeEntity($fresh, [SaveOption::SILENT => true]);
+                }
+            },
+            false
+        );
+    }
+
+    /**
+     * Execute a best-effort cleanup DB step safely across MariaDB and PostgreSQL:
+     * - Inside an active transaction (txLevel > 0), wrap in a nested savepoint so a SQL error
+     *   never leaves PostgreSQL in an aborted (25P02) state for subsequent cleanup or callers.
+     * - Always rethrow DeadlockException when inside a transaction or outside an exception handler
+     *   so TransactionManager can roll back/retry instead of silently losing writes.
+     *
+     * @template T
+     * @param Closure(): T $step
+     * @return T|null
+     */
+    private function runBestEffortCleanupStep(Closure $step, bool $rethrowDeadlock): mixed
+    {
+        $txManager = $this->entityManager->getTransactionManager();
+        $inTx = $txManager->getLevel() > 0;
+
+        try {
+            if ($inTx) {
+                return $txManager->run($step);
             }
+
+            return $step();
+        } catch (DeadlockException $e) {
+            if ($inTx || $rethrowDeadlock) {
+                throw $e;
+            }
+
+            return null;
         } catch (Throwable) {
-            // Best-effort cleanup; preserve original import error.
+            return null;
         }
     }
 
@@ -872,6 +956,7 @@ class DefaultImporter implements Importer, AclManagerAware
         if ($importingUser !== null) {
             if (
                 $importingUserAcl === null ||
+                !$importingUserAcl->checkScope(Email::ENTITY_TYPE, Table::ACTION_READ) ||
                 !$importingUserAcl->checkField(Email::ENTITY_TYPE, 'replied', Table::ACTION_EDIT) ||
                 !$importingUserAcl->checkField(Email::ENTITY_TYPE, 'messageId', Table::ACTION_READ)
             ) {
@@ -882,7 +967,6 @@ class DefaultImporter implements Importer, AclManagerAware
                 ->getRDBRepositoryByClass(Email::class)
                 ->where(['messageId' => $inReplyTo])
                 ->order(Attribute::ID)
-                ->sth()
                 ->find();
 
             $replied = null;
@@ -978,13 +1062,20 @@ class DefaultImporter implements Importer, AclManagerAware
 
                 $this->entityManager->saveEntity($attachment, $options);
             } catch (Throwable $e) {
-                for ($i = $index; $i < count($list); $i++) {
-                    try {
-                        if ($list[$i]->hasId()) {
-                            $this->entityManager->removeEntity($list[$i]);
+                if (!($e instanceof DeadlockException && $this->entityManager->getTransactionManager()->getLevel() > 0)) {
+                    for ($i = $index; $i < count($list); $i++) {
+                        $remaining = $list[$i];
+
+                        if (!$remaining->hasId()) {
+                            continue;
                         }
-                    } catch (Throwable) {
-                        // Best-effort cleanup of remaining unlinked inline attachments.
+
+                        $this->runBestEffortCleanupStep(
+                            function () use ($remaining): void {
+                                $this->entityManager->removeEntity($remaining);
+                            },
+                            false
+                        );
                     }
                 }
 

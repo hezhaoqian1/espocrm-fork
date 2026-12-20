@@ -982,6 +982,7 @@ class Wave217StrictAuditFixesTest extends TestCase
         );
 
         $aclReply = $this->createMock(Acl::class);
+        $aclReply->method('checkScope')->willReturn(true);
         $aclReply->method('checkField')->willReturn(true);
         $aclReply->method('checkEntityRead')->willReturnCallback(
             static fn (Entity $e): bool => $e->getId() === 'email-dup-2'

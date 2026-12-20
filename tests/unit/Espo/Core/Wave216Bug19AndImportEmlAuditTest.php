@@ -499,7 +499,8 @@ class Wave216Bug19AndImportEmlAuditTest extends TestCase
             'QA [11:02] MEDIUM-3: Remaining unsaved inline attachments must be cleaned up when processAttachmentSave() fails.'
         );
 
-        // 4. QA [11:02] MEDIUM-4: DefaultParentFinder::getByAddressForAcl() must use sth() streaming AND
+        // 4. QA [11:02] MEDIUM-4 / Wave #220 MEDIUM-4: DefaultParentFinder::getByAddressForAcl() must use
+        //    bounded chunked limit()->find() (avoiding open sth() cursor overlapping nested queries) AND
         //    sort custom Person/Company candidates deterministically by ID!
         $emailDefs = EntityDefs::fromRaw([
             'fields' => [
@@ -512,14 +513,15 @@ class Wave216Bug19AndImportEmlAuditTest extends TestCase
         $defsMock = $this->createMock(Defs::class);
         $defsMock->method('getEntity')->with(Email::ENTITY_TYPE)->willReturn($emailDefs);
 
-        $sthCalled = false;
+        $limitCalled = false;
         $contactSb = $this->createMock(RDBSelectBuilder::class);
         $contactSb->method('order')->willReturnSelf();
-        $contactSb->method('sth')->willReturnCallback(static function () use (&$sthCalled, $contactSb): RDBSelectBuilder {
-            $sthCalled = true;
+        $contactSb->method('limit')->willReturnCallback(static function () use (&$limitCalled, $contactSb): RDBSelectBuilder {
+            $limitCalled = true;
 
             return $contactSb;
         });
+        $contactSb->expects($this->never())->method('sth');
         $contactSb->method('find')->willReturn(new EntityCollection([]));
 
         $contactRepo = $this->createMock(RDBRepository::class);
@@ -570,7 +572,7 @@ class Wave216Bug19AndImportEmlAuditTest extends TestCase
 
         $found = $finder->findForUser($emailIncoming, $msgEmpty, $userMock);
 
-        $this->assertTrue($sthCalled, 'QA [11:02] MEDIUM-4: getByAddressForAcl() must stream via sth() instead of unbounded find().');
+        $this->assertTrue($limitCalled, 'getByAddressForAcl() must use bounded chunked limit()->find() instead of unbounded find().');
         $this->assertNotNull($found);
         $this->assertSame(
             'partner-a',

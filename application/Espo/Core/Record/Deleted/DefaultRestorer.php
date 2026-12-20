@@ -155,10 +155,13 @@ class DefaultRestorer implements Restorer
             if ($attrDefs !== null) {
                 $source = $attrDefs->getParam('source');
                 $isDbSource = $source === null || $source === '' || $source === 'db';
-                $hasValidCustomOrder = $this->hasValidCustomOrder($attrDefs->getParam('order'));
+                $orderParam = $attrDefs->getParam('order');
+                $hasCustomOrderParam = !empty($orderParam);
+                $hasValidCustomOrder = $this->hasValidCustomOrder($orderParam);
                 $isOrderDisabled = !empty($attrDefs->getParam('orderDisabled')) ||
                     !empty($this->metadata->get(['entityDefs', $foreignEntityType, 'fields', $orderBy, 'orderDisabled']));
                 $isOrderable = (!$attrDefs->isNotStorable() || $hasValidCustomOrder) &&
+                    (!$hasCustomOrderParam || $hasValidCustomOrder) &&
                     $attrDefs->getType() !== AttributeType::FOREIGN &&
                     $isDbSource &&
                     !$isOrderDisabled;
@@ -221,14 +224,19 @@ class DefaultRestorer implements Restorer
     private function hasValidCustomOrder(mixed $orderParam): bool
     {
         if (is_string($orderParam)) {
-            return !empty($orderParam);
+            return !empty($orderParam) && trim($orderParam) !== '';
         }
 
         if (!is_array($orderParam)) {
             return false;
         }
 
-        if (isset($orderParam['sql']) && is_string($orderParam['sql']) && !empty($orderParam['sql'])) {
+        if (
+            isset($orderParam['sql']) &&
+            is_string($orderParam['sql']) &&
+            !empty($orderParam['sql']) &&
+            trim($orderParam['sql']) !== ''
+        ) {
             return true;
         }
 
@@ -237,7 +245,12 @@ class DefaultRestorer implements Restorer
         }
 
         foreach ($orderParam['order'] as $item) {
-            if (!is_array($item) || !isset($item[0]) || !is_string($item[0]) || $item[0] === '') {
+            if (
+                !is_array($item) ||
+                !isset($item[0]) ||
+                !is_string($item[0]) ||
+                trim($item[0]) === ''
+            ) {
                 return false;
             }
         }

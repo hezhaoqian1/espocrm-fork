@@ -134,7 +134,8 @@ class Wave218QaRedTeamClosureTest extends TestCase
         $em->method('getRDBRepositoryByClass')->with(Email::class)->willReturn($emailRepo);
 
         $parser = $this->createMock(Parser::class);
-        $parser->method('getHeader')->with($this->anything(), 'In-Reply-To')->willReturn('<target@example.com>');
+        $parser->method('hasHeader')->with($this->anything(), 'in-Reply-To')->willReturn(true);
+        $parser->method('getHeader')->with($this->anything(), 'in-Reply-To')->willReturn('<target@example.com>');
 
         $importer = new DefaultImporter(
             $em,
@@ -157,6 +158,7 @@ class Wave218QaRedTeamClosureTest extends TestCase
         $user->method('getId')->willReturn('u-importer');
 
         $aclHideMsgId = $this->createMock(Acl::class);
+        $aclHideMsgId->method('checkScope')->willReturn(true);
         $aclHideMsgId->method('checkField')->willReturnCallback(
             static fn (string $scope, string $field, string $action): bool =>
                 !($scope === Email::ENTITY_TYPE && $field === 'messageId' && $action === Table::ACTION_READ)
@@ -165,6 +167,38 @@ class Wave218QaRedTeamClosureTest extends TestCase
 
         $mInReplyTo = (new ReflectionClass(DefaultImporter::class))->getMethod('processInReplyTo');
         $mInReplyTo->invoke($importer, $parser, $this->createMock(Message::class), $targetEmail, $user, $aclHideMsgId);
+
+        // Positive control for 1a: when Email.messageId READ is allowed, setReplied IS called!
+        $repliedEmailPos = $this->createMock(Email::class);
+        $repliedEmailPos->method('getId')->willReturn('email-replied-pos');
+        $repliedEmailPos->method('getTeams')->willReturn(\Espo\Core\Field\LinkMultiple::create());
+        $posSb = $this->createMock(RDBSelectBuilder::class);
+        $posSb->method('order')->willReturnSelf();
+        $posSb->method('find')->willReturn(new EntityCollection([$repliedEmailPos]));
+        $posRepo = $this->createMock(RDBRepository::class);
+        $posRepo->method('where')->willReturn($posSb);
+        $emPos = $this->createMock(EntityManager::class);
+        $emPos->method('getRDBRepositoryByClass')->with(Email::class)->willReturn($posRepo);
+        $importerPos = new DefaultImporter(
+            $emPos,
+            $this->createMock(Config::class),
+            $this->createMock(AssignmentNotificatorFactory::class),
+            $this->createMock(ParserFactory::class),
+            $this->createMock(LinkMultipleSaver::class),
+            $this->createMock(DuplicateFinder::class),
+            $this->createMock(JobSchedulerFactory::class),
+            $this->createMock(ParentFinder::class),
+            $this->createMock(AutoReplyDetector::class),
+            $this->createMock(EmailSaver::class),
+            $this->createMock(GroupFolderApplier::class),
+        );
+        $targetEmailPos = $this->createMock(Email::class);
+        $targetEmailPos->expects($this->once())->method('setReplied')->with($repliedEmailPos);
+        $aclAllowMsgId = $this->createMock(Acl::class);
+        $aclAllowMsgId->method('checkScope')->willReturn(true);
+        $aclAllowMsgId->method('checkField')->willReturn(true);
+        $aclAllowMsgId->method('checkEntityRead')->willReturn(true);
+        $mInReplyTo->invoke($importerPos, $parser, $this->createMock(Message::class), $targetEmailPos, $user, $aclAllowMsgId);
 
         // 1b. Repositories\Email::afterSave() MUST NOT setIsReplied()/saveEntity($replied) when importing user cannot EDIT $replied!
         $readOnlyReplied = $this->createMock(Email::class);
@@ -400,7 +434,9 @@ class Wave218QaRedTeamClosureTest extends TestCase
             }
         );
 
-        $parser = new MailMimeParser($em, $this->createMock(MimeType::class));
+        $mimeType = $this->createMock(MimeType::class);
+        $mimeType->method('isImage')->willReturn(true);
+        $parser = new MailMimeParser($em, $mimeType);
         $message = new MessageWrapper(1, null, $parser, $rawEml);
 
         $emailDefs = [
@@ -428,6 +464,7 @@ class Wave218QaRedTeamClosureTest extends TestCase
             $removedAttachments,
             'QA [12:28] MEDIUM-2: Previously saved inline attachment #1 must be cleaned up when attachment #2 throws.'
         );
+        $this->assertSame([], $email->get('attachmentsIds') ?? []);
 
         // 3b. When skipAttachments=true (user lacks Attachment CREATE / Email.attachments EDIT), zero attachments are persisted!
         $emSkip = $this->createMock(EntityManager::class);

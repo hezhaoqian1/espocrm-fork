@@ -184,27 +184,20 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return $this->defaultAccessChecker->checkEntityRead($user, $entity, $data);
         }
 
-        $targetField = $entity->getTargetField();
-
         if ($related !== null) {
+            $isNoteStreamParent = $parent instanceof Note &&
+                $related->getEntityType() === $parent->getParentType() &&
+                $related->getId() === $parent->getParentId();
+
             if ($related instanceof Note) {
                 if (!$this->checkEntityReadNoteParent($user, $related, $entity)) {
                     return false;
                 }
-            } else {
-                if (!$this->aclManager->tryCheck($user, $related, Table::ACTION_READ)) {
-                    return false;
-                }
-
+            } elseif (!$isNoteStreamParent) {
                 if (
-                    is_string($targetField) &&
-                    $targetField !== '' &&
-                    !$this->aclManager->checkField($user, $related->getEntityType(), $targetField, Table::ACTION_READ)
+                    !$this->aclManager->tryCheck($user, $related, Table::ACTION_READ) ||
+                    !$this->canAccessTargetFieldForEntity($user, $related, $entity, Table::ACTION_READ)
                 ) {
-                    return false;
-                }
-
-                if ($related instanceof Email && !$this->canReadEmailAttachmentByRole($user, $entity)) {
                     return false;
                 }
             }
@@ -214,21 +207,8 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return $this->checkEntityReadNoteParent($user, $parent, $entity);
         }
 
-        if ($this->aclManager->tryCheck($user, $parent, Table::ACTION_READ)) {
-            if (is_string($targetField) && $targetField !== '') {
-                if (!$this->aclManager->checkField($user, $parent->getEntityType(), $targetField, Table::ACTION_READ)) {
-                    return false;
-                }
-            }
-
-            if ($parent instanceof Email && !$this->canReadEmailAttachmentByRole($user, $entity)) {
-                return false;
-            }
-
-            return true;
-        }
-
-        return false;
+        return $this->aclManager->tryCheck($user, $parent, Table::ACTION_READ) &&
+            $this->canAccessTargetFieldForEntity($user, $parent, $entity, Table::ACTION_READ);
     }
 
     public function checkEntityEdit(User $user, Entity $entity, ScopeData $data): bool
@@ -378,37 +358,168 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
 
     private function canEditTargetFieldForEntity(User $user, Entity $owner, Attachment $entity): bool
     {
+        return $this->canAccessTargetFieldForEntity($user, $owner, $entity, Table::ACTION_EDIT);
+    }
+
+    /**
+     * @param Table::ACTION_READ|Table::ACTION_EDIT $action
+     */
+    private function canAccessTargetFieldForEntity(
+        User $user,
+        Entity $owner,
+        Attachment $entity,
+        string $action,
+    ): bool {
         $targetField = $entity->getTargetField();
         $hasTargetField = is_string($targetField) && $targetField !== '';
 
-        if (
-            $hasTargetField &&
-            !$this->aclManager->checkField($user, $owner->getEntityType(), $targetField, Table::ACTION_EDIT)
-        ) {
-            return false;
-        }
-
         if ($owner instanceof Note) {
-            if (!$hasTargetField || $targetField === Note::FIELD_ATTACHMENTS) {
-                return $this->aclManager->checkField($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, Table::ACTION_EDIT);
+            if ($hasTargetField && $targetField !== Note::FIELD_ATTACHMENTS) {
+                $noteAttachmentFields = $this->getOwnerAttachmentFieldTypes(Note::ENTITY_TYPE);
+
+                if (isset($noteAttachmentFields[$targetField])) {
+                    return $this->isFieldAndLinkAllowed($user, Note::ENTITY_TYPE, $targetField, $action);
+                }
+
+                return $this->isFieldAndLinkAllowed($user, Note::ENTITY_TYPE, $targetField, $action) &&
+                    $this->isFieldAndLinkAllowed($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, $action);
             }
 
-            return true;
+            return $this->isFieldAndLinkAllowed($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, $action);
         }
 
         if ($owner instanceof Email) {
             if ($entity->getRole() === Attachment::ROLE_INLINE_ATTACHMENT) {
-                return $this->aclManager->checkField($user, Email::ENTITY_TYPE, 'body', Table::ACTION_EDIT);
+                if (!$this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, 'body', $action)) {
+                    return false;
+                }
+
+                if ($hasTargetField && $targetField !== 'body') {
+                    return $this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, $targetField, $action);
+                }
+
+                return true;
             }
 
-            if (!$hasTargetField || $targetField === 'attachments') {
-                return $this->aclManager->checkField($user, Email::ENTITY_TYPE, 'attachments', Table::ACTION_EDIT);
+            if ($hasTargetField && $targetField !== 'attachments') {
+                $emailAttachmentFields = $this->getOwnerAttachmentFieldTypes(Email::ENTITY_TYPE);
+
+                if (isset($emailAttachmentFields[$targetField])) {
+                    return $this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, $targetField, $action);
+                }
+
+                return $this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, $targetField, $action) &&
+                    $this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, 'attachments', $action);
             }
 
+            return $this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, 'attachments', $action);
+        }
+
+        $ownerType = $owner->getEntityType();
+
+        if ($hasTargetField) {
+            return $this->isFieldAndLinkAllowed($user, $ownerType, $targetField, $action);
+        }
+
+        $attachmentFieldDefs = $this->getOwnerAttachmentFieldTypes($ownerType);
+
+        if ($attachmentFieldDefs === []) {
             return true;
         }
 
+        $attachmentId = $entity->hasId() ? $entity->getId() : null;
+        /** @var list<string> $matchedFields */
+        $matchedFields = [];
+
+        if (is_string($attachmentId) && $attachmentId !== '') {
+            foreach ($attachmentFieldDefs as $fieldName => $fieldType) {
+                if (
+                    in_array($fieldType, ['file', 'image'], true) &&
+                    $owner->get($fieldName . 'Id') === $attachmentId
+                ) {
+                    $matchedFields[] = $fieldName;
+                }
+            }
+        }
+
+        $fieldsToCheck = $matchedFields !== [] ? $matchedFields : array_keys($attachmentFieldDefs);
+
+        foreach ($fieldsToCheck as $fieldName) {
+            if (!$this->isFieldAndLinkAllowed($user, $ownerType, $fieldName, $action)) {
+                return false;
+            }
+        }
+
         return true;
+    }
+
+    /**
+     * @param Table::ACTION_READ|Table::ACTION_EDIT $action
+     */
+    private function isFieldAndLinkAllowed(User $user, string $scope, string $field, string $action): bool
+    {
+        $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, $scope, $action);
+        $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, $scope, $action);
+        $forbiddenLinks = $this->aclManager->getScopeForbiddenLinkList($user, $scope, $action);
+
+        if (in_array($field, $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach ([$field, $field . 'Id', $field . 'Ids', $field . 'Names', $field . 'Types'] as $attr) {
+            if (
+                in_array($attr, $forbiddenFields, true) ||
+                in_array($attr, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return $this->aclManager->checkField($user, $scope, $field, $action);
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function getOwnerAttachmentFieldTypes(string $entityType): array
+    {
+        /** @var array<string, string> $result */
+        $result = [];
+        $metaFields = $this->metadata?->get(['entityDefs', $entityType, 'fields']);
+
+        if (is_array($metaFields)) {
+            foreach ($metaFields as $fieldName => $fieldDef) {
+                $type = is_array($fieldDef) ? ($fieldDef['type'] ?? null) : null;
+
+                if (
+                    is_string($fieldName) &&
+                    is_string($type) &&
+                    in_array($type, ['file', 'image', 'attachmentMultiple'], true)
+                ) {
+                    $result[$fieldName] = $type;
+                }
+            }
+
+            if ($result !== []) {
+                return $result;
+            }
+        }
+
+        $defs = $this->entityManager->getDefs();
+
+        if (!$defs->hasEntity($entityType)) {
+            return [];
+        }
+
+        foreach ($defs->getEntity($entityType)->getFieldList() as $fieldDefs) {
+            $type = $fieldDefs->getType();
+
+            if (in_array($type, ['file', 'image', 'attachmentMultiple'], true)) {
+                $result[$fieldDefs->getName()] = $type;
+            }
+        }
+
+        return $result;
     }
 
     private function hydrateAttachmentForAcl(Attachment $entity): ?Attachment
@@ -447,18 +558,11 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return false;
         }
 
-        if (!$this->canReadNoteAttachmentsField($user)) {
-            return false;
-        }
-
-        $targetField = $attachment?->getTargetField();
-
-        if (
-            is_string($targetField) &&
-            $targetField !== '' &&
-            $targetField !== Note::FIELD_ATTACHMENTS &&
-            !$this->aclManager->checkField($user, Note::ENTITY_TYPE, $targetField, Table::ACTION_READ)
-        ) {
+        if ($attachment !== null) {
+            if (!$this->canAccessTargetFieldForEntity($user, $note, $attachment, Table::ACTION_READ)) {
+                return false;
+            }
+        } elseif (!$this->isFieldAndLinkAllowed($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, Table::ACTION_READ)) {
             return false;
         }
 
@@ -670,59 +774,6 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         return array_map('strval', array_keys($idMap));
     }
 
-    private function canReadNoteAttachmentsField(User $user): bool
-    {
-        $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, Note::ENTITY_TYPE, Table::ACTION_READ);
-        $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, Note::ENTITY_TYPE, Table::ACTION_READ);
-        $forbiddenLinks = $this->aclManager->getScopeForbiddenLinkList($user, Note::ENTITY_TYPE, Table::ACTION_READ);
-
-        if (in_array(Note::FIELD_ATTACHMENTS, $forbiddenLinks, true)) {
-            return false;
-        }
-
-        foreach (['attachments', 'attachmentsIds', 'attachmentsNames', 'attachmentsTypes'] as $field) {
-            if (
-                in_array($field, $forbiddenFields, true) ||
-                in_array($field, $forbiddenAttrs, true)
-            ) {
-                return false;
-            }
-        }
-
-        return $this->aclManager->checkField($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, Table::ACTION_READ);
-    }
-
-    private function canReadEmailAttachmentByRole(User $user, Attachment $entity): bool
-    {
-        if ($entity->getRole() === Attachment::ROLE_INLINE_ATTACHMENT) {
-            return $this->aclManager->checkField($user, Email::ENTITY_TYPE, 'body', Table::ACTION_READ);
-        }
-
-        return $this->canReadEmailAttachmentsField($user);
-    }
-
-    private function canReadEmailAttachmentsField(User $user): bool
-    {
-        $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, Email::ENTITY_TYPE, Table::ACTION_READ);
-        $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, Email::ENTITY_TYPE, Table::ACTION_READ);
-        $forbiddenLinks = $this->aclManager->getScopeForbiddenLinkList($user, Email::ENTITY_TYPE, Table::ACTION_READ);
-
-        if (in_array('attachments', $forbiddenLinks, true)) {
-            return false;
-        }
-
-        foreach (['attachments', 'attachmentsIds', 'attachmentsNames', 'attachmentsTypes'] as $field) {
-            if (
-                in_array($field, $forbiddenFields, true) ||
-                in_array($field, $forbiddenAttrs, true)
-            ) {
-                return false;
-            }
-        }
-
-        return $this->aclManager->checkField($user, Email::ENTITY_TYPE, 'attachments', Table::ACTION_READ);
-    }
-
     private function checkEmailNoteAttachmentRead(User $user, Note $note): bool
     {
         try {
@@ -733,7 +784,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return false;
         }
 
-        if (!$this->canReadEmailAttachmentsField($user)) {
+        if (!$this->isFieldAndLinkAllowed($user, Email::ENTITY_TYPE, 'attachments', Table::ACTION_READ)) {
             return false;
         }
 

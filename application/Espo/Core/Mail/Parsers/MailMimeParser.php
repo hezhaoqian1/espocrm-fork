@@ -34,6 +34,7 @@ use Espo\Core\Utils\File\MimeType;
 use Espo\Entities\Email;
 use Espo\Entities\Attachment;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Exceptions\DeadlockException;
 use Espo\Core\Mail\Message;
 use Espo\Core\Mail\Parser;
 use Espo\Core\Mail\Message\Part;
@@ -271,7 +272,9 @@ class MailMimeParser implements Parser
         Email $email,
         bool $skipAttachments = false,
         ?string $createdById = null,
+        ?bool $skipInlineAttachments = null,
     ): array {
+        $skipInline = $skipInlineAttachments ?? $skipAttachments;
         $inlineAttachmentList = [];
 
         $this->loadContent($message);
@@ -331,9 +334,10 @@ class MailMimeParser implements Parser
         $savedAttachments = [];
         /** @var list<string> $savedRegularIds */
         $savedRegularIds = [];
+        $inFlightAttachment = null;
 
         try {
-            if (!$skipAttachments) {
+            if (!$skipAttachments || !$skipInline) {
                 $cidReferenceMap = $this->extractCidReferenceMap($email);
 
                 $attachmentPartList = $this->getMessage($message)->getAllAttachmentParts();
@@ -357,21 +361,11 @@ class MailMimeParser implements Parser
                     $attachment->setName($filename);
                     $attachment->setType($contentType);
 
-                    $content = '';
-
-                    $binaryContentStream = $attachmentPart->getBinaryContentStream();
-
-                    if ($binaryContentStream) {
-                        $content = $binaryContentStream->getContents();
-                    }
-
                     $contentId = $attachmentPart->getHeaderValue('Content-ID');
 
                     if ($contentId) {
                         $contentId = trim($contentId, '<>');
                     }
-
-                    $attachment->setContents($content);
 
                     $isInline = false;
 
@@ -395,6 +389,20 @@ class MailMimeParser implements Parser
                         $isInline = false;
                     }
 
+                    if (($isInline && $skipInline) || (!$isInline && $skipAttachments)) {
+                        continue;
+                    }
+
+                    $content = '';
+
+                    $binaryContentStream = $attachmentPart->getBinaryContentStream();
+
+                    if ($binaryContentStream) {
+                        $content = $binaryContentStream->getContents();
+                    }
+
+                    $attachment->setContents($content);
+
                     if ($isInline) {
                         $attachment->setRole(Attachment::ROLE_INLINE_ATTACHMENT);
                         $attachment->setTargetField(self::FIELD_BODY);
@@ -417,7 +425,13 @@ class MailMimeParser implements Parser
                         $saveOptions[SaveOption::CREATED_BY_ID] = $createdById;
                     }
 
+                    $inFlightAttachment = $attachment;
                     $this->entityManager->saveEntity($attachment, $saveOptions);
+                    $inFlightAttachment = null;
+
+                    // Free binary payload from heap once persisted to storage (prevents multi-attachment OOM).
+                    $attachment->clear(Attachment::FIELD_CONTENTS);
+
                     $savedAttachments[] = $attachment;
 
                     if (!$isInline) {
@@ -455,21 +469,54 @@ class MailMimeParser implements Parser
                 $email->set('icsContents', $textCalendarPart->getContent());
             }
         } catch (Throwable $e) {
-            foreach ($savedAttachments as $saved) {
-                try {
-                    $this->entityManager->removeEntity($saved);
-                } catch (Throwable) {
+            $txManager = $this->entityManager->getTransactionManager();
+            $inTx = $txManager->getLevel() > 0;
+
+            if (!($e instanceof DeadlockException && $inTx)) {
+                $toClean = $savedAttachments;
+
+                if ($inFlightAttachment instanceof Attachment && $inFlightAttachment->hasId()) {
+                    $inFlightAttachment->clear(Attachment::FIELD_CONTENTS);
+                    $toClean[] = $inFlightAttachment;
                 }
-            }
 
-            if ($savedRegularIds !== []) {
-                $currentIds = $email->get('attachmentsIds');
+                /** @var list<string> $removedIds */
+                $removedIds = [];
 
-                if (is_array($currentIds)) {
-                    $email->set(
-                        'attachmentsIds',
-                        array_values(array_diff($currentIds, $savedRegularIds))
-                    );
+                foreach ($toClean as $saved) {
+                    $step = function () use ($saved): void {
+                        $this->entityManager->removeEntity($saved);
+                    };
+
+                    try {
+                        if ($inTx) {
+                            $txManager->run($step);
+                        } else {
+                            $step();
+                        }
+
+                        if ($saved->hasId()) {
+                            $removedIds[] = $saved->getId();
+                        }
+                    } catch (DeadlockException $dl) {
+                        if ($inTx) {
+                            throw $dl;
+                        }
+                    } catch (Throwable) {
+                    }
+                }
+
+                $removedRegularIds = array_values(array_intersect($savedRegularIds, $removedIds));
+
+                if ($removedRegularIds !== []) {
+                    $currentIds = $email->get('attachmentsIds');
+
+                    if (is_array($currentIds)) {
+                        $email->set(
+                            'attachmentsIds',
+                            array_values(array_diff($currentIds, $removedRegularIds))
+                        );
+                    }
                 }
             }
 

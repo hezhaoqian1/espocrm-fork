@@ -2431,7 +2431,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 // Boolean / non-level ACL scopes (e.g. Import, Webhook) use ScopeData::fromRaw(true),
                 // where canReadScope() is true while getLevel(ACTION_READ) returns LEVEL_NO.
                 $scopeAclMode = $user->isPortal()
-                    ? ($item['aclPortal'] ?? $item['acl'] ?? null)
+                    ? ($item['aclPortal'] ?? null)
                     : ($item['acl'] ?? null);
                 $isBooleanScope = in_array($scopeAclMode, ['boolean', false, null], true) &&
                     $readLevel === Table::LEVEL_NO &&
