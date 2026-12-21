@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '130\s*项\s*`?T1\.\.T130`?') -and ($qaDoc36 -notmatch '129\s*项\s*`?T1\.\.T129`?') -and ($qaDoc36 -notmatch '128\s*项\s*`?T1\.\.T128`?') -and ($qaDoc36 -notmatch '127\s*项\s*`?T1\.\.T127`?') -and ($qaDoc36 -notmatch '126\s*项\s*`?T1\.\.T126`?') -and ($qaDoc36 -notmatch '125\s*项\s*`?T1\.\.T125`?') -and ($qaDoc36 -notmatch '124\s*项\s*`?T1\.\.T124`?') -and ($qaDoc36 -notmatch '123\s*项\s*`?T1\.\.T123`?') -and ($qaDoc36 -notmatch '122\s*项\s*`?T1\.\.T122`?') -and ($qaDoc36 -notmatch '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '131\s*项\s*`?T1\.\.T131`?') -and ($qaDoc36 -notmatch '130\s*项\s*`?T1\.\.T130`?') -and ($qaDoc36 -notmatch '129\s*项\s*`?T1\.\.T129`?') -and ($qaDoc36 -notmatch '128\s*项\s*`?T1\.\.T128`?') -and ($qaDoc36 -notmatch '127\s*项\s*`?T1\.\.T127`?') -and ($qaDoc36 -notmatch '126\s*项\s*`?T1\.\.T126`?') -and ($qaDoc36 -notmatch '125\s*项\s*`?T1\.\.T125`?') -and ($qaDoc36 -notmatch '124\s*项\s*`?T1\.\.T124`?') -and ($qaDoc36 -notmatch '123\s*项\s*`?T1\.\.T123`?') -and ($qaDoc36 -notmatch '122\s*项\s*`?T1\.\.T122`?') -and ($qaDoc36 -notmatch '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -34514,8 +34514,11 @@ return Format-VcMarkdownReport ``
             foreach ($sec128 in @('PhpSec128!', 'MariaSec128!', 'WrkSec128!', 'LrBugSec128!', 'LrBaseSec128!', 'LrTgtSec128!', 'LrVerdSec128!', 'NewFailSec128!', 'ExpFailSec128!')) {
                 if ($vcMd128.Contains($sec128)) { $q97t06Fail.Add("vc-md-leaked-$sec128") }
             }
-            if ($vcMd128 -notmatch '8\.4\.28\\\|' -or $vcMd128 -notmatch 'w1\\\|' -or $vcMd128 -notmatch 'BUG-X\\\|') {
+            if ($vcMd128 -notmatch '8\.4\.28\\\|' -or $vcMd128 -notmatch '11\.4\.14\\\|' -or $vcMd128 -notmatch 'w1\\\|' -or $vcMd128 -notmatch 'BUG-X\\\|' -or $vcMd128 -notmatch 'FIXED\\\|' -or $vcMd128 -notmatch 'REPRO\\\|' -or $vcMd128 -notmatch 'REGRESSED\\\|') {
                 $q97t06Fail.Add('vc-md-pipes-not-escaped')
+            }
+            if ($vcMd128 -notmatch '## Failure Details' -or $vcMd128 -notmatch '### \[New Test \(t\.php\)\] `tNew`' -or $vcMd128 -notmatch '### \[Explicit Repro \(r\.php\)\] `tExp`' -or $vcMd128 -notmatch '<REDACTED>') {
+                $q97t06Fail.Add('vc-md-failure-details-positive-render-missing')
             }
         }
         $q97t06Ok = ($q97t06Fail.Count -eq 0)
@@ -35317,6 +35320,449 @@ return [PSCustomObject]@{
 }
 catch {
     Add-HarnessTestResult -Id 'T130-AUDIT-9901' -Name 'AUDIT-9901 Q99-06..09 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T131-AUDIT-10001:
+#   Q100T-01: BUG-65 $targets=null positive control, sendCancellation(..., []), cancellation .ics ACL check & 2-attendee partial SMTP failure + evaluator truth table.
+#   Q100T-02: BUG-63 non-overblocking positive controls (SalesPipeline($range, false, null) w/ Team=false/teams=no/lastStage=no, SalesPipeline($range, true, null) w/ stage=no, ByStage/SalesByMonth w/ leadSource=no & probability=no).
+#   Q100T-03: BUG-67 null-position clear control, User::create() unlisted teamsColumns.role (V1b), MassAction teamsIds=[] (V3b) + Resolve-VcImpactMapping expanded User layer coverage (zero Safety fallback).
+#   Q100T-04: check-env.php +13 core runtime functions (231 total: date/ucwords/func_get_args/intval/strval/floatval/array_merge_recursive/mt_rand/str_pad/pow/hexdec/octdec/str_split) + docs/QA.md & docs/WINDOWS.md 231/131 parity.
+#   Q100T-05: generate-report.ps1 PhpVersion/MariaDbVersion redaction, verify-change.ps1 SavedArtifactDir pipe-escaping & non-vacuous positive assertions for ## Failure Details / pipe-escaping.
+#   Q100T-06: BUG-66 V3b Email.read=all + Email.create=no coverage + evaluator truth table.
+#   Q100T-07: check-env.php qaIsResourceSafe($closedFp) === false & PCRE-free qaIsNumericSafe() decimal/scientific scanner under disable_functions=is_resource,gettype,is_numeric,preg_match.
+try {
+    $t131Dir = Join-Path $defaults.TmpRoot ("qa-harness-t131-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t131Dir -Force | Out-Null
+    try {
+        $vlbPath131 = Join-Path $repoRoot 'scripts\qa\repros\verify-live-bugs.php'
+        $vcPath131  = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $cePath131  = Join-Path $PSScriptRoot 'check-env.php'
+        $grPath131  = Join-Path $PSScriptRoot 'generate-report.ps1'
+
+        # PHP probe for Q100T-01 (BUG-65), Q100T-02 (BUG-63), Q100T-03 (BUG-67), Q100T-06 (BUG-66)
+        $probe131 = Join-Path $t131Dir 'probe131.php'
+        [System.IO.File]::WriteAllText($probe131, @'
+<?php
+declare(strict_types=1);
+$src = (string) file_get_contents($argv[1]);
+$tokens = token_get_all($src);
+$clean = '';
+foreach ($tokens as $tok) {
+    if (is_array($tok)) {
+        if ($tok[0] === T_COMMENT || $tok[0] === T_DOC_COMMENT) {
+            $clean .= str_repeat("\n", substr_count($tok[1], "\n"));
+            continue;
+        }
+        $clean .= $tok[1];
+    } else {
+        $clean .= $tok;
+    }
+}
+$extractFn = static function (string $code, string $name): string {
+    $needle = 'function ' . $name . '(';
+    $pos = strpos($code, $needle);
+    if ($pos === false) {
+        return '';
+    }
+    $start = $pos;
+    $len = strlen($code);
+    $bracePos = strpos($code, '{', $start);
+    if ($bracePos === false) {
+        return '';
+    }
+    $depth = 0;
+    $inSq = false;
+    $inDq = false;
+    for ($i = $bracePos; $i < $len; $i++) {
+        $ch = $code[$i];
+        $prev = $i > 0 ? $code[$i - 1] : '';
+        if (!$inDq && $ch === "'" && $prev !== '\\') { $inSq = !$inSq; continue; }
+        if (!$inSq && $ch === '"' && $prev !== '\\') { $inDq = !$inDq; continue; }
+        if ($inSq || $inDq) { continue; }
+        if ($ch === '{') { $depth++; }
+        elseif ($ch === '}') {
+            $depth--;
+            if ($depth === 0) {
+                return substr($code, $start, $i - $start + 1);
+            }
+        }
+    }
+    return '';
+};
+
+// Q100T-01: BUG-65
+$b65Fn = $extractFn($clean, 'runBug65MeetingInvitationIcsAclLeakAndStatusWipe');
+$b65Eval = $extractFn($clean, 'reproEvaluateBug65Outcome');
+$b65NullCtrl = str_contains($b65Fn, '$posNullPreStatusOk')
+    && str_contains($b65Fn, '$posNullTargetsOk')
+    && str_contains($b65Fn, '$v2cNullTargetsReinvitedAccepted')
+    && str_contains($b65Fn, '$beforeV1Count')
+    && str_contains($b65Fn, 'array_slice($getDeliveries(), $beforeV1Count)')
+    && (bool) preg_match('/->send\s*\(\s*Meeting::ENTITY_TYPE\s*,\s*\$[A-Za-z0-9_]+->getId\(\)\s*,\s*null\s*\)/', $b65Fn);
+$b65CancelEmpty = str_contains($b65Fn, '$v2CancelEmptySent')
+    && (bool) preg_match('/->sendCancellation\s*\(\s*Meeting::ENTITY_TYPE\s*,\s*\$[A-Za-z0-9_]+->getId\(\)\s*,\s*\[\s*\]\s*\)/', $b65Fn);
+$b65CancelIcsAcl = str_contains($b65Fn, '$v3bCancelIcsLeaked')
+    && str_contains($b65Fn, '$v3bRestrictedCancelDeliveredOk');
+$b65PartialSmtp = str_contains($b65Fn, '$v3aPartialFailWipedStatus')
+    && str_contains($b65Fn, '$v3aPartialSuccessResetOk')
+    && str_contains($b65Fn, '$v3aPartialThrew')
+    && str_contains($b65Fn, '$v3aPartialSentIds');
+$b65EvalOk = false;
+if ($b65Eval !== '') {
+    eval("namespace QaT131B65;\n" . $b65Eval . "\n");
+    $ref65 = new \ReflectionFunction('\QaT131B65\reproEvaluateBug65Outcome');
+    if ($ref65->getNumberOfParameters() >= 11) {
+        $b65EvalOk = (\QaT131B65\reproEvaluateBug65Outcome(false, true, true, true, true, true, true, true, true, true, true) === 'ERROR')
+            && (\QaT131B65\reproEvaluateBug65Outcome(true, false, false, false, false, false, false, true, false, false, false) === 'REPRODUCED')
+            && (\QaT131B65\reproEvaluateBug65Outcome(true, false, false, false, false, false, false, false, true, false, false) === 'REPRODUCED')
+            && (\QaT131B65\reproEvaluateBug65Outcome(true, false, false, false, false, false, false, false, false, true, false) === 'REPRODUCED')
+            && (\QaT131B65\reproEvaluateBug65Outcome(true, false, false, false, false, false, false, false, false, false, true) === 'REPRODUCED')
+            && (\QaT131B65\reproEvaluateBug65Outcome(true, false, false, false, false, false, false, false, false, false, false) === 'FIXED');
+    }
+}
+
+// Q100T-02: BUG-63 non-overblocking positive controls
+$b63Fn = $extractFn($clean, 'runBug63OpportunityReportsFieldReadAndTeamAclBypass');
+$b63NonOverblock = str_contains($b63Fn, '$posPipeNoTeamLastStageOk')
+    && str_contains($b63Fn, '$posPipeLastOnlyNoStageOk')
+    && str_contains($b63Fn, '$posStageMonthNoLeadProbOk')
+    && str_contains($b63Fn, 'Team::ENTITY_TYPE => false')
+    && (bool) preg_match('/\$posOk\s*=.*\$posPipeNoTeamLastStageOk.*\$posPipeLastOnlyNoStageOk.*\$posStageMonthNoLeadProbOk/s', $b63Fn);
+
+// Q100T-03: BUG-67 null-role clear control, V1b User::create, V3b MassAction teamsIds=[]
+$b67Fn = $extractFn($clean, 'runBug67UserTeamPositionAllowlistAndDanglingDefaultTeamBypass');
+$b67Eval = $extractFn($clean, 'reproEvaluateBug67Outcome');
+$b67NullClear = str_contains($b67Fn, '$ctrlFOk')
+    && (bool) preg_match("/'role'\s*=>\s*null/", $b67Fn);
+$b67CreateV1b = str_contains($b67Fn, '$v1bCreatePosBypassed')
+    && str_contains($b67Fn, '$v1bCreateValid')
+    && (bool) preg_match('/\$userSvc->create\s*\(/', $b67Fn);
+$b67MassV3b = str_contains($b67Fn, '$v3bMassDanglingDefaultTeam')
+    && str_contains($b67Fn, '$v3bMassValid')
+    && str_contains($b67Fn, "'teamsIds' => []");
+$b67EvalOk = false;
+if ($b67Eval !== '') {
+    eval("namespace QaT131B67;\n" . $b67Eval . "\n");
+    $ref67 = new \ReflectionFunction('\QaT131B67\reproEvaluateBug67Outcome');
+    if ($ref67->getNumberOfParameters() >= 11) {
+        $b67EvalOk = (\QaT131B67\reproEvaluateBug67Outcome(false, true, true, true, true, true, true, true, true, true, true) === 'ERROR')
+            && (\QaT131B67\reproEvaluateBug67Outcome(true, true, false, true, false, true, false, false, true, true, true) === 'ERROR')
+            && (\QaT131B67\reproEvaluateBug67Outcome(true, true, false, true, false, true, false, true, true, false, true) === 'ERROR')
+            && (\QaT131B67\reproEvaluateBug67Outcome(true, true, false, true, false, true, false, true, true, true, false) === 'REPRODUCED')
+            && (\QaT131B67\reproEvaluateBug67Outcome(true, true, false, true, false, true, false, true, false, true, true) === 'REPRODUCED')
+            && (\QaT131B67\reproEvaluateBug67Outcome(true, true, false, true, false, true, false, true, false, true, false) === 'FIXED');
+    }
+}
+
+// Q100T-06: BUG-66 V3b Email.read=all, Email.create=no
+$b66Fn = $extractFn($clean, 'runBug66ComposeAddressListParentLinkAndNameAclBypass');
+$b66Eval = $extractFn($clean, 'reproEvaluateBug66Outcome');
+$b66V3b = str_contains($b66Fn, '$v3bEmailCreateNoLeaked')
+    && str_contains($b66Fn, 'Table::ACTION_CREATE => Table::LEVEL_NO');
+$b66EvalOk = false;
+if ($b66Eval !== '') {
+    eval("namespace QaT131B66;\n" . $b66Eval . "\n");
+    $ref66 = new \ReflectionFunction('\QaT131B66\reproEvaluateBug66Outcome');
+    if ($ref66->getNumberOfParameters() >= 8) {
+        $b66EvalOk = (\QaT131B66\reproEvaluateBug66Outcome(false, true, true, false, true, false, false, true) === 'ERROR')
+            && (\QaT131B66\reproEvaluateBug66Outcome(true, false, true, false, true, false, false, true) === 'ERROR')
+            && (\QaT131B66\reproEvaluateBug66Outcome(true, true, true, false, true, false, false, true) === 'REPRODUCED')
+            && (\QaT131B66\reproEvaluateBug66Outcome(true, true, true, false, true, false, false, false) === 'FIXED');
+    }
+}
+
+echo json_encode([
+    'b65NullCtrl' => $b65NullCtrl,
+    'b65CancelEmpty' => $b65CancelEmpty,
+    'b65CancelIcsAcl' => $b65CancelIcsAcl,
+    'b65PartialSmtp' => $b65PartialSmtp,
+    'b65EvalOk' => $b65EvalOk,
+    'b63NonOverblock' => $b63NonOverblock,
+    'b67NullClear' => $b67NullClear,
+    'b67CreateV1b' => $b67CreateV1b,
+    'b67MassV3b' => $b67MassV3b,
+    'b67EvalOk' => $b67EvalOk,
+    'b66V3b' => $b66V3b,
+    'b66EvalOk' => $b66EvalOk,
+], JSON_THROW_ON_ERROR);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $q100t01Fail = [System.Collections.Generic.List[string]]::new()
+        $q100t02Fail = [System.Collections.Generic.List[string]]::new()
+        $q100t03Fail = [System.Collections.Generic.List[string]]::new()
+        $q100t06Fail = [System.Collections.Generic.List[string]]::new()
+
+        $prevN131a = $PSNativeCommandUseErrorActionPreference
+        $PSNativeCommandUseErrorActionPreference = $false
+        $raw131a = (& $toolchain.PhpBin -d display_errors=0 -d display_startup_errors=0 $probe131 $vlbPath131 2>&1) -join "`n"
+        $ec131a = $LASTEXITCODE
+        $PSNativeCommandUseErrorActionPreference = $prevN131a
+        if ($ec131a -ne 0) {
+            $q100t01Fail.Add("probe-ec-$ec131a")
+            $q100t02Fail.Add("probe-ec-$ec131a")
+            $q100t03Fail.Add("probe-ec-$ec131a")
+            $q100t06Fail.Add("probe-ec-$ec131a")
+        }
+        else {
+            $o131 = $raw131a | ConvertFrom-Json -ErrorAction Stop
+            if (-not [bool]$o131.b65NullCtrl)     { $q100t01Fail.Add('bug65-missing-null-targets-pos-ctrl') }
+            if (-not [bool]$o131.b65CancelEmpty)  { $q100t01Fail.Add('bug65-missing-cancel-empty-targets') }
+            if (-not [bool]$o131.b65CancelIcsAcl) { $q100t01Fail.Add('bug65-missing-cancel-ics-acl') }
+            if (-not [bool]$o131.b65PartialSmtp)  { $q100t01Fail.Add('bug65-missing-partial-smtp-fail') }
+            if (-not [bool]$o131.b65EvalOk)       { $q100t01Fail.Add('bug65-eval-11arg-failed') }
+            if (-not [bool]$o131.b63NonOverblock) { $q100t02Fail.Add('bug63-missing-non-overblocking-pos-ctrls') }
+            if (-not [bool]$o131.b67NullClear)    { $q100t03Fail.Add('bug67-missing-null-role-clear-ctrl') }
+            if (-not [bool]$o131.b67CreateV1b)    { $q100t03Fail.Add('bug67-missing-v1b-user-create') }
+            if (-not [bool]$o131.b67MassV3b)      { $q100t03Fail.Add('bug67-missing-v3b-massaction-empty-teams') }
+            if (-not [bool]$o131.b67EvalOk)       { $q100t03Fail.Add('bug67-eval-11arg-failed') }
+            if (-not [bool]$o131.b66V3b)          { $q100t06Fail.Add('bug66-missing-v3b-email-create-no') }
+            if (-not [bool]$o131.b66EvalOk)       { $q100t06Fail.Add('bug66-eval-8arg-failed') }
+        }
+
+        # Q100T-03 (Part B): Resolve-VcImpactMapping broadened BUG-67 User layers (zero Safety fallback)
+        $fnMap131 = Get-AstFunctionDefinition -ScriptPath $vcPath131 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnMap131) {
+            $q100t03Fail.Add('missing-Resolve-VcImpactMapping')
+        }
+        else {
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($fnMap131.Extent.Text))
+                $b67Id131 = 'BUG-67-user-team-position-allowlist-and-dangling-default-team-bypass'
+                foreach ($uFile131 in @(
+                    'application/Espo/Classes/FieldValidators/User/Teams/PositionValid.php',
+                    'application/Espo/Classes/RecordHooks/User/BeforeCreate.php',
+                    'application/Espo/Classes/RecordHooks/User/BeforeUpdate.php',
+                    'application/Espo/Classes/RecordHooks/User/AfterUpdate.php',
+                    'application/Espo/Classes/MassAction/User/MassUpdate.php',
+                    'application/Espo/Classes/Record/User/InputFilter.php',
+                    'application/Espo/Repositories/User.php',
+                    'application/Espo/Resources/metadata/recordDefs/User.json'
+                )) {
+                    $mRes131 = Resolve-VcImpactMapping -ChangedAppFiles @($uFile131) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                    $mBugs131 = @($mRes131.AutoDetectedBugIds)
+                    $mReasons131 = @($mRes131.MappingReasons | ForEach-Object { [string]$_.Reason }) -join ' '
+                    if ($mBugs131 -notcontains $b67Id131) { $q100t03Fail.Add("vc-missing-b67-$uFile131") }
+                    if ([string]::IsNullOrWhiteSpace($mReasons131)) { $q100t03Fail.Add("vc-empty-reasons-$uFile131") }
+                    if ($mReasons131 -match 'Safety fallback') { $q100t03Fail.Add("vc-safety-fallback-$uFile131") }
+                }
+                $mFake131 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/NonExistentQaFake131/X.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                $mFakeReasons131 = @($mFake131.MappingReasons | ForEach-Object { [string]$_.Reason }) -join ' '
+                if ($mFakeReasons131 -notmatch 'Safety fallback') { $q100t03Fail.Add('vc-safety-detector-vacuous') }
+            }
+        }
+        $q100t01Ok = ($q100t01Fail.Count -eq 0)
+        $q100t02Ok = ($q100t02Fail.Count -eq 0)
+        $q100t03Ok = ($q100t03Fail.Count -eq 0)
+        $q100t06Ok = ($q100t06Fail.Count -eq 0)
+
+        # Q100T-04: check-env.php +13 core runtime functions (231 total) & docs/QA.md + docs/WINDOWS.md parity
+        $q100t04Fail = [System.Collections.Generic.List[string]]::new()
+        $newFns131 = @('date', 'ucwords', 'func_get_args', 'intval', 'strval', 'floatval', 'array_merge_recursive', 'mt_rand', 'str_pad', 'pow', 'hexdec', 'octdec', 'str_split')
+        $prevN131b = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            foreach ($fn131 in $newFns131) {
+                $outFn131 = (& $toolchain.PhpBin -d display_errors=0 -d display_startup_errors=0 -d "disable_functions=$fn131" $cePath131 --json 2>&1) -join "`n"
+                $ecFn131 = $LASTEXITCODE
+                $jFn131 = try { $outFn131.Trim() | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+                $capChk131 = if ($null -ne $jFn131) { @($jFn131.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' }) | Select-Object -First 1 } else { $null }
+                if ($ecFn131 -ne 1 -or $null -eq $jFn131 -or [bool]$jFn131.ok -or $null -eq $capChk131 -or [string]$capChk131.status -ne 'FAIL' -or ([string]$capChk131.value -notmatch ([regex]::Escape($fn131)))) {
+                    $q100t04Fail.Add("disable-$fn131-not-caught(ec=$ecFn131)")
+                }
+            }
+            $outPass131 = (& $toolchain.PhpBin -d display_errors=0 -d display_startup_errors=0 $cePath131 --json 2>&1) -join "`n"
+            $ecPass131 = $LASTEXITCODE
+            $jPass131 = try { $outPass131.Trim() | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+            $capPass131 = if ($null -ne $jPass131) { @($jPass131.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' }) | Select-Object -First 1 } else { $null }
+            if ($ecPass131 -ne 0 -or $null -eq $jPass131 -or -not [bool]$jPass131.ok -or $null -eq $capPass131) {
+                $q100t04Fail.Add("baseline-check-env-failed(ec=$ecPass131)")
+            }
+            else {
+                foreach ($fn131 in $newFns131) {
+                    if ([string]$capPass131.value -notmatch ('(?<![A-Za-z0-9_])' + [regex]::Escape($fn131) + '(?![A-Za-z0-9_])')) {
+                        $q100t04Fail.Add("pass-value-missing-$fn131")
+                    }
+                    if ([string]$capPass131.required -notmatch ('(?<![A-Za-z0-9_])' + [regex]::Escape($fn131) + '(?![A-Za-z0-9_])')) {
+                        $q100t04Fail.Add("pass-required-missing-$fn131")
+                    }
+                }
+            }
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevN131b
+        }
+        $qaDoc131  = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'docs\QA.md'), [System.Text.Encoding]::UTF8)
+        $winDoc131 = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'docs\WINDOWS.md'), [System.Text.Encoding]::UTF8)
+        foreach ($tok131 in @('(?:23[1-9]|2[4-9][0-9]|[3-9][0-9]{2})\s*项', '\bdate\b', '\bucwords\b', '\bfunc_get_args\b', '\bfloatval\b', '\bstr_split\b')) {
+            if ($qaDoc131 -notmatch $tok131)  { $q100t04Fail.Add("qa-doc-missing-$tok131") }
+            if ($winDoc131 -notmatch $tok131) { $q100t04Fail.Add("win-doc-missing-$tok131") }
+        }
+        if ($qaDoc131 -notmatch '(?:13[1-9]|1[4-9][0-9])\s*项\s*`?T1\.\.T(?:13[1-9]|1[4-9][0-9])`?') {
+            $q100t04Fail.Add('qa-doc-missing-131-count')
+        }
+        if ($qaDoc131 -match '218\s*项|130\s*项\s*`?T1\.\.T130`?') { $q100t04Fail.Add('qa-doc-stale-218-or-130') }
+        if ($winDoc131 -match '218\s*项') { $q100t04Fail.Add('win-doc-stale-218') }
+        $q100t04Ok = ($q100t04Fail.Count -eq 0)
+
+        # Q100T-05: generate-report.ps1 PhpVersion/MariaDbVersion redaction + verify-change.ps1 SavedArtifactDir pipe-escape + positive Failure Details rendering
+        $q100t05Fail = [System.Collections.Generic.List[string]]::new()
+        $grJunit131 = Join-Path $t131Dir 'gr131.xml'
+        $grOut131   = Join-Path $t131Dir 'gr131.md'
+        [System.IO.File]::WriteAllText($grJunit131, '<?xml version="1.0" encoding="UTF-8"?><testsuite name="s" tests="1" failures="0" errors="0" skipped="0"><testcase classname="C" name="t1" time="0.01"/></testsuite>', [System.Text.UTF8Encoding]::new($false))
+        $grErr131 = ''
+        try {
+            & $grPath131 `
+                -JunitFiles @($grJunit131) -OutputPath $grOut131 -Branch 'ai-lab/qa' -GitSha '1234567890' `
+                -PhpVersion '8.4.28-PhpRepSec131!' -MariaDbVersion '11.4.14-MariaRepSec131!' `
+                -RedactSecrets @('PhpRepSec131!', 'MariaRepSec131!') | Out-Null
+        }
+        catch {
+            $grErr131 = $_.Exception.Message
+        }
+        if ($grErr131 -ne '' -or -not (Test-Path -LiteralPath $grOut131)) {
+            $q100t05Fail.Add("generate-report-failed($grErr131)")
+        }
+        else {
+            $grMd131 = [System.IO.File]::ReadAllText($grOut131, [System.Text.Encoding]::UTF8)
+            if ($grMd131.Contains('PhpRepSec131!') -or $grMd131.Contains('MariaRepSec131!')) {
+                $q100t05Fail.Add('generate-report-leaked-version-secret')
+            }
+            if ($grMd131 -notmatch '8\.4\.28-<REDACTED>' -or $grMd131 -notmatch '11\.4\.14-<REDACTED>') {
+                $q100t05Fail.Add('generate-report-missing-redacted-version-marker')
+            }
+        }
+        $vcAst131 = Parse-PowerShellAst -ScriptPath $vcPath131
+        $vcFns131Missing = $false
+        $vcFns131 = @('Append-VcMdCodeBlock', 'Protect-VcFailureEntries', 'Format-VcMarkdownReport') | ForEach-Object {
+            $nm131 = $_
+            $def131 = $vcAst131.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $nm131 }, $true) | Select-Object -First 1
+            if ($null -eq $def131) { $vcFns131Missing = $true; $q100t05Fail.Add("missing-vc-fn-$nm131") } else { $def131.Extent.Text }
+        }
+        if (-not $vcFns131Missing) {
+            $sbVc131 = [scriptblock]::Create(@"
+param([string]`$CommonPath)
+. `$CommonPath
+$($vcFns131 -join "`n`n")
+`$f1 = [PSCustomObject]@{ test = 'tNew131'; type = 'Fail'; message = 'Authorization: Bearer NewFailSec131!' }
+`$f2 = [PSCustomObject]@{ test = 'tExp131'; type = 'Fail'; message = 'password=ExpFailSec131!' }
+return Format-VcMarkdownReport ``
+    -OverallPass `$false ``
+    -BaseRef 'base' -BaseShort '1111111111' -BaseSubject 'base subj' ``
+    -TargetRef 'target' -TargetShort '2222222222' -TargetSubject 'target subj' ``
+    -PhpVersion '8.4.28|PhpSec131!' -MariaDbVersion '11.4.14|MariaSec131!' ``
+    -Workers 2 -TotalWallSec 12.3 ``
+    -SavedArtifactDir 'C:\art|ArtSec131!' ``
+    -AffectedIntegSummary ([PSCustomObject]@{ Status = 'PASS'; Workers = 2; Passed = 1; Total = 1; Failed = 0; Errors = 0; WallSec = 1.0; WorkerRuns = @([PSCustomObject]@{ Name = 'w1|WrkSec131!'; Files = 1; Passed = 1; Total = 1; Failed = 0; Errors = 0; ElapsedSec = 1.0 }); Failures = @() }) ``
+    -ReproStatusStr 'FAIL' ``
+    -NewTestsTargetResults @([PSCustomObject]@{ Kind = 'unit'; File = 't.php'; Status = 'FAIL'; Passed = 0; Total = 1; Failed = 1; Errors = 0; ElapsedSec = 0.1; Failures = @(`$f1) }) ``
+    -NewTestsBaseResults @() ``
+    -ExplicitReproResult ([PSCustomObject]@{ TestPath = 'r.php'; Filter = ''; BaseFailedCnt = 1; BaseErrorCnt = 0; BaseSkippedCnt = 0; BaseErrorsOnly = `$false; BaseTotal = 1; BaseFailed = `$true; BaseTimeSec = 0.1; TargetPassedCnt = 0; TargetTotal = 1; TargetFailedCnt = 1; TargetErrorCnt = 0; TargetSkippedCnt = 0; CountParity = `$true; TargetPassed = `$false; TargetTimeSec = 0.1; Verified = `$false; TargetFailures = @(`$f2) }) ``
+    -LiveBugCompareResults @([PSCustomObject]@{ BugId = 'BUG-X|LrBugSec131!'; BaseStatus = 'FIXED|LrBaseSec131!'; TargetStatus = 'REPRO|LrTgtSec131!'; Verdict = 'REGRESSED|LrVerdSec131!' }) ``
+    -BaseProofGateReasons @() ``
+    -UnitSummary ([PSCustomObject]@{ Status = 'PASS'; Passed = 1; Total = 1; Failed = 0; Errors = 0; ElapsedSec = 0.1; Failures = @() }) ``
+    -AllChangedEntries @() ``
+    -Impact ([PSCustomObject]@{ MappingReasons = @() }) ``
+    -RedactSecrets @('PhpSec131!', 'MariaSec131!', 'ArtSec131!', 'WrkSec131!', 'LrBugSec131!', 'LrBaseSec131!', 'LrTgtSec131!', 'LrVerdSec131!', 'NewFailSec131!', 'ExpFailSec131!')
+"@)
+            $vcMd131 = [string](& $sbVc131 (Join-Path $PSScriptRoot 'common.ps1'))
+            foreach ($s131 in @('PhpSec131!', 'MariaSec131!', 'ArtSec131!', 'WrkSec131!', 'LrBugSec131!', 'LrBaseSec131!', 'LrTgtSec131!', 'LrVerdSec131!', 'NewFailSec131!', 'ExpFailSec131!')) {
+                if ($vcMd131.Contains($s131)) { $q100t05Fail.Add("vc-leaked-$s131") }
+            }
+            if ($vcMd131 -notmatch '## Failure Details') { $q100t05Fail.Add('vc-missing-failure-details-heading') }
+            if ($vcMd131 -notmatch '### \[New Test \(t\.php\)\] `tNew131`') { $q100t05Fail.Add('vc-missing-new-test-failure-entry') }
+            if ($vcMd131 -notmatch '### \[Explicit Repro \(r\.php\)\] `tExp131`') { $q100t05Fail.Add('vc-missing-explicit-repro-failure-entry') }
+            if ($vcMd131 -notmatch 'C:\\art\\\|<REDACTED>') { $q100t05Fail.Add('vc-saved-art-dir-not-pipe-escaped') }
+            foreach ($pTok131 in @('8\.4\.28\\\|', '11\.4\.14\\\|', 'w1\\\|', 'BUG-X\\\|', 'FIXED\\\|', 'REPRO\\\|', 'REGRESSED\\\|')) {
+                if ($vcMd131 -notmatch $pTok131) { $q100t05Fail.Add("vc-missing-escaped-$pTok131") }
+            }
+        }
+        $q100t05Ok = ($q100t05Fail.Count -eq 0)
+
+        # Q100T-07: check-env.php qaIsResourceSafe($closedFp) === false & PCRE-free qaIsNumericSafe under disable_functions=is_resource,gettype,is_numeric,preg_match
+        $q100t07Fail = [System.Collections.Generic.List[string]]::new()
+        $probe131b = Join-Path $t131Dir 'probe131_qais.php'
+        [System.IO.File]::WriteAllText($probe131b, @'
+<?php
+declare(strict_types=1);
+$src = (string) file_get_contents($argv[1]);
+$extractFn = static function (string $code, string $name): string {
+    $needle = 'function ' . $name . '(';
+    $pos = strpos($code, $needle);
+    if ($pos === false) {
+        return '';
+    }
+    $start = $pos;
+    $bracePos = strpos($code, '{', $start);
+    if ($bracePos === false) { return ''; }
+    $depth = 0; $inSq = false; $inDq = false; $len = strlen($code);
+    for ($i = $bracePos; $i < $len; $i++) {
+        $ch = $code[$i]; $prev = $i > 0 ? $code[$i - 1] : '';
+        if (!$inDq && $ch === "'" && $prev !== '\\') { $inSq = !$inSq; continue; }
+        if (!$inSq && $ch === '"' && $prev !== '\\') { $inDq = !$inDq; continue; }
+        if ($inSq || $inDq) { continue; }
+        if ($ch === '{') { $depth++; }
+        elseif ($ch === '}') {
+            $depth--;
+            if ($depth === 0) { return substr($code, $start, $i - $start + 1); }
+        }
+    }
+    return '';
+};
+$code = "namespace QaT131Safe;\nuse TypeError;\n";
+foreach (['qaStrStartsWithSafe', 'qaIsSignedAsciiDigits', 'qaStrictAcceptFloat', 'qaStrictAcceptObject', 'qaIsResourceSafe', 'qaIsNumericSafe'] as $fn) {
+    $def = $extractFn($src, $fn);
+    if ($def === '') { fwrite(STDERR, "missing-$fn\n"); exit(2); }
+    $code .= $def . "\n";
+}
+eval($code);
+$bad = [];
+$fp = fopen('php://memory', 'r+');
+if ($fp === false) { fwrite(STDERR, "fopen-failed\n"); exit(2); }
+if (!\QaT131Safe\qaIsResourceSafe($fp)) { $bad[] = 'open-fp-false'; }
+fclose($fp);
+if (\QaT131Safe\qaIsResourceSafe($fp)) { $bad[] = 'closed-fp-true'; }
+foreach ([null, true, false, 0, 1.5, 'res', [], new \stdClass()] as $idx => $nv) {
+    if (\QaT131Safe\qaIsResourceSafe($nv)) { $bad[] = "nonres-$idx-true"; }
+}
+foreach (['0', '+42', '-42', '1.5', '-1.2e+3', '.5', '5.', '+0.0E-0', " \t 42.5 \n", 123, 3.14] as $okV) {
+    if (!\QaT131Safe\qaIsNumericSafe($okV)) { $bad[] = 'num-ok-false:' . var_export($okV, true); }
+}
+foreach (['', '   ', '.', '+', '-', '-.', '+.', '1.2.3', '1e', '1e+', 'e5', '+-1', '1e+2.5', '1 2', 'NaN', 'INF', '0x10', null, true, false, [], new \stdClass()] as $ngV) {
+    if (\QaT131Safe\qaIsNumericSafe($ngV)) { $bad[] = 'num-ng-true:' . var_export($ngV, true); }
+}
+echo json_encode(['bad' => $bad], JSON_THROW_ON_ERROR);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevN131d = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            # Note: probe uses preg_match only during extraction? Wait: disable_functions disables preg_match globally!
+            # So extract in a helper or extract without preg_match inside probe!
+            $raw131d = (& $toolchain.PhpBin -d display_errors=0 -d display_startup_errors=0 -d 'disable_functions=is_resource,gettype,is_numeric,preg_match' $probe131b $cePath131 2>&1) -join "`n"
+            $ec131d = $LASTEXITCODE
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevN131d
+        }
+        $o131d = try { $raw131d.Trim() | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+        if ($ec131d -ne 0 -or $null -eq $o131d -or @($o131d.bad).Count -gt 0) {
+            $q100t07Fail.Add("qais-disabled-probe-failed(ec=$ec131d,out=$($raw131d.Trim()))")
+        }
+        $q100t07Ok = ($q100t07Fail.Count -eq 0)
+
+        $ok131 = $q100t01Ok -and $q100t02Ok -and $q100t03Ok -and $q100t04Ok -and $q100t05Ok -and $q100t06Ok -and $q100t07Ok
+        Add-HarnessTestResult `
+            -Id 'T131-AUDIT-10001' `
+            -Name 'AUDIT-10001 Q100-01..07 BUG-65 Null-Targets/Cancel-Empty/Cancel-ICS/Partial-SMTP, BUG-63 Non-Overblocking Pos-Ctrls, BUG-67 Null-Role-Clear/User-Create/MassAction-Empty-Teams & User Impact Mapping, check-env +13 Funcs (231) & Closed-Resource/PCRE-Free qaIsNumericSafe, generate-report Version Redaction & verify-change SavedArtifactDir Pipe-Escape, BUG-66 Email.create=no & Docs 231/131 Parity' `
+            -Passed $ok131 `
+            -Detail "q100t01=$q100t01Ok([$($q100t01Fail -join ';')]), q100t02=$q100t02Ok([$($q100t02Fail -join ';')]), q100t03=$q100t03Ok([$($q100t03Fail -join ';')]), q100t04=$q100t04Ok([$($q100t04Fail -join ';')]), q100t05=$q100t05Ok([$($q100t05Fail -join ';')]), q100t06=$q100t06Ok([$($q100t06Fail -join ';')]), q100t07=$q100t07Ok([$($q100t07Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t131Dir) { Remove-QaDirectorySafe -Path $t131Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T131-AUDIT-10001' -Name 'AUDIT-10001 Q100-01..07 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

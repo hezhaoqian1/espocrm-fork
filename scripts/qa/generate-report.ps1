@@ -1233,11 +1233,13 @@ $null = $sb.AppendLine("| Date / Time | $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss 
 $null = $sb.AppendLine("| Overall Status | **$(Escape-MdCell $overallStatus)** |")
 $safeBranch = Protect-QaSecretText -Text ([string]$Branch) -Secrets $RedactSecrets
 $safeGitSha = Protect-QaSecretText -Text ([string]$GitSha) -Secrets $RedactSecrets
+$safePhpVersion = Protect-QaSecretText -Text ([string]$PhpVersion) -Secrets $RedactSecrets
+$safeMariaDbVersion = Protect-QaSecretText -Text ([string]$MariaDbVersion) -Secrets $RedactSecrets
 $safeArtifactDir = Protect-QaSecretText -Text ([string]$ArtifactDir) -Secrets $RedactSecrets
 $null = $sb.AppendLine("| Branch | ``$(Escape-MdCell $safeBranch)`` |")
 $null = $sb.AppendLine("| Git Commit | ``$(Escape-MdCell $safeGitSha)`` |")
-$null = $sb.AppendLine("| PHP Version | $(Escape-MdCell $PhpVersion) |")
-$null = $sb.AppendLine("| MariaDB Version | $(Escape-MdCell $MariaDbVersion) |")
+$null = $sb.AppendLine("| PHP Version | $(Escape-MdCell $safePhpVersion) |")
+$null = $sb.AppendLine("| MariaDB Version | $(Escape-MdCell $safeMariaDbVersion) |")
 if ($Workers -gt 0) {
     $null = $sb.AppendLine("| Workers | $Workers |")
 }

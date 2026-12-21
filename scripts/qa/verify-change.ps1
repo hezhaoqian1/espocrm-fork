@@ -280,7 +280,7 @@ function Format-VcMarkdownReport {
     $null = $sb.AppendLine("| Parallel Workers | $Workers |")
     $null = $sb.AppendLine("| Wall-Clock Duration | **${TotalWallSec}s** (vs 826.37s sequential full baseline) |")
     if (-not [string]::IsNullOrWhiteSpace($SavedArtifactDir)) {
-        $safeVcArtDir = Protect-QaSecretText -Text ([string]$SavedArtifactDir) -Secrets $RedactSecrets
+        $safeVcArtDir = (Protect-QaSecretText -Text ([string]$SavedArtifactDir) -Secrets $RedactSecrets) -replace '\|', '\|'
         $null = $sb.AppendLine("| Failure Artifacts | ``$safeVcArtDir`` |")
     }
     $null = $sb.AppendLine('')
@@ -1694,7 +1694,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Modules/Crm/Tools/Activities/(Api/GetComposeAddressList|ComposeEmailService)\.php$|Tools/Email/EmailAddressEntityPair\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-66-compose-address-list-parent-link-and-name-acl-bypass')
         }
-        if ($norm -match 'Tools/User/Api/PutTeamUserPosition\.php$|Services/User\.php$|Classes/FieldValidators/User/DefaultTeam/IsUserTeam\.php$|Resources/metadata/entityDefs/User\.json$') {
+        if ($norm -match 'Tools/User/Api/PutTeamUserPosition\.php$|(Services|Repositories)/User\.php$|Classes/FieldValidators/User/|Classes/RecordHooks/User/(BeforeCreate|BeforeUpdate|AfterUpdate)\.php$|Classes/MassAction/User/MassUpdate\.php$|Classes/Record/User/InputFilter\.php$|Resources/metadata/(entityDefs|recordDefs)/User\.json$') {
             [void]$autoDetectedBugIds.Add('BUG-67-user-team-position-allowlist-and-dangling-default-team-bypass')
         }
 

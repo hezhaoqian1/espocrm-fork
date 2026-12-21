@@ -28561,6 +28561,65 @@ function runBug63OpportunityReportsFieldReadAndTeamAclBypass(
     }
     $posOk = $posOk && $posOwnTeamOk;
 
+    // Non-overblocking positive controls (Q100-02):
+    //   1. SalesPipeline($range, false, null) MUST succeed when Team=false, Opportunity.teams=no, and Opportunity.lastStage=no.
+    //   2. SalesPipeline($range, true, null) MUST succeed when Opportunity.stage=no (only lastStage is queried).
+    //   3. ByStage & SalesByMonth MUST succeed when Opportunity.leadSource=no and Opportunity.probability=no.
+    $noTeamRoleData = [
+        Opportunity::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        Team::ENTITY_TYPE => false,
+    ];
+    reproUpdateUserRoleData($setupApp, $atkUser, 'repro_bug63_atk', $noTeamRoleData, [
+        Role::FIELD_FIELD_DATA => (object) [
+            Opportunity::ENTITY_TYPE => (object) [
+                'teams' => (object) [Table::ACTION_READ => Table::LEVEL_NO, Table::ACTION_EDIT => Table::LEVEL_NO],
+                'lastStage' => (object) [Table::ACTION_READ => Table::LEVEL_NO, Table::ACTION_EDIT => Table::LEVEL_NO],
+            ],
+        ],
+    ]);
+    $posPipeNoTeamApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug63_atk', $pw);
+    try {
+        $posPipeNoTeam = $posPipeNoTeamApp->getInjectableFactory()->create(OpportunityReportSalesPipeline::class)->run($range, false, null);
+        $posPipeNoTeamLastStageOk = abs($readPipelineStage($posPipeNoTeam, 'Proposal') - 4000.0) < 0.01;
+    } catch (Throwable) {
+        $posPipeNoTeamLastStageOk = false;
+    }
+
+    reproUpdateUserRoleData($setupApp, $atkUser, 'repro_bug63_atk', $fullRoleData, [
+        Role::FIELD_FIELD_DATA => (object) [
+            Opportunity::ENTITY_TYPE => (object) [
+                'stage' => (object) [Table::ACTION_READ => Table::LEVEL_NO, Table::ACTION_EDIT => Table::LEVEL_NO],
+            ],
+        ],
+    ]);
+    $posPipeLastOnlyApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug63_atk', $pw);
+    try {
+        $posPipeLastOnly = $posPipeLastOnlyApp->getInjectableFactory()->create(OpportunityReportSalesPipeline::class)->run($range, true, null);
+        $posPipeLastOnlyNoStageOk = abs($readPipelineStage($posPipeLastOnly, 'Qualification') - 4000.0) < 0.01;
+    } catch (Throwable) {
+        $posPipeLastOnlyNoStageOk = false;
+    }
+
+    reproUpdateUserRoleData($setupApp, $atkUser, 'repro_bug63_atk', $fullRoleData, [
+        Role::FIELD_FIELD_DATA => (object) [
+            Opportunity::ENTITY_TYPE => (object) [
+                'leadSource' => (object) [Table::ACTION_READ => Table::LEVEL_NO, Table::ACTION_EDIT => Table::LEVEL_NO],
+                'probability' => (object) [Table::ACTION_READ => Table::LEVEL_NO, Table::ACTION_EDIT => Table::LEVEL_NO],
+            ],
+        ],
+    ]);
+    $posStageMonthNoLeadProbApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug63_atk', $pw);
+    try {
+        $posStageNoLeadProb = $posStageMonthNoLeadProbApp->getInjectableFactory()->create(OpportunityReportByStage::class)->run($range);
+        $posMonthNoLeadProb = $posStageMonthNoLeadProbApp->getInjectableFactory()->create(OpportunityReportSalesByMonth::class)->run($range);
+        $posStageMonthNoLeadProbOk = abs($readFloatProp($posStageNoLeadProb, 'Proposal') - 4000.0) < 0.01
+            && abs($readDataMapFloat($posMonthNoLeadProb, $monthKey) - 6000.0) < 0.01;
+    } catch (Throwable) {
+        $posStageMonthNoLeadProbOk = false;
+    }
+
+    $posOk = $posOk && $posPipeNoTeamLastStageOk && $posPipeLastOnlyNoStageOk && $posStageMonthNoLeadProbOk;
+
     /**
      * @param array<string, mixed> $roleData
      * @param array<string, mixed> $fieldData
@@ -28997,6 +29056,10 @@ function reproEvaluateBug65Outcome(
     bool $v2EmptyTargetsWipedStatus,
     bool $v3aSmtpFailWipedStatus,
     bool $v3bCancelWipedStatus,
+    bool $v2CancelEmptySent = false,
+    bool $v3bCancelIcsLeaked = false,
+    bool $v3aPartialFailWipedStatus = false,
+    bool $v2cNullTargetsReinvitedAccepted = false,
 ): string {
     if (!$posOk) {
         return 'ERROR';
@@ -29006,8 +29069,12 @@ function reproEvaluateBug65Outcome(
         || $v1bContactLeaked
         || $v2EmptyTargetsSent
         || $v2EmptyTargetsWipedStatus
+        || $v2CancelEmptySent
+        || $v2cNullTargetsReinvitedAccepted
         || $v3aSmtpFailWipedStatus
+        || $v3aPartialFailWipedStatus
         || $v3bCancelWipedStatus
+        || $v3bCancelIcsLeaked
     ) {
         return 'REPRODUCED';
     }
@@ -29039,10 +29106,28 @@ function runBug65MeetingInvitationIcsAclLeakAndStatusWipe(
     $pdo = $em->getPDO();
     $pw = 'QaBug65Pass123!';
 
-    $smtpControl = (object) ['fail' => false];
+    $smtpControl = (object) ['failAll' => false, 'failRecipient' => null];
     $smtpCapture = reproCreateSmtpCapture(
         $applicationParams,
-        static fn (RawMessage $msg): bool => (bool) $smtpControl->fail,
+        static function (RawMessage $msg) use ($smtpControl): bool {
+            if ((bool) $smtpControl->failAll) {
+                return true;
+            }
+            $target = $smtpControl->failRecipient;
+            if (!is_string($target) || $target === '') {
+                return false;
+            }
+            if ($msg instanceof SymfonyMimeEmail) {
+                $needle = strtolower($target);
+                foreach ($msg->getTo() as $addr) {
+                    if (strtolower($addr->getAddress()) === $needle) {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        },
     );
     $getDeliveries = $smtpCapture['getDeliveries'];
 
@@ -29097,18 +29182,28 @@ function runBug65MeetingInvitationIcsAclLeakAndStatusWipe(
     $v1bContactLeaked = false;
     $v2EmptyTargetsSent = false;
     $v2EmptyTargetsWipedStatus = false;
+    $v2CancelEmptySent = false;
+    $v2cNullTargetsReinvitedAccepted = false;
     $v3aSmtpFailWipedStatus = false;
+    $v3aPartialFailWipedStatus = false;
     $v3bCancelWipedStatus = false;
+    $v3bCancelIcsLeaked = false;
     $posIcsOk = false;
     $posPreAcceptedOk = false;
     $posStatusResetOk = false;
+    $posNullPreStatusOk = false;
+    $posNullTargetsOk = false;
     $v1SanityOk = false;
     $v1DeliveredOk = false;
     $v2PreStatusOk = false;
+    $v2CancelPreStatusOk = false;
     $v3aPreStatusOk = false;
     $v3aZeroDelivered = false;
+    $v3aPartialPreStatusOk = false;
+    $v3aPartialSuccessResetOk = false;
     $v3bPreStatusOk = false;
     $v3bDeliveredOk = false;
+    $v3bRestrictedCancelDeliveredOk = false;
 
     try {
         $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'qa-bug65-sys@example.test', [
@@ -29197,6 +29292,38 @@ function runBug65MeetingInvitationIcsAclLeakAndStatusWipe(
             && str_contains($posIcs, 'Secret65 VipClient');
         $posStatusResetOk = $readUserPivotStatus($posMeeting->getId(), $posUser->getId()) === Meeting::ATTENDEE_STATUS_NONE;
 
+        // Positive Control B + Vector 2c (Q100-01 + live Sender.php:111 discarded-return bug!):
+        //   - Pos Control ($posNullTargetsOk): default `$targets = null` MUST still send to status='None' attendee
+        //     `$posUser` (catches broken falsy `if (!$targets) return []` fix).
+        //   - Vector 2c ($v2cNullTargetsReinvitedAccepted): `Sender.php:111` calls `$builder->where(...)` on immutable
+        //     `RDBRelation` and discards the returned Builder, so `$targets = null` ALSO re-invites already-Accepted
+        //     attendees (`$restrictedUser`, `$organizer`) and wipes their Accepted status back to `'None'`!
+        $posNullMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => 'BUG65 PosNull Meeting',
+            'status' => Meeting::STATUS_PLANNED,
+            'dateStart' => '2030-05-01 12:00:00',
+            'dateEnd' => '2030-05-01 13:00:00',
+            'assignedUserId' => $organizer->getId(),
+            'usersIds' => [$posUser->getId(), $restrictedUser->getId()],
+        ]);
+        $em->getRelation($posNullMeeting, Meeting::LINK_USERS)->updateColumns($organizer, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
+        $em->getRelation($posNullMeeting, Meeting::LINK_USERS)->updateColumns($posUser, ['status' => Meeting::ATTENDEE_STATUS_NONE]);
+        $em->getRelation($posNullMeeting, Meeting::LINK_USERS)->updateColumns($restrictedUser, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
+        $posNullPreStatusOk = $readUserPivotStatus($posNullMeeting->getId(), $organizer->getId()) === Meeting::ATTENDEE_STATUS_ACCEPTED
+            && $readUserPivotStatus($posNullMeeting->getId(), $posUser->getId()) === Meeting::ATTENDEE_STATUS_NONE
+            && $readUserPivotStatus($posNullMeeting->getId(), $restrictedUser->getId()) === Meeting::ATTENDEE_STATUS_ACCEPTED;
+        $beforePosNullCount = count($getDeliveries());
+        $posNullSent = $invSvc->send(Meeting::ENTITY_TYPE, $posNullMeeting->getId(), null);
+        $posNullDeliveries = array_slice($getDeliveries(), $beforePosNullCount);
+        $posNullPosIcs = $extractIcsBody($posNullDeliveries, 'pos65@example.test');
+        $posNullRecvIcs = $extractIcsBody($posNullDeliveries, 'recv65@example.test');
+        $posNullSentIds = array_map(static fn (Entity $e): string => (string) $e->getId(), $posNullSent);
+        $posNullTargetsOk = in_array($posUser->getId(), $posNullSentIds, true)
+            && str_contains($posNullPosIcs, 'BUG65 PosNull Meeting');
+        $v2cNullTargetsReinvitedAccepted = $posNullRecvIcs !== ''
+            || in_array($restrictedUser->getId(), $posNullSentIds, true)
+            || $readUserPivotStatus($posNullMeeting->getId(), $restrictedUser->getId()) !== Meeting::ATTENDEE_STATUS_ACCEPTED;
+
         // Vector 1: restricted user (Meeting.description read=no, Contact=false, User=all) receives invitation .ics.
         // Include readable co-attendee $posUser so an over-broad fix dropping ALL attendees cannot pass as false FIXED.
         $v1Meeting = $em->createEntity(Meeting::ENTITY_TYPE, [
@@ -29209,10 +29336,12 @@ function runBug65MeetingInvitationIcsAclLeakAndStatusWipe(
             'usersIds' => [$restrictedUser->getId(), $posUser->getId()],
             'contactsIds' => [$secretContact->getId()],
         ]);
+        $beforeV1Count = count($getDeliveries());
         $invSvc->send(Meeting::ENTITY_TYPE, $v1Meeting->getId(), [
             new MeetingInvitee(User::ENTITY_TYPE, $restrictedUser->getId()),
         ]);
-        $v1Ics = $extractIcsBody($getDeliveries(), 'recv65@example.test');
+        $v1Deliveries = array_slice($getDeliveries(), $beforeV1Count);
+        $v1Ics = $extractIcsBody($v1Deliveries, 'recv65@example.test');
         $v1DeliveredOk = str_contains($v1Ics, 'BEGIN:VCALENDAR')
             && str_contains($v1Ics, 'BUG65 V1 Secret Meeting')
             && str_contains($v1Ics, 'pos65@example.test');
@@ -29250,6 +29379,28 @@ function runBug65MeetingInvitationIcsAclLeakAndStatusWipe(
         $v2EmptyTargetsWipedStatus = $v2UserAfter !== Meeting::ATTENDEE_STATUS_ACCEPTED
             || $v2ContactAfter !== Meeting::ATTENDEE_STATUS_ACCEPTED;
 
+        // Vector 2b (Q100-01): sendCancellation(..., []) must also NOT broadcast or wipe Accepted attendees.
+        $v2CancelMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => 'BUG65 V2b Cancel Empty Targets Meeting',
+            'status' => Meeting::STATUS_NOT_HELD,
+            'dateStart' => '2030-05-03 14:00:00',
+            'dateEnd' => '2030-05-03 15:00:00',
+            'assignedUserId' => $organizer->getId(),
+            'usersIds' => [$posUser->getId()],
+        ]);
+        $em->getRelation($v2CancelMeeting, Meeting::LINK_USERS)->updateColumns($posUser, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
+        $v2CancelPreStatusOk = $readUserPivotStatus($v2CancelMeeting->getId(), $posUser->getId()) === Meeting::ATTENDEE_STATUS_ACCEPTED;
+        $beforeV2CancelCount = count($getDeliveries());
+        try {
+            $invSvc->sendCancellation(Meeting::ENTITY_TYPE, $v2CancelMeeting->getId(), []);
+        } catch (Throwable $e) {
+            if (!$e instanceof BadRequest && !$e instanceof Forbidden) {
+                throw $e;
+            }
+        }
+        $v2CancelEmptySent = count($getDeliveries()) > $beforeV2CancelCount
+            || $readUserPivotStatus($v2CancelMeeting->getId(), $posUser->getId()) !== Meeting::ATTENDEE_STATUS_ACCEPTED;
+
         // Vector 3a: SMTP failure (SendingError) must NOT wipe existing Accepted attendee status.
         $v3aMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
             'name' => 'BUG65 V3a Smtp Fail Meeting',
@@ -29264,7 +29415,7 @@ function runBug65MeetingInvitationIcsAclLeakAndStatusWipe(
 
         $beforeV3aCount = count($getDeliveries());
         $v3aSent = [];
-        $smtpControl->fail = true;
+        $smtpControl->failAll = true;
         try {
             $v3aSent = $invSvc->send(Meeting::ENTITY_TYPE, $v3aMeeting->getId(), [
                 new MeetingInvitee(User::ENTITY_TYPE, $posUser->getId()),
@@ -29272,42 +29423,101 @@ function runBug65MeetingInvitationIcsAclLeakAndStatusWipe(
         } catch (SendingError) {
             // Rethrowing SendingError without wiping DB status is also valid.
         } finally {
-            $smtpControl->fail = false;
+            $smtpControl->failAll = false;
         }
         $v3aZeroDelivered = count($getDeliveries()) === $beforeV3aCount && $v3aSent === [];
         $v3aStatusAfter = $readUserPivotStatus($v3aMeeting->getId(), $posUser->getId());
         $v3aSmtpFailWipedStatus = $v3aStatusAfter !== Meeting::ATTENDEE_STATUS_ACCEPTED;
 
-        // Vector 3b: sendCancellation() on STATUS_NOT_HELD meeting must NOT wipe Accepted attendee history.
+        // Vector 3a-partial (Q100-01): 2-attendee partial SMTP failure -> attendee 1 succeeds (Accepted -> None),
+        // attendee 2 fails with SendingError (must keep Accepted and NOT appear in returned sent list).
+        $v3aPartialMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => 'BUG65 V3a Partial Smtp Fail Meeting',
+            'status' => Meeting::STATUS_PLANNED,
+            'dateStart' => '2030-05-04 14:00:00',
+            'dateEnd' => '2030-05-04 15:00:00',
+            'assignedUserId' => $organizer->getId(),
+            'usersIds' => [$posUser->getId(), $restrictedUser->getId()],
+        ]);
+        $em->getRelation($v3aPartialMeeting, Meeting::LINK_USERS)->updateColumns($posUser, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
+        $em->getRelation($v3aPartialMeeting, Meeting::LINK_USERS)->updateColumns($restrictedUser, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
+        $v3aPartialPreStatusOk = $readUserPivotStatus($v3aPartialMeeting->getId(), $posUser->getId()) === Meeting::ATTENDEE_STATUS_ACCEPTED
+            && $readUserPivotStatus($v3aPartialMeeting->getId(), $restrictedUser->getId()) === Meeting::ATTENDEE_STATUS_ACCEPTED;
+        $beforeV3aPartialCount = count($getDeliveries());
+        $v3aPartialSent = [];
+        $v3aPartialThrew = false;
+        $smtpControl->failRecipient = 'recv65@example.test';
+        try {
+            $v3aPartialSent = $invSvc->send(Meeting::ENTITY_TYPE, $v3aPartialMeeting->getId(), [
+                new MeetingInvitee(User::ENTITY_TYPE, $posUser->getId()),
+                new MeetingInvitee(User::ENTITY_TYPE, $restrictedUser->getId()),
+            ]);
+        } catch (SendingError) {
+            // If implementation stops on SendingError after attendee 1 succeeded, status check still validates both.
+            $v3aPartialThrew = true;
+        } finally {
+            $smtpControl->failRecipient = null;
+        }
+        $v3aPartialDeliveries = array_slice($getDeliveries(), $beforeV3aPartialCount);
+        $v3aPartialSentIds = array_map(static fn (Entity $e): string => (string) $e->getId(), $v3aPartialSent);
+        $v3aPartialSuccessResetOk = count($v3aPartialDeliveries) === 1
+            && ($v3aPartialThrew || in_array($posUser->getId(), $v3aPartialSentIds, true))
+            && $readUserPivotStatus($v3aPartialMeeting->getId(), $posUser->getId()) === Meeting::ATTENDEE_STATUS_NONE;
+        $v3aPartialFailWipedStatus = $readUserPivotStatus($v3aPartialMeeting->getId(), $restrictedUser->getId()) !== Meeting::ATTENDEE_STATUS_ACCEPTED
+            || in_array($restrictedUser->getId(), $v3aPartialSentIds, true);
+
+        // Vector 3b: sendCancellation() on STATUS_NOT_HELD meeting must NOT wipe Accepted attendee history
+        // AND must enforce .ics description/Contact ACL redaction for restricted recipients (Q100-01).
         $v3bMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
             'name' => 'BUG65 V3b Cancel Meeting',
+            'description' => 'BUG65_V3B_SECRET_CANCEL_DESC',
             'status' => Meeting::STATUS_NOT_HELD,
             'dateStart' => '2030-05-05 10:00:00',
             'dateEnd' => '2030-05-05 11:00:00',
             'assignedUserId' => $organizer->getId(),
-            'usersIds' => [$posUser->getId()],
+            'usersIds' => [$posUser->getId(), $restrictedUser->getId()],
+            'contactsIds' => [$secretContact->getId()],
         ]);
         $em->getRelation($v3bMeeting, Meeting::LINK_USERS)->updateColumns($posUser, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
-        $v3bPreStatusOk = $readUserPivotStatus($v3bMeeting->getId(), $posUser->getId()) === Meeting::ATTENDEE_STATUS_ACCEPTED;
+        $em->getRelation($v3bMeeting, Meeting::LINK_USERS)->updateColumns($restrictedUser, ['status' => Meeting::ATTENDEE_STATUS_ACCEPTED]);
+        $v3bPreStatusOk = $readUserPivotStatus($v3bMeeting->getId(), $posUser->getId()) === Meeting::ATTENDEE_STATUS_ACCEPTED
+            && $readUserPivotStatus($v3bMeeting->getId(), $restrictedUser->getId()) === Meeting::ATTENDEE_STATUS_ACCEPTED;
 
         $beforeV3bCount = count($getDeliveries());
         $invSvc->sendCancellation(Meeting::ENTITY_TYPE, $v3bMeeting->getId(), [
             new MeetingInvitee(User::ENTITY_TYPE, $posUser->getId()),
+            new MeetingInvitee(User::ENTITY_TYPE, $restrictedUser->getId()),
         ]);
-        $v3bDeliveredOk = count($getDeliveries()) === $beforeV3bCount + 1;
+        $v3bDeliveries = array_slice($getDeliveries(), $beforeV3bCount);
+        $v3bDeliveredOk = count($v3bDeliveries) === 2;
+        $v3bRestrictedIcs = $extractIcsBody($v3bDeliveries, 'recv65@example.test');
+        $v3bRestrictedCancelDeliveredOk = str_contains($v3bRestrictedIcs, 'BEGIN:VCALENDAR')
+            && str_contains($v3bRestrictedIcs, 'BUG65 V3b Cancel Meeting')
+            && str_contains($v3bRestrictedIcs, 'pos65@example.test');
+        $v3bCancelIcsLeaked = str_contains($v3bRestrictedIcs, 'BUG65_V3B_SECRET_CANCEL_DESC')
+            || str_contains($v3bRestrictedIcs, 'vip65@secret.test')
+            || str_contains($v3bRestrictedIcs, 'Secret65 VipClient');
         $v3bStatusAfter = $readUserPivotStatus($v3bMeeting->getId(), $posUser->getId());
-        $v3bCancelWipedStatus = $v3bStatusAfter !== Meeting::ATTENDEE_STATUS_ACCEPTED;
+        $v3bRecvStatusAfter = $readUserPivotStatus($v3bMeeting->getId(), $restrictedUser->getId());
+        $v3bCancelWipedStatus = $v3bStatusAfter !== Meeting::ATTENDEE_STATUS_ACCEPTED
+            || $v3bRecvStatusAfter !== Meeting::ATTENDEE_STATUS_ACCEPTED;
 
         $posOk = $posIcsOk
             && $posPreAcceptedOk
             && $posStatusResetOk
+            && $posNullPreStatusOk
+            && $posNullTargetsOk
             && $v1SanityOk
             && $v1DeliveredOk
             && $v2PreStatusOk
+            && $v2CancelPreStatusOk
             && $v3aPreStatusOk
             && $v3aZeroDelivered
+            && $v3aPartialPreStatusOk
+            && $v3aPartialSuccessResetOk
             && $v3bPreStatusOk
-            && $v3bDeliveredOk;
+            && $v3bDeliveredOk
+            && $v3bRestrictedCancelDeliveredOk;
     } finally {
         if ($restoreSmtp !== null) {
             $restoreSmtp();
@@ -29322,40 +29532,57 @@ function runBug65MeetingInvitationIcsAclLeakAndStatusWipe(
         $v2EmptyTargetsWipedStatus,
         $v3aSmtpFailWipedStatus,
         $v3bCancelWipedStatus,
+        $v2CancelEmptySent,
+        $v3bCancelIcsLeaked,
+        $v3aPartialFailWipedStatus,
+        $v2cNullTargetsReinvitedAccepted,
     );
 
     return [
         'bugId' => BUG_65_ID,
         'status' => $status,
-        'expected' => 'Authorized user receives full .ics (Pos); restricted User .ics omits Meeting.description (read=no) '
-            . 'and forbidden Contact attendees (V1a/V1b); $targets=[] sends 0 invites and keeps Accepted status (V2); '
-            . 'SMTP SendingError (V3a) and sendCancellation (V3b) preserve Accepted attendee status.',
+        'expected' => 'Authorized user receives full .ics and $targets=null sends to status=None without re-inviting Accepted (Pos/V2c); restricted User .ics omits Meeting.description (read=no) '
+            . 'and forbidden Contact attendees on both invite & cancel (V1/V3b); $targets=[] sends 0 invites/cancellations and keeps Accepted status (V2/V2b); '
+            . 'total & partial SMTP SendingError (V3a) and sendCancellation (V3b) preserve Accepted attendee status.',
         'actual' => sprintf(
-            'ctrls(posIcs=%s,v1Sanity=%s,v1Del=%s,v2Pre=%s,v3aPre=%s,v3aZero=%s,v3bPre=%s,v3bDel=%s); '
-            . 'v1aDescLeak=%s v1bContactLeak=%s v2EmptySent=%s v2EmptyWiped=%s v3aSmtpFailWiped=%s v3bCancelWiped=%s.',
+            'ctrls(posIcs=%s,posNull=%s,v1Sanity=%s,v1Del=%s,v2Pre=%s,v2cPre=%s,v3aPre=%s,v3aZero=%s,v3aPart=%s,v3bPre=%s,v3bDel=%s,v3bRecv=%s); '
+            . 'v1aDescLeak=%s v1bContactLeak=%s v2EmptySent=%s v2EmptyWiped=%s v2CancelEmpty=%s v2cNullReinvAcc=%s v3aSmtpFailWiped=%s v3aPartFailWiped=%s v3bCancelWiped=%s v3bCancelIcsLeak=%s.',
             $posIcsOk ? 'Y' : 'N',
+            $posNullTargetsOk ? 'Y' : 'N',
             $v1SanityOk ? 'Y' : 'N',
             $v1DeliveredOk ? 'Y' : 'N',
             $v2PreStatusOk ? 'Y' : 'N',
+            $v2CancelPreStatusOk ? 'Y' : 'N',
             $v3aPreStatusOk ? 'Y' : 'N',
             $v3aZeroDelivered ? 'Y' : 'N',
+            $v3aPartialSuccessResetOk ? 'Y' : 'N',
             $v3bPreStatusOk ? 'Y' : 'N',
             $v3bDeliveredOk ? 'Y' : 'N',
+            $v3bRestrictedCancelDeliveredOk ? 'Y' : 'N',
             $v1aDescLeaked ? 'REPRO' : 'BLOCKED',
             $v1bContactLeaked ? 'REPRO' : 'BLOCKED',
             $v2EmptyTargetsSent ? 'REPRO' : 'BLOCKED',
             $v2EmptyTargetsWipedStatus ? 'REPRO' : 'BLOCKED',
+            $v2CancelEmptySent ? 'REPRO' : 'BLOCKED',
+            $v2cNullTargetsReinvitedAccepted ? 'REPRO' : 'BLOCKED',
             $v3aSmtpFailWipedStatus ? 'REPRO' : 'BLOCKED',
+            $v3aPartialFailWipedStatus ? 'REPRO' : 'BLOCKED',
             $v3bCancelWipedStatus ? 'REPRO' : 'BLOCKED',
+            $v3bCancelIcsLeaked ? 'REPRO' : 'BLOCKED',
         ),
         'evidence' => [
             'posOk' => $posOk,
+            'posNullTargetsOk' => $posNullTargetsOk,
             'v1aDescLeaked' => $v1aDescLeaked,
             'v1bContactLeaked' => $v1bContactLeaked,
             'v2EmptyTargetsSent' => $v2EmptyTargetsSent,
             'v2EmptyTargetsWipedStatus' => $v2EmptyTargetsWipedStatus,
+            'v2CancelEmptySent' => $v2CancelEmptySent,
+            'v2cNullTargetsReinvitedAccepted' => $v2cNullTargetsReinvitedAccepted,
             'v3aSmtpFailWipedStatus' => $v3aSmtpFailWipedStatus,
+            'v3aPartialFailWipedStatus' => $v3aPartialFailWipedStatus,
             'v3bCancelWipedStatus' => $v3bCancelWipedStatus,
+            'v3bCancelIcsLeaked' => $v3bCancelIcsLeaked,
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -29373,11 +29600,12 @@ function reproEvaluateBug66Outcome(
     bool $v2Valid,
     bool $v2ForeignNameLeaked,
     bool $v3EmailScopeNoLeaked,
+    bool $v3bEmailCreateNoLeaked = false,
 ): string {
     if (!$posOk || !$aclSanityOk || !$v1Valid || !$v2Valid) {
         return 'ERROR';
     }
-    if ($v1ParentLinkLeaked || $v2ForeignNameLeaked || $v3EmailScopeNoLeaked) {
+    if ($v1ParentLinkLeaked || $v2ForeignNameLeaked || $v3EmailScopeNoLeaked || $v3bEmailCreateNoLeaked) {
         return 'REPRODUCED';
     }
 
@@ -29577,7 +29805,26 @@ function runBug66ComposeAddressListParentLinkAndNameAclBypass(
     $v3Res = $callComposeList($v3App, CaseObj::ENTITY_TYPE, $caseBoth->getId());
     $v3EmailScopeNoLeaked = !$v3Res['forbidden'] && count($v3Res['items']) > 0;
 
-    $aclSanityOk = $v1Sanity && $v2Sanity && $v3Sanity;
+    // V3b (Q100-06): Email.read=all, Email.create=no -> composeAddressList is specifically for composing Emails,
+    // so checking only `checkScope(Email)` without `ACTION_CREATE` still leaks compose addresses.
+    reproCreateRegularUserWithRole($setupApp, 'repro_bug66_v3b', $pw, [
+        CaseObj::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        Contact::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        Email::ENTITY_TYPE => [
+            Table::ACTION_READ => Table::LEVEL_ALL,
+            Table::ACTION_CREATE => Table::LEVEL_NO,
+        ],
+    ]);
+    $v3bApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug66_v3b', $pw);
+    /** @var Acl $v3bAcl */
+    $v3bAcl = $v3bApp->getContainer()->getByClass(Acl::class);
+    $v3bSanity = $v3bAcl->checkScope(Email::ENTITY_TYPE, Table::ACTION_READ)
+        && !$v3bAcl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE);
+    $v3bRes = $callComposeList($v3bApp, CaseObj::ENTITY_TYPE, $caseBoth->getId());
+    $v3bEmailCreateNoLeaked = !$v3bRes['forbidden'] && count($v3bRes['items']) > 0;
+
+    $aclSanityOk = $v1Sanity && $v2Sanity && $v3Sanity && $v3bSanity;
     $status = reproEvaluateBug66Outcome(
         $posOk,
         $aclSanityOk,
@@ -29586,6 +29833,7 @@ function runBug66ComposeAddressListParentLinkAndNameAclBypass(
         $v2Valid,
         $v2ForeignNameLeaked,
         $v3EmailScopeNoLeaked,
+        $v3bEmailCreateNoLeaked,
     );
 
     return [
@@ -29593,9 +29841,9 @@ function runBug66ComposeAddressListParentLinkAndNameAclBypass(
         'status' => $status,
         'expected' => 'Authorized user receives compose address+name (Pos); GetComposeAddressList/ComposeEmailService '
             . 'enforces parent link read ACL with Contact fallthrough (Case.account read=no, V1), foreign name field redaction '
-            . 'while preserving readable emailAddress (Account.name read=no, V2), and Email scope ACL (Email=false, V3).',
+            . 'while preserving readable emailAddress (Account.name read=no, V2), and Email create ACL (Email=false V3, Email.create=no V3b).',
         'actual' => sprintf(
-            'ctrls(pos=%s,acl=%s,v1Valid=%s,v2Valid=%s); V1_parentLink=%s V2_foreignName=%s V3_emailScopeNo=%s.',
+            'ctrls(pos=%s,acl=%s,v1Valid=%s,v2Valid=%s); V1_parentLink=%s V2_foreignName=%s V3_emailScopeNo=%s V3b_emailCreateNo=%s.',
             $posOk ? 'Y' : 'N',
             $aclSanityOk ? 'Y' : 'N',
             $v1Valid ? 'Y' : 'N',
@@ -29603,6 +29851,7 @@ function runBug66ComposeAddressListParentLinkAndNameAclBypass(
             $v1ParentLinkLeaked ? 'REPRO' : 'BLOCKED',
             $v2ForeignNameLeaked ? 'REPRO' : 'BLOCKED',
             $v3EmailScopeNoLeaked ? 'REPRO' : 'BLOCKED',
+            $v3bEmailCreateNoLeaked ? 'REPRO' : 'BLOCKED',
         ),
         'evidence' => [
             'posOk' => $posOk,
@@ -29614,6 +29863,7 @@ function runBug66ComposeAddressListParentLinkAndNameAclBypass(
             'v2ForeignNameLeaked' => $v2ForeignNameLeaked,
             'v2FixedOk' => $v2FixedOk,
             'v3EmailScopeNoLeaked' => $v3EmailScopeNoLeaked,
+            'v3bEmailCreateNoLeaked' => $v3bEmailCreateNoLeaked,
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -29631,11 +29881,21 @@ function reproEvaluateBug67Outcome(
     bool $v2MassUpdatePosBypassed,
     bool $v3Valid,
     bool $v3DanglingDefaultTeam,
+    bool $v1bCreateValid = true,
+    bool $v1bCreatePosBypassed = false,
+    bool $v3bMassValid = true,
+    bool $v3bMassDanglingDefaultTeam = false,
 ): string {
-    if (!$posOk || !$v1Valid || !$v2Valid || !$v3Valid) {
+    if (!$posOk || !$v1Valid || !$v2Valid || !$v3Valid || !$v1bCreateValid || !$v3bMassValid) {
         return 'ERROR';
     }
-    if ($v1UpdatePosBypassed || $v2MassUpdatePosBypassed || $v3DanglingDefaultTeam) {
+    if (
+        $v1UpdatePosBypassed
+        || $v1bCreatePosBypassed
+        || $v2MassUpdatePosBypassed
+        || $v3DanglingDefaultTeam
+        || $v3bMassDanglingDefaultTeam
+    ) {
         return 'REPRODUCED';
     }
 
@@ -29683,6 +29943,11 @@ function runBug67UserTeamPositionAllowlistAndDanglingDefaultTeamBypass(
     $em->getRelation($targetUser2, 'teams')->relate($team, ['role' => 'Sales Rep']);
     $targetUser2->set('defaultTeamId', $team->getId());
     $em->saveEntity($targetUser2);
+
+    $targetUser3 = reproCreateRegularUserWithRole($setupApp, 'repro_bug67_u3', $pw, []);
+    $em->getRelation($targetUser3, 'teams')->relate($team, ['role' => 'Sales Rep']);
+    $targetUser3->set('defaultTeamId', $team->getId());
+    $em->saveEntity($targetUser3);
 
     $readTeamRole = static function (string $teamId, string $userId) use ($pdo): string {
         $st = $pdo->prepare('SELECT role FROM team_user WHERE team_id = ? AND user_id = ? AND deleted = 0');
@@ -29788,7 +30053,37 @@ function runBug67UserTeamPositionAllowlistAndDanglingDefaultTeamBypass(
         $ctrlEOk = false;
     }
 
-    $posOk = $ctrlAOk && $ctrlBOk && $ctrlCOk && $ctrlDOk && $ctrlEOk;
+    // Ctrl F (Q100-03): Clearing team position via `role => null` on Services\User::update succeeds
+    // (mirrors PutTeamUserPosition::process allowing null), then restore 'Sales Rep' for V1 baseline.
+    $ctrlFOk = false;
+    try {
+        $userSvc->update(
+            $targetUser1->getId(),
+            (object) [
+                'teamsIds' => [$team->getId()],
+                'teamsColumns' => (object) [
+                    $team->getId() => (object) ['role' => null],
+                ],
+            ],
+            UpdateParams::create(),
+        );
+        $clearedOk = $readTeamRole($team->getId(), $targetUser1->getId()) === '';
+        $userSvc->update(
+            $targetUser1->getId(),
+            (object) [
+                'teamsIds' => [$team->getId()],
+                'teamsColumns' => (object) [
+                    $team->getId() => (object) ['role' => 'Sales Rep'],
+                ],
+            ],
+            UpdateParams::create(),
+        );
+        $ctrlFOk = $clearedOk && $readTeamRole($team->getId(), $targetUser1->getId()) === 'Sales Rep';
+    } catch (Throwable) {
+        $ctrlFOk = false;
+    }
+
+    $posOk = $ctrlAOk && $ctrlBOk && $ctrlCOk && $ctrlDOk && $ctrlEOk && $ctrlFOk;
 
     // V1: Services\User::update with unlisted position in teamsColumns.
     // Must reject cleanly and keep pre-existing role ('Sales Rep') intact (no post-write corruption or silent wipe).
@@ -29812,6 +30107,32 @@ function runBug67UserTeamPositionAllowlistAndDanglingDefaultTeamBypass(
     $v1UpdatePosBypassed = $v1RoleAfter === 'ArbitraryFakePositionV1';
     $v1FixedOk = $v1Blocked && $v1RoleAfter === $preV1Role;
     $v1Valid = $v1UpdatePosBypassed || $v1FixedOk;
+
+    // V1b (Q100-03): Services\User::create with unlisted position in teamsColumns.
+    $v1bBlocked = false;
+    $v1bCreatedUserId = '';
+    try {
+        $v1bCreated = $userSvc->create(
+            (object) [
+                'userName' => 'repro_bug67_create_v1b',
+                'lastName' => 'Bug67CreateV1b',
+                'type' => User::TYPE_REGULAR,
+                'password' => $pw,
+                'teamsIds' => [$team->getId()],
+                'teamsColumns' => (object) [
+                    $team->getId() => (object) ['role' => 'ArbitraryFakePositionV1Create'],
+                ],
+            ],
+            CreateParams::create(),
+        );
+        $v1bCreatedUserId = $v1bCreated->getEntity()->getId();
+    } catch (BadRequest|Forbidden) {
+        $v1bBlocked = true;
+    }
+    $v1bRoleAfter = $v1bCreatedUserId !== '' ? $readTeamRole($team->getId(), $v1bCreatedUserId) : '';
+    $v1bCreatePosBypassed = !$v1bBlocked && $v1bRoleAfter === 'ArbitraryFakePositionV1Create';
+    $v1bFixedOk = $v1bBlocked && $v1bCreatedUserId === '';
+    $v1bCreateValid = $v1bCreatePosBypassed || $v1bFixedOk;
 
     // V2: MassActionService update with unlisted position in teamsColumns.
     // Must reject (throw or count=0) and keep pre-existing role ('Team Lead') intact.
@@ -29867,6 +30188,35 @@ function runBug67UserTeamPositionAllowlistAndDanglingDefaultTeamBypass(
         || (!$v3Blocked && $stillMemberCount === 0 && $defaultTeamAfter === '');
     $v3Valid = $v3DanglingDefaultTeam || $v3FixedOk;
 
+    // V3b (Q100-03): MassActionService (`update`) with teamsIds: [] omitting defaultTeamId ->
+    // MassUpdate\Processor bypasses Services\User::update() and calls saveEntity() directly.
+    $v3bBlocked = false;
+    $v3bMassCount = -1;
+    try {
+        $v3bMassSvcRes = $massSvc->process(
+            User::ENTITY_TYPE,
+            'update',
+            MassActionServiceParams::create(
+                MassActionParams::createWithIds(User::ENTITY_TYPE, [$targetUser3->getId()]),
+            )->withIsIdle(false),
+            (object) ['teamsIds' => []],
+        );
+        $v3bInner = $v3bMassSvcRes->getResult();
+        if ($v3bInner !== null && $v3bInner->hasCount()) {
+            $v3bMassCount = $v3bInner->getCount();
+        }
+    } catch (BadRequest|Forbidden) {
+        $v3bBlocked = true;
+    }
+    $stDef->execute([$targetUser3->getId()]);
+    $v3bDefaultTeamAfter = (string) ($stDef->fetchColumn() ?: '');
+    $stMem->execute([$targetUser3->getId(), $team->getId()]);
+    $v3bStillMemberCount = (int) $stMem->fetchColumn();
+    $v3bMassDanglingDefaultTeam = !$v3bBlocked && $v3bDefaultTeamAfter === $team->getId() && $v3bStillMemberCount === 0;
+    $v3bFixedOk = (($v3bBlocked || $v3bMassCount === 0) && $v3bStillMemberCount === 1 && $v3bDefaultTeamAfter === $team->getId())
+        || (!$v3bBlocked && $v3bStillMemberCount === 0 && $v3bDefaultTeamAfter === '');
+    $v3bMassValid = $v3bMassDanglingDefaultTeam || $v3bFixedOk;
+
     $status = reproEvaluateBug67Outcome(
         $posOk,
         $v1Valid,
@@ -29875,29 +30225,40 @@ function runBug67UserTeamPositionAllowlistAndDanglingDefaultTeamBypass(
         $v2MassUpdatePosBypassed,
         $v3Valid,
         $v3DanglingDefaultTeam,
+        $v1bCreateValid,
+        $v1bCreatePosBypassed,
+        $v3bMassValid,
+        $v3bMassDanglingDefaultTeam,
     );
 
     return [
         'bugId' => BUG_67_ID,
         'status' => $status,
         'expected' => 'PutTeamUserPosition allows listed & rejects unlisted positions, explicit non-member defaultTeamId '
-            . 'is rejected by IsUserTeam, and listed teamsColumns succeed on both User::update & MassAction (Pos); '
-            . 'unlisted teamsColumns on User::update (V1) and MassAction (V2) must be rejected without wiping role, '
-            . 'and teamsIds=[] must either reject or clear user.default_team_id cleanly (V3).',
+            . 'is rejected by IsUserTeam, listed & null-clear teamsColumns succeed (Pos); '
+            . 'unlisted teamsColumns on User::update (V1), User::create (V1b), and MassAction (V2) must be rejected without corrupting role, '
+            . 'and teamsIds=[] on both User::update (V3) and MassAction (V3b) must either reject or clear user.default_team_id cleanly.',
         'actual' => sprintf(
-            'ctrls(A=%s,B=%s,C=%s,D=%s,E=%s,valid=%s/%s/%s); V1_updatePos=%s(forb=%s,role=%s) '
-            . 'V2_massPos=%s(forb=%s,cnt=%d,role=%s) V3_danglingDefaultTeam=%s(forb=%s,default=%s,mem=%d).',
+            'ctrls(A=%s,B=%s,C=%s,D=%s,E=%s,F=%s,valid=%s/%s/%s/%s/%s); V1_updatePos=%s(forb=%s,role=%s) '
+            . 'V1b_createPos=%s(forb=%s,role=%s) V2_massPos=%s(forb=%s,cnt=%d,role=%s) '
+            . 'V3_danglingDefaultTeam=%s(forb=%s,default=%s,mem=%d) V3b_massDanglingDefaultTeam=%s(forb=%s,cnt=%d,default=%s,mem=%d).',
             $ctrlAOk ? 'Y' : 'N',
             $ctrlBOk ? 'Y' : 'N',
             $ctrlCOk ? 'Y' : 'N',
             $ctrlDOk ? 'Y' : 'N',
             $ctrlEOk ? 'Y' : 'N',
+            $ctrlFOk ? 'Y' : 'N',
             $v1Valid ? 'Y' : 'N',
+            $v1bCreateValid ? 'Y' : 'N',
             $v2Valid ? 'Y' : 'N',
             $v3Valid ? 'Y' : 'N',
+            $v3bMassValid ? 'Y' : 'N',
             $v1UpdatePosBypassed ? 'REPRO' : 'BLOCKED',
             $v1Blocked ? 'Y' : 'N',
             $v1RoleAfter,
+            $v1bCreatePosBypassed ? 'REPRO' : 'BLOCKED',
+            $v1bBlocked ? 'Y' : 'N',
+            $v1bRoleAfter,
             $v2MassUpdatePosBypassed ? 'REPRO' : 'BLOCKED',
             $v2Blocked ? 'Y' : 'N',
             $v2MassCount,
@@ -29906,14 +30267,23 @@ function runBug67UserTeamPositionAllowlistAndDanglingDefaultTeamBypass(
             $v3Blocked ? 'Y' : 'N',
             $defaultTeamAfter !== '' ? $defaultTeamAfter : '<null>',
             $stillMemberCount,
+            $v3bMassDanglingDefaultTeam ? 'REPRO' : 'BLOCKED',
+            $v3bBlocked ? 'Y' : 'N',
+            $v3bMassCount,
+            $v3bDefaultTeamAfter !== '' ? $v3bDefaultTeamAfter : '<null>',
+            $v3bStillMemberCount,
         ),
         'evidence' => [
             'posOk' => $posOk,
             'ctrlDOk' => $ctrlDOk,
             'ctrlEOk' => $ctrlEOk,
+            'ctrlFOk' => $ctrlFOk,
             'v1Valid' => $v1Valid,
             'v1Blocked' => $v1Blocked,
             'v1UpdatePosBypassed' => $v1UpdatePosBypassed,
+            'v1bCreateValid' => $v1bCreateValid,
+            'v1bBlocked' => $v1bBlocked,
+            'v1bCreatePosBypassed' => $v1bCreatePosBypassed,
             'v2Valid' => $v2Valid,
             'v2Blocked' => $v2Blocked,
             'v2MassCount' => $v2MassCount,
@@ -29923,6 +30293,12 @@ function runBug67UserTeamPositionAllowlistAndDanglingDefaultTeamBypass(
             'v3DanglingDefaultTeam' => $v3DanglingDefaultTeam,
             'defaultTeamAfter' => $defaultTeamAfter,
             'stillMemberCount' => $stillMemberCount,
+            'v3bMassValid' => $v3bMassValid,
+            'v3bBlocked' => $v3bBlocked,
+            'v3bMassCount' => $v3bMassCount,
+            'v3bMassDanglingDefaultTeam' => $v3bMassDanglingDefaultTeam,
+            'v3bDefaultTeamAfter' => $v3bDefaultTeamAfter,
+            'v3bStillMemberCount' => $v3bStillMemberCount,
         ],
         'sourceFile' => $sourceFile,
     ];
