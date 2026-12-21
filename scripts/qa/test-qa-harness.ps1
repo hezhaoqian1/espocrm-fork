@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '133\s*项\s*`?T1\.\.T133`?') -and ($qaDoc36 -notmatch '132\s*项\s*`?T1\.\.T132`?') -and ($qaDoc36 -notmatch '131\s*项\s*`?T1\.\.T131`?') -and ($qaDoc36 -notmatch '130\s*项\s*`?T1\.\.T130`?') -and ($qaDoc36 -notmatch '129\s*项\s*`?T1\.\.T129`?') -and ($qaDoc36 -notmatch '128\s*项\s*`?T1\.\.T128`?') -and ($qaDoc36 -notmatch '127\s*项\s*`?T1\.\.T127`?') -and ($qaDoc36 -notmatch '126\s*项\s*`?T1\.\.T126`?') -and ($qaDoc36 -notmatch '125\s*项\s*`?T1\.\.T125`?') -and ($qaDoc36 -notmatch '124\s*项\s*`?T1\.\.T124`?') -and ($qaDoc36 -notmatch '123\s*项\s*`?T1\.\.T123`?') -and ($qaDoc36 -notmatch '122\s*项\s*`?T1\.\.T122`?') -and ($qaDoc36 -notmatch '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '134\s*项\s*`?T1\.\.T134`?') -and ($qaDoc36 -notmatch '133\s*项\s*`?T1\.\.T133`?') -and ($qaDoc36 -notmatch '132\s*项\s*`?T1\.\.T132`?') -and ($qaDoc36 -notmatch '131\s*项\s*`?T1\.\.T131`?') -and ($qaDoc36 -notmatch '130\s*项\s*`?T1\.\.T130`?') -and ($qaDoc36 -notmatch '129\s*项\s*`?T1\.\.T129`?') -and ($qaDoc36 -notmatch '128\s*项\s*`?T1\.\.T128`?') -and ($qaDoc36 -notmatch '127\s*项\s*`?T1\.\.T127`?') -and ($qaDoc36 -notmatch '126\s*项\s*`?T1\.\.T126`?') -and ($qaDoc36 -notmatch '125\s*项\s*`?T1\.\.T125`?') -and ($qaDoc36 -notmatch '124\s*项\s*`?T1\.\.T124`?') -and ($qaDoc36 -notmatch '123\s*项\s*`?T1\.\.T123`?') -and ($qaDoc36 -notmatch '122\s*项\s*`?T1\.\.T122`?') -and ($qaDoc36 -notmatch '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -36701,6 +36701,107 @@ return [PSCustomObject]@{ Threw = `$threw; Msg = `$msg }
 }
 catch {
     Add-HarnessTestResult -Id 'T133-AUDIT-10201-10301' -Name 'AUDIT-10201/10301 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T134-AUDIT-10201-10301-REPROS: Close real-DB live-repro audit findings (Q102-02/06 + Q103-02/03/06) for BUG-63/65/66/67:
+#   - BUG-63: cross-report non-overblocking positive controls (ByLeadSource/ByStage/SalesByMonth under Team=false/teams=no/lastStage=no; SalesPipeline false/true under leadSource=no/probability=no).
+#   - BUG-65: V3b authorized cancellation .ics positive control ($v3bPosCancelIcsOk), Pos C default sendCancellation(..., null), V2c checks $organizer + Contact $secretContact, V3a-partial recipient-specific delivery + early-abort order tolerance.
+#   - BUG-66: Pos B write-only Email.create=yes, Email.read=no control, plus fail-closed jsonValid + $v3Valid/$v3bValid truth table in reproEvaluateBug66Outcome().
+#   - BUG-67: Ctrl G (User::create listed role), Ctrl H (MassAction role=>null clear + restore), real PDO row checks in V1b (non-tautological), and partial team replacement V3c/V3d (teamsIds=[$otherTeam]) + reproEvaluateBug67Outcome() truth table.
+try {
+    $t134Dir = Join-Path $defaults.TmpRoot ("qa-harness-t134-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t134Dir -Force | Out-Null
+    try {
+        $vlbPath134 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $vlbSrc134  = [System.IO.File]::ReadAllText($vlbPath134, [System.Text.Encoding]::UTF8)
+
+        # 1. Pure PHP evaluator truth-table behavioral checks for BUG-66 ($v3Valid/$v3bValid) & BUG-67 ($v3c/$v3d)
+        $evalFail134 = [System.Collections.Generic.List[string]]::new()
+        $probe134Php = Join-Path $t134Dir 'probe_eval134.php'
+        [System.IO.File]::WriteAllText($probe134Php, @'
+<?php
+declare(strict_types=1);
+$src = (string) file_get_contents($argv[1]);
+$extract = static function (string $code, string $fnName): string {
+    $needle = 'function ' . $fnName . '(';
+    $pos = strpos($code, $needle);
+    if ($pos === false) { throw new \RuntimeException("Missing $fnName"); }
+    $brace = strpos($code, '{', $pos);
+    if ($brace === false) { throw new \RuntimeException("Missing brace for $fnName"); }
+    $depth = 0; $len = strlen($code);
+    for ($i = $brace; $i < $len; $i++) {
+        if ($code[$i] === '{') { $depth++; }
+        elseif ($code[$i] === '}') {
+            $depth--;
+            if ($depth === 0) { return substr($code, $pos, $i - $pos + 1); }
+        }
+    }
+    throw new \RuntimeException("Unclosed $fnName");
+};
+eval('namespace QaT134Eval; ' . $extract($src, 'reproEvaluateBug66Outcome') . "\n" . $extract($src, 'reproEvaluateBug67Outcome'));
+
+$bad = [];
+// BUG-66: malformed/empty non-Forbidden response on V3 or V3b MUST return ERROR (never false FIXED)
+if (\QaT134Eval\reproEvaluateBug66Outcome(true, true, true, false, true, false, false, false, true, true) !== 'FIXED') { $bad[] = 'b66-fixed'; }
+if (\QaT134Eval\reproEvaluateBug66Outcome(true, true, true, false, true, false, false, false, false, true) !== 'ERROR') { $bad[] = 'b66-v3-invalid-not-error'; }
+if (\QaT134Eval\reproEvaluateBug66Outcome(true, true, true, false, true, false, false, false, true, false) !== 'ERROR') { $bad[] = 'b66-v3b-invalid-not-error'; }
+if (\QaT134Eval\reproEvaluateBug66Outcome(true, true, true, false, true, false, true, false, false, true) !== 'ERROR') { $bad[] = 'b66-v3-invalid-precedence-over-repro'; }
+if (\QaT134Eval\reproEvaluateBug66Outcome(true, true, true, false, true, false, false, true, true, false) !== 'ERROR') { $bad[] = 'b66-v3b-invalid-precedence-over-repro'; }
+if (\QaT134Eval\reproEvaluateBug66Outcome(true, true, true, false, true, false, true, false, true, true) !== 'REPRODUCED') { $bad[] = 'b66-v3-repro'; }
+if (\QaT134Eval\reproEvaluateBug66Outcome(true, true, true, false, true, false, false, true, true, true) !== 'REPRODUCED') { $bad[] = 'b66-v3b-repro'; }
+// BUG-67: V3c / V3d partial team replacement truth table (ERROR precedence + REPRODUCED detection)
+if (\QaT134Eval\reproEvaluateBug67Outcome(true, true, false, true, false, true, false, true, false, true, false, true, false, true, false) !== 'FIXED') { $bad[] = 'b67-fixed'; }
+if (\QaT134Eval\reproEvaluateBug67Outcome(true, true, false, true, false, true, false, true, false, true, false, true, true, true, false) !== 'REPRODUCED') { $bad[] = 'b67-v3c-repro'; }
+if (\QaT134Eval\reproEvaluateBug67Outcome(true, true, false, true, false, true, false, true, false, true, false, true, false, true, true) !== 'REPRODUCED') { $bad[] = 'b67-v3d-repro'; }
+if (\QaT134Eval\reproEvaluateBug67Outcome(true, true, false, true, false, true, false, true, false, true, false, false, true, true, false) !== 'ERROR') { $bad[] = 'b67-v3c-invalid-not-error'; }
+if (\QaT134Eval\reproEvaluateBug67Outcome(true, true, false, true, false, true, false, true, false, true, false, true, false, false, true) !== 'ERROR') { $bad[] = 'b67-v3d-invalid-not-error'; }
+echo json_encode(['bad' => $bad], JSON_THROW_ON_ERROR);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevN134 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $out134 = (& $toolchain.PhpBin -d display_errors=0 -d display_startup_errors=0 $probe134Php $vlbPath134 2>&1) -join "`n"
+            $ec134 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN134 }
+        $o134 = try { $out134.Trim() | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+        if ($ec134 -ne 0 -or $null -eq $o134 -or @($o134.bad).Count -gt 0) {
+            $evalFail134.Add("eval-truth-table-failed(ec=$ec134,out=$($out134.Trim()))")
+        }
+
+        # 2. Structural wiring checks across BUG-63/65/66/67 + docs/QA.md 134 parity
+        $wireFail134 = [System.Collections.Generic.List[string]]::new()
+        foreach ($marker134 in @(
+            'posLeadNoTeam', 'posStageNoTeam', 'posMonthNoTeam', 'posPipeNoLeadProb', 'posPipeLastNoLeadProb',
+            'posNullOrgIcs', 'posNullContactIcs', 'posCancelNullMeeting', 'posCancelNullOk', 'v3aPartialPosDelivered', 'v3aPartialRecvDelivered', 'v3bPosCancelIcsOk',
+            'repro_bug66_pos_createonly', 'posCreateOnlyOk', "'jsonValid'", '$v3Valid', '$v3bValid',
+            'repro_bug67_ctrl_g', '$ctrlGOk', '$ctrlHOk', '$v1bDbUserCount', '$v1bDbRoleCount', '$v3cDanglingDefaultTeam', '$v3dMassDanglingDefaultTeam'
+        )) {
+            if (-not $vlbSrc134.Contains($marker134)) {
+                $wireFail134.Add("vlb-missing-$marker134")
+            }
+        }
+        $qaDoc134 = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'docs\QA.md'), [System.Text.Encoding]::UTF8)
+        if ($qaDoc134 -notmatch '(?:13[4-9]|1[4-9][0-9])\s*项\s*`?T1\.\.T(?:13[4-9]|1[4-9][0-9])`?') {
+            $wireFail134.Add('qa-doc-missing-134-count')
+        }
+        if ($qaDoc134 -match '(?<!\d)133\s*项\s*`?T1\.\.T133`?') {
+            $wireFail134.Add('qa-doc-stale-133')
+        }
+
+        $ok134 = ($evalFail134.Count -eq 0) -and ($wireFail134.Count -eq 0)
+        Add-HarnessTestResult `
+            -Id 'T134-AUDIT-10201-10301-REPROS' `
+            -Name 'AUDIT-10201/10301 Live-Repro Hardening: BUG-63 Cross-Report Pos-Ctrls, BUG-65 Cancel-Null/Auth-Cancel-ICS/V2c-Contact/V3a-Recipient, BUG-66 Create-Only Pos & Fail-Closed JSON, BUG-67 Ctrl G/H + Real PDO V1b + V3c/V3d Partial Team Replace' `
+            -Passed $ok134 `
+            -Detail "eval=$(($evalFail134.Count -eq 0))([$($evalFail134 -join ';')]), wire=$(($wireFail134.Count -eq 0))([$($wireFail134 -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t134Dir) { Remove-QaDirectorySafe -Path $t134Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T134-AUDIT-10201-10301-REPROS' -Name 'AUDIT-10201/10301 live-repro hardening' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
