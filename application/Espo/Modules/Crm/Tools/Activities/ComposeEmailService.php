@@ -30,10 +30,16 @@
 namespace Espo\Modules\Crm\Tools\Activities;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Field\EmailAddress;
+use Espo\Core\Name\Field;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Templates\Entities\Company;
 use Espo\Core\Templates\Entities\Person;
 use Espo\Core\Utils\Metadata;
+use Espo\Entities\Email;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Lead;
@@ -53,9 +59,18 @@ class ComposeEmailService
 
     /**
      * @return EmailAddressEntityPair[]
+     * @throws Forbidden
      */
     public function getEmailAddressList(Entity $entity): array
     {
+        if (!$this->acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE)) {
+            throw new Forbidden();
+        }
+
+        if (!$this->canReadEntityRecord($entity)) {
+            throw new Forbidden();
+        }
+
         $relations = $this->getRelations($entity);
 
         foreach ($relations as $relation) {
@@ -71,8 +86,14 @@ class ComposeEmailService
 
     private function getPersonEmailAddress(Entity $entity, string $link): ?EmailAddressEntityPair
     {
+        $entityType = $entity->getEntityType();
+
+        if (!$this->canReadParentLink($entityType, $link)) {
+            return null;
+        }
+
         $foreignEntity = $this->entityManager
-            ->getRDBRepository($entity->getEntityType())
+            ->getRDBRepository($entityType)
             ->getRelation($entity, $link)
             ->findOne();
 
@@ -80,24 +101,114 @@ class ComposeEmailService
             return null;
         }
 
-        if (!$this->acl->checkEntityRead($foreignEntity)) {
+        $foreignEntityType = $foreignEntity->getEntityType();
+
+        if (!$this->canReadScope($foreignEntityType)) {
             return null;
         }
 
-        if (!$this->acl->checkField($foreignEntity->getEntityType(), 'emailAddress')) {
+        if (!$this->canReadEntityRecord($foreignEntity)) {
+            return null;
+        }
+
+        if (!$this->canReadForeignField($foreignEntityType, Field::EMAIL_ADDRESS)) {
             return null;
         }
 
         /** @var ?string $address */
-        $address = $foreignEntity->get('emailAddress');
+        $address = $foreignEntity->get(Field::EMAIL_ADDRESS);
 
         if (!$address) {
             return null;
         }
 
         $emailAddress = EmailAddress::create($address);
+        $pair = new EmailAddressEntityPair($emailAddress, $foreignEntity);
 
-        return new EmailAddressEntityPair($emailAddress, $foreignEntity);
+        if (!$this->canReadForeignName($foreignEntityType)) {
+            return $pair->withName(null);
+        }
+
+        return $pair;
+    }
+
+    private function canReadScope(string $scope): bool
+    {
+        try {
+            return $this->acl->checkScope($scope, Table::ACTION_READ);
+        } catch (NotImplemented) {
+            return false;
+        }
+    }
+
+    private function canReadEntityRecord(Entity $entity): bool
+    {
+        try {
+            return $this->acl->checkEntityRead($entity);
+        } catch (NotImplemented) {
+            return false;
+        }
+    }
+
+    private function canReadParentLink(string $entityType, string $link): bool
+    {
+        if (
+            !$this->acl->checkField($entityType, $link, Table::ACTION_READ) ||
+            !$this->acl->checkLink($entityType, $link)
+        ) {
+            return false;
+        }
+
+        if (
+            in_array($link, $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ), true) ||
+            in_array($link, $this->acl->getScopeForbiddenLinkList($entityType), true)
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function canReadForeignField(string $entityType, string $field): bool
+    {
+        if (!$this->acl->checkField($entityType, $field, Table::ACTION_READ)) {
+            return false;
+        }
+
+        if (
+            in_array($field, $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ), true) ||
+            in_array($field, $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ), true)
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function canReadForeignName(string $entityType): bool
+    {
+        if (!$this->canReadForeignField($entityType, Field::NAME)) {
+            return false;
+        }
+
+        $isPersonName = $this->metadata->get(['entityDefs', $entityType, 'fields', Field::NAME, 'type']) === FieldType::PERSON_NAME ||
+            $this->metadata->get("scopes.$entityType.type") === Person::TEMPLATE_TYPE;
+
+        if ($isPersonName) {
+            $forbiddenFields = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+            $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+
+            foreach (['firstName', 'middleName', 'lastName'] as $part) {
+                if (
+                    in_array($part, $forbiddenFields, true) ||
+                    in_array($part, $forbiddenAttrs, true)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -105,9 +216,10 @@ class ComposeEmailService
      */
     private function getRelations(Entity $entity): array
     {
+        $entityType = $entity->getEntityType();
         $relations = $this->entityManager
             ->getDefs()
-            ->getEntity($entity->getEntityType())
+            ->getEntity($entityType)
             ->getRelationList();
 
         $targetRelations = [];
@@ -120,7 +232,15 @@ class ComposeEmailService
                 continue;
             }
 
+            if (!$this->canReadParentLink($entityType, $relation->getName())) {
+                continue;
+            }
+
             $foreignEntityType = $relation->getForeignEntityType();
+
+            if (!$this->canReadScope($foreignEntityType)) {
+                continue;
+            }
 
             if (
                 $foreignEntityType !== Account::ENTITY_TYPE &&

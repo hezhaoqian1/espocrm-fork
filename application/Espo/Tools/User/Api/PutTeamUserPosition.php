@@ -60,8 +60,9 @@ class PutTeamUserPosition implements Action
         }
 
         $teamId = $request->getRouteParam('id') ?? throw new BadRequest();
-        $userId = $request->getParsedBody()->id;
-        $position = $request->getParsedBody()->position;
+        $body = $request->getParsedBody();
+        $userId = $body->id ?? null;
+        $position = $body->position ?? null;
 
         if (!is_string($userId) || !$userId) {
             throw new BadRequest("Bad userId.");
@@ -71,6 +72,10 @@ class PutTeamUserPosition implements Action
             throw new BadRequest("Bad position.");
         }
 
+        if ($position === '') {
+            $position = null;
+        }
+
         $user = $this->entityProvider->getByClass(User::class, $userId);
         $team = $this->entityProvider->getByClass(Team::class, $teamId);
 
@@ -78,7 +83,7 @@ class PutTeamUserPosition implements Action
             throw new Forbidden();
         }
 
-        if ($position !== null && !in_array($position, $team->getPositionList())) {
+        if ($position !== null && !in_array($position, $team->getPositionList(), true)) {
             throw new BadRequest("Not allowed position.");
         }
 

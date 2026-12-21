@@ -1265,6 +1265,11 @@ class DefaultRestorer implements Restorer
             return false;
         }
 
+        // Built-in ORM functions take precedence over converter maps (matching BaseQueryComposer).
+        if (in_array($function, Functions::FUNCTION_LIST, true)) {
+            return true;
+        }
+
         $platform = $this->resolveCurrentOrmPlatform();
 
         if ($platform !== null) {
@@ -1283,10 +1288,15 @@ class DefaultRestorer implements Restorer
                     is_string($legacyMap[$function]) &&
                     $legacyMap[$function] !== '';
             }
+
+            // When a platform/legacy converter map is present, respect removals (e.g. via unset.json)
+            // instead of blindly falling back to hardcoded EXTRA_ORM_FUNCTIONS.
+            if (is_array($platformMap) || is_array($legacyMap)) {
+                return false;
+            }
         }
 
-        return in_array($function, Functions::FUNCTION_LIST, true) ||
-            in_array($function, self::EXTRA_ORM_FUNCTIONS, true);
+        return in_array($function, self::EXTRA_ORM_FUNCTIONS, true);
     }
 
     private function hasValidManyManyJoinMetadata(RelationDefs $relDefs): bool

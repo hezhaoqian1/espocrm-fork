@@ -38,6 +38,8 @@ class EmailAddressEntityPair
 {
     private EmailAddress $emailAddress;
     private Entity $entity;
+    private bool $hasCustomName = false;
+    private ?string $customName = null;
 
     public function __construct(
         EmailAddress $emailAddress,
@@ -57,11 +59,31 @@ class EmailAddressEntityPair
         return $this->entity;
     }
 
+    public function withName(?string $name): self
+    {
+        $obj = clone $this;
+        $obj->hasCustomName = true;
+        $obj->customName = $name;
+
+        return $obj;
+    }
+
+    public function getName(): ?string
+    {
+        if ($this->hasCustomName) {
+            return $this->customName;
+        }
+
+        $name = $this->entity->get(Field::NAME);
+
+        return is_string($name) ? $name : null;
+    }
+
     public function getValueMap(): stdClass
     {
         return (object) [
             'emailAddress' => $this->emailAddress->getAddress(),
-            'name' => $this->entity->get(Field::NAME),
+            'name' => $this->getName(),
             'entityId' => $this->entity->getId(),
             'entityType' => $this->entity->getEntityType(),
         ];

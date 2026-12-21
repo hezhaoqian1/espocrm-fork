@@ -451,15 +451,18 @@ class Wave227bAuditAndQa226beClosureTest extends TestCase
             'W226BE-01: RemoveFile::removeThumbs() must check cross-storage/hierarchical thumb basename references before deleting flat thumb.'
         );
 
-        // 2. Non-FileError RuntimeException from fileStorageManager->unlink() must be caught (no 500 / no aborted callbacks).
+        // 2. Non-FileError RuntimeException from fileStorageManager->exists()/unlink() must be caught (no 500 / no aborted callbacks)
+        //    and must not proceed to unlink() or removeThumbs().
         $failingStorage = $this->createMock(FileStorageManager::class);
-        $failingStorage->method('exists')->willThrowException(new RuntimeException('S3 SDK transient failure'));
+        $failingStorage->expects($this->once())->method('exists')->willThrowException(new RuntimeException('S3 SDK transient failure'));
+        $failingStorage->expects($this->never())->method('unlink');
         $countCall = 0;
         $hookFailing = new RemoveFile($metadata, $em, $fileManager, $failingStorage);
         $hookFailing->afterRemove($s3Image, RemoveOptions::fromAssoc([]));
-        $this->assertTrue(true);
+        $this->assertSame(1, $countCall, 'W227B-07: RemoveFile must stop after storage exists() failure without reaching removeThumbs().');
 
-        // 3. Repositories\Attachment::assertNoExistingStoredFileConflict() scopes DB check by storage!
+        // 3. Repositories\Attachment::assertNoExistingStoredFileConflict() checks explicit PK globally
+        //    while scoping sourceId/storageFilePath by storage (W226BE-01 + W227B-05)!
         $capturedRepoWheres = [];
         $repoEm = $this->createMock(EntityManager::class);
         $repoTm = $this->createMock(TransactionManager::class);
@@ -495,7 +498,12 @@ class Wave227bAuditAndQa226beClosureTest extends TestCase
         $this->assertSame(
             'AwsS3',
             $capturedRepoWheres[0]['storage'] ?? null,
-            'W226BE-01: Repositories\Attachment conflict check must scope DB query by storage.'
+            'W226BE-01: Repositories\Attachment sourceId/storageFilePath conflict query must scope by storage.'
+        );
+        $this->assertSame(
+            ['id' => $s3Image->getId()],
+            $capturedRepoWheres[1] ?? null,
+            'W227B-05: Explicit Attachment PK must be checked globally via O(1) indexed lookup across all storages.'
         );
     }
 
@@ -677,7 +685,7 @@ class Wave227bAuditAndQa226beClosureTest extends TestCase
             'app.orm.platforms.Mysql.functionConverterClassNameMap' => [
                 'DISABLED_FN' => '',
                 'LOWER' => '',
-                'NULLIF' => null,
+                'CURRENCY_RATE' => null,
                 'VALID_CUSTOM' => 'Custom\\Fn',
             ],
             'app.orm.functionConverterClassNameMap_Mysql' => [
@@ -703,8 +711,12 @@ class Wave227bAuditAndQa226beClosureTest extends TestCase
             $isAllowed->invoke($restorer, 'DISABLED_FN'),
             'W226BE-04: Platform map explicit empty string must disable function without falling back to legacy map.'
         );
+        $this->assertTrue(
+            $isAllowed->invoke($restorer, 'LOWER'),
+            'W227B-04/07: Built-in Functions::FUNCTION_LIST (LOWER) takes precedence over converter map matching BaseQueryComposer.'
+        );
         $this->assertFalse(
-            $isAllowed->invoke($restorer, 'NULLIF'),
+            $isAllowed->invoke($restorer, 'CURRENCY_RATE'),
             'W226BE-04: Explicit null/empty platform override must win over EXTRA_ORM_FUNCTIONS.'
         );
         $this->assertTrue(
@@ -732,12 +744,14 @@ class Wave227bAuditAndQa226beClosureTest extends TestCase
         $ormProvider = $this->createMock(MetadataDataProvider::class);
         $ormProvider->method('get')->willReturn($ormRaw);
         $ormMeta = new OrmMetadata($ormProvider);
-        $pdo = $this->createMock(PDO::class);
-        $pdo->method('quote')->willReturnCallback(static fn (string $v): string => "'" . str_replace("'", "''", $v) . "'");
+        $pdoPg = $this->createMock(PDO::class);
+        $pdoPg->method('quote')->willReturnCallback(static fn (string $v): string => "'" . str_replace("'", "''", $v) . "'");
+        $pdoMysql = $this->createMock(PDO::class);
+        $pdoMysql->method('quote')->willReturnCallback(static fn (string $v): string => "'" . str_replace(['\\', "'"], ['\\\\', "\\'"], $v) . "'");
         $ef = $this->createMock(EntityFactory::class);
         $ef->method('create')->willReturnCallback(static fn (string $e): Entity => new CoreEntity($e, $ormMeta->get($e) ?? []));
-        $mysql = new MysqlQueryComposer($pdo, $ef, $ormMeta);
-        $pgsql = new PostgresqlQueryComposer($pdo, $ef, $ormMeta);
+        $mysql = new MysqlQueryComposer($pdoMysql, $ef, $ormMeta);
+        $pgsql = new PostgresqlQueryComposer($pdoPg, $ef, $ormMeta);
 
         $s3Under = new Attachment('Attachment', $ormRaw['Attachment']);
         $s3Under->set(['id' => 'att-u1', 'sourceId' => '2026/01/_img1', 'storage' => 'AwsS3', 'type' => 'image/png']);
@@ -783,12 +797,13 @@ class Wave227bAuditAndQa226beClosureTest extends TestCase
             'R1 #1: RemoveFile::removeThumbs() must escape backslash as %\\\\ so PostgreSQL ILIKE treats both \\ and _ literally.'
         );
         $this->assertStringContainsString(
-            "LIKE '%\\\\\\_img1'",
+            "LIKE '%\\\\\\\\\\\\_img1'",
             $mysql->composeSelect($thumbSelect),
-            'R1 #1: RemoveFile::removeThumbs() must escape backslash as %\\\\ on MariaDB too.'
+            'R1 #1 / W227B-07: Under real MySQL PDO::quote backslash escaping, RemoveFile::removeThumbs() emits literal \\ and _ in MariaDB LIKE.'
         );
 
-        // R1 #4: Post-commit DB count() Throwable in RemoveFile::removeFileIfUnreferenced() must be caught!
+        // R1 #4 / W227B-07: Post-commit DB count() Throwable in RemoveFile::removeFileIfUnreferenced()
+        // must be caught and MUST NEVER call exists() or unlink()!
         $throwRepo = $this->createMock(RDBRepository::class);
         $throwSb = $this->createMock(RDBSelectBuilder::class);
         $throwSb->method('count')->willThrowException(new RuntimeException('Post-commit transient DB error'));
@@ -796,7 +811,10 @@ class Wave227bAuditAndQa226beClosureTest extends TestCase
         $throwEm = $this->createMock(EntityManager::class);
         $throwEm->method('getRDBRepositoryByClass')->with(Attachment::class)->willReturn($throwRepo);
         $throwEm->method('getTransactionManager')->willReturn($tm);
-        (new RemoveFile($meta, $throwEm, $fm, $sm))->afterRemove($s3Under, RemoveOptions::fromAssoc([]));
+        $throwSm = $this->createMock(FileStorageManager::class);
+        $throwSm->expects($this->never())->method('exists');
+        $throwSm->expects($this->never())->method('unlink');
+        (new RemoveFile($meta, $throwEm, $fm, $throwSm))->afterRemove($s3Under, RemoveOptions::fromAssoc([]));
 
         // R1 #2: Opportunity\Report\Util must retain joins referenced in int-keyed ORM expression strings
         //        AND raw-array EXISTS / =s subqueries in havingClause & join ON conditions!

@@ -29,12 +29,24 @@
 
 namespace Espo\Modules\Crm\Business\Event;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\Di\MetadataAware;
 use Espo\Core\Field\DateTime as DateTimeField;
 use Espo\Core\Field\LinkParent;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Mail\Exceptions\SendingError;
 use Espo\Core\Mail\Sender\AttachmentContainer;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Portal\Acl as PortalAcl;
+use Espo\Core\Portal\AclManager as PortalAclManager;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config\ApplicationConfig;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\Preferences;
@@ -60,10 +72,14 @@ use DateTime;
  * Do not use. Use `Espo\Modules\Crm\Tools\Meeting\Invitation\Sender`.
  * @internal
  */
-class Invitations
+class Invitations implements InjectableFactoryAware, MetadataAware
 {
     private const TYPE_INVITATION = 'invitation';
     private const TYPE_CANCELLATION = 'cancellation';
+
+    private ?InjectableFactory $injectableFactory = null;
+    private ?Metadata $metadata = null;
+    private ?UserAclManagerProvider $userAclManagerProvider = null;
 
     /**
      * Some dependencies are unused to keep backward compatibility.
@@ -79,6 +95,17 @@ class Invitations
         private ApplicationConfig $applicationConfig,
         private DateTimeUtil $dateTime,
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+        $this->userAclManagerProvider = null;
+    }
+
+    public function setMetadata(Metadata $metadata): void
+    {
+        $this->metadata = $metadata;
+    }
 
     /**
      * @throws SendingError
@@ -116,11 +143,33 @@ class Invitations
             return;
         }
 
-        $htmlizer = $invitee instanceof User ?
-            $this->htmlizerFactory->createForUser($invitee) :
-            $this->htmlizerFactory->createNoAcl();
+        $isUserInvitee = $invitee instanceof User;
+        $inviteeAcl = null;
+        $canReadEvent = true;
 
-        $data = $this->prepareData($entity, $uid, $invitee);
+        if ($isUserInvitee) {
+            $inviteeAcl = $this->createInviteeAcl($invitee);
+            $canReadEvent = $inviteeAcl !== null && $this->canReadEntityRecord($inviteeAcl, $entity);
+        }
+
+        if ($isUserInvitee) {
+            if ($canReadEvent) {
+                try {
+                    $htmlizer = $this->htmlizerFactory->createForUser($invitee);
+                } catch (NotAvailable) {
+                    $canReadEvent = false;
+                    $inviteeAcl = null;
+                    $htmlizer = $this->htmlizerFactory->createNoAcl();
+                }
+            } else {
+                $htmlizer = $this->htmlizerFactory->createNoAcl();
+            }
+        } else {
+            $htmlizer = $this->htmlizerFactory->createNoAcl();
+        }
+
+        $renderEntity = $canReadEvent ? $entity : null;
+        $data = $this->prepareData($entity, $uid, $invitee, $inviteeAcl, $canReadEvent);
 
         $subjectTpl = $this->templateFileManager->getTemplate($type, 'subject', $entity->getEntityType());
         $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
@@ -128,7 +177,7 @@ class Invitations
         $bodyTpl = $this->templateFileManager->getTemplate($type, 'body', $entity->getEntityType());
 
         $subject = $htmlizer->render(
-            $entity,
+            $renderEntity,
             $subjectTpl,
             $data,
             true,
@@ -136,7 +185,7 @@ class Invitations
         );
 
         $body = $htmlizer->render(
-            $entity,
+            $renderEntity,
             $bodyTpl,
             $data,
             false,
@@ -159,7 +208,7 @@ class Invitations
         $attachment
             ->setName($attachmentName)
             ->setType('text/calendar')
-            ->setContents($this->getIcsContents($entity, $type));
+            ->setContents($this->getIcsContents($entity, $type, $invitee, $inviteeAcl, $canReadEvent));
 
         $sender = $this->emailSender->create()->withoutInlineAttachments();
 
@@ -217,27 +266,13 @@ class Invitations
         return $uid;
     }
 
-    protected function getIcsContents(Entity $entity, string $type): string
-    {
-        /** @var ?User $user */
-        $user = $this->entityManager
-            ->getRelation($entity, Field::ASSIGNED_USER)
-            ->findOne();
-
-        $addressList = [];
-
-        $organizerName = null;
-        $organizerAddress = null;
-
-        if ($user) {
-            $organizerName = $user->getName();
-            $organizerAddress = $user->getEmailAddress();
-
-            /*if ($organizerAddress) {
-                $addressList[] = $organizerAddress;
-            }*/
-        }
-
+    protected function getIcsContents(
+        Entity $entity,
+        string $type,
+        ?Entity $invitee = null,
+        ?Acl $resolvedAcl = null,
+        ?bool $resolvedCanReadEvent = null,
+    ): string {
         $status = $type === self::TYPE_CANCELLATION ?
             Ics::STATUS_CANCELLED :
             Ics::STATUS_CONFIRMED;
@@ -246,26 +281,103 @@ class Invitations
             Ics::METHOD_CANCEL :
             Ics::METHOD_REQUEST;
 
-        $attendees = [];
-
         $uid = $entity->getId();
 
         if ($entity instanceof Meeting || $entity instanceof Call) {
-            $attendees = $this->getAttendees($entity, $addressList);
-
             $uid = $entity->getUid() ?? $uid;
+        }
+
+        $acl = $resolvedAcl;
+        $isUserInvitee = $invitee instanceof User;
+        $canReadEvent = $resolvedCanReadEvent ?? true;
+
+        if ($isUserInvitee && $resolvedCanReadEvent === null) {
+            $acl = $this->createInviteeAcl($invitee);
+            $canReadEvent = $acl !== null && $this->canReadEntityRecord($acl, $entity);
+        }
+
+        $entityType = $entity->getEntityType();
+        $addressList = [];
+        $organizerName = null;
+        $organizerAddress = null;
+        $attendees = [];
+        $summary = null;
+        $description = null;
+        $startDate = null;
+        $endDate = null;
+
+        if ($canReadEvent) {
+            $canReadSummary = !$isUserInvitee ||
+                ($acl !== null && $this->canReadEntityField($acl, $entityType, Field::NAME));
+
+            if ($canReadSummary) {
+                $summary = $entity->get(Field::NAME);
+            }
+
+            if (!$isUserInvitee || ($acl !== null && $this->canReadEntityField($acl, $entityType, 'dateStart'))) {
+                $rawStart = $entity->get('dateStart');
+
+                if (is_string($rawStart) && $rawStart !== '') {
+                    $parsedStart = strtotime($rawStart);
+                    $startDate = $parsedStart !== false ? $parsedStart : null;
+                }
+            }
+
+            if (!$isUserInvitee || ($acl !== null && $this->canReadEntityField($acl, $entityType, 'dateEnd'))) {
+                $rawEnd = $entity->get('dateEnd');
+
+                if (is_string($rawEnd) && $rawEnd !== '') {
+                    $parsedEnd = strtotime($rawEnd);
+                    $endDate = $parsedEnd !== false ? $parsedEnd : null;
+                }
+            }
+
+            // Internal description is shown only to internal Users (matching body.tpl `{{#if isUser}}`)
+            // and must respect User field-level READ ACL.
+            if ($isUserInvitee && $acl !== null && $this->canReadEntityField($acl, $entityType, 'description')) {
+                $description = $entity->get('description');
+            }
+
+            $canReadOrganizerLink = !$isUserInvitee || (
+                $acl !== null &&
+                $this->canReadEntityLink($acl, $entityType, Field::ASSIGNED_USER) &&
+                $this->canCheckScopeRead($acl, User::ENTITY_TYPE)
+            );
+
+            if ($canReadOrganizerLink) {
+                /** @var ?User $user */
+                $user = $this->entityManager
+                    ->getRelation($entity, Field::ASSIGNED_USER)
+                    ->findOne();
+
+                if ($user && (!$isUserInvitee || ($acl !== null && $this->canReadEntityRecord($acl, $user)))) {
+                    if (!$isUserInvitee || ($acl !== null && $this->canReadEntityField($acl, User::ENTITY_TYPE, Field::EMAIL_ADDRESS))) {
+                        $organizerAddress = $user->getEmailAddress();
+
+                        if ($organizerAddress) {
+                            $organizerName = !$isUserInvitee || ($acl !== null && $this->canReadPersonName($acl, User::ENTITY_TYPE, $user))
+                                ? $user->getName()
+                                : null;
+                        }
+                    }
+                }
+            }
+
+            if ($entity instanceof Meeting || $entity instanceof Call) {
+                $attendees = $this->getAttendees($entity, $addressList, $acl, $isUserInvitee);
+            }
         }
 
         $ics = new Ics('//EspoCRM//EspoCRM Calendar//EN', [
             'method' => $method,
             'status' => $status,
-            'startDate' => strtotime($entity->get('dateStart')),
-            'endDate' => strtotime($entity->get('dateEnd')),
+            'startDate' => $startDate,
+            'endDate' => $endDate,
             'uid' => $uid,
-            'summary' => $entity->get(Field::NAME),
+            'summary' => $summary,
             'organizer' => $organizerAddress ? [$organizerAddress, $organizerName] : null,
             'attendees' => $attendees,
-            'description' => $entity->get('description'),
+            'description' => $description,
         ]);
 
         return $ics->get();
@@ -274,13 +386,23 @@ class Invitations
     /**
      * @return array<string, mixed>
      */
-    private function prepareData(Entity $entity, ?UniqueId $uid, Entity $invitee): array
-    {
+    private function prepareData(
+        Entity $entity,
+        ?UniqueId $uid,
+        Entity $invitee,
+        ?Acl $acl = null,
+        bool $canReadEvent = true,
+    ): array {
         $data = [];
 
         $siteUrl = $this->applicationConfig->getSiteUrl();
 
-        $data['recordUrl'] = "$siteUrl/#{$entity->getEntityType()}/view/{$entity->getId()}";
+        $isInternalReadableUser = $invitee instanceof User && !$invitee->isPortal() && $canReadEvent;
+
+        if ($isInternalReadableUser) {
+            $data['recordUrl'] = "$siteUrl/#{$entity->getEntityType()}/view/{$entity->getId()}";
+            $data['isUser'] = true;
+        }
 
         if ($uid) {
             $part = "$siteUrl?entryPoint=eventConfirmation&action=";
@@ -290,10 +412,6 @@ class Invitations
             $data['tentativeLink'] = $part . 'tentative&uid=' . $uid->getIdValue();
         }
 
-        if ($invitee instanceof User) {
-            $data['isUser'] = true;
-        }
-
         $data['inviteeName'] = $invitee->get(Field::NAME);
         $data['entityType'] = $this->language->translateLabel($entity->getEntityType(), 'scopeNames');
         $data['entityTypeLowerFirst'] = Util::mbLowerCaseFirst($data['entityType']);
@@ -301,7 +419,15 @@ class Invitations
         [$timeZone, $language] = $this->getTimeZoneAndLanguage($invitee);
 
         $data['timeZone'] = $timeZone;
-        $data['dateStartFull'] = $this->prepareDateStartFull($entity, $timeZone, $language);
+
+        $canReadDateStart = $canReadEvent && (
+            !$invitee instanceof User ||
+            ($acl !== null && $this->canReadEntityField($acl, $entity->getEntityType(), 'dateStart'))
+        );
+
+        $data['dateStartFull'] = $canReadDateStart
+            ? $this->prepareDateStartFull($entity, $timeZone, $language)
+            : null;
 
         return $data;
     }
@@ -310,53 +436,186 @@ class Invitations
      * @param string[] $addressList
      * @return array{string, ?string, ?string}[]
      */
-    private function getAttendees(Meeting|Call $entity, array $addressList): array
-    {
+    private function getAttendees(
+        Meeting|Call $entity,
+        array $addressList,
+        ?Acl $acl = null,
+        bool $enforceAcl = false,
+    ): array {
         $attendees = [];
+        $normalizedList = array_map(static fn (string $a): string => strtolower($a), $addressList);
+        $entityType = $entity->getEntityType();
 
-        /** @var iterable<User> $users */
-        $users = $this->entityManager
-            ->getRelation($entity, Meeting::LINK_USERS)
-            ->find();
+        $linkSpecs = [
+            Meeting::LINK_USERS => User::ENTITY_TYPE,
+            Meeting::LINK_CONTACTS => Contact::ENTITY_TYPE,
+            Meeting::LINK_LEADS => Lead::ENTITY_TYPE,
+        ];
 
-        foreach ($users as $it) {
-            $address = $it->getEmailAddress();
-
-            if ($address && !in_array($address, $addressList)) {
-                $addressList[] = $address;
-                $attendees[] = [$address, $it->getName(), $this->getStatus($it)];
+        foreach ($linkSpecs as $link => $foreignEntityType) {
+            if (
+                $enforceAcl &&
+                (
+                    $acl === null ||
+                    !$this->canReadEntityLink($acl, $entityType, $link) ||
+                    !$this->canCheckScopeRead($acl, $foreignEntityType) ||
+                    !$this->canReadEntityField($acl, $foreignEntityType, Field::EMAIL_ADDRESS)
+                )
+            ) {
+                continue;
             }
-        }
 
-        /** @var iterable<Contact> $contacts */
-        $contacts = $this->entityManager
-            ->getRelation($entity, Meeting::LINK_CONTACTS)
-            ->find();
+            /** @var iterable<User|Contact|Lead> $collection */
+            $collection = $this->entityManager
+                ->getRelation($entity, $link)
+                ->find();
 
-        foreach ($contacts as $it) {
-            $address = $it->getEmailAddress();
+            foreach ($collection as $it) {
+                if ($enforceAcl && ($acl === null || !$this->canReadEntityRecord($acl, $it))) {
+                    continue;
+                }
 
-            if ($address && !in_array($address, $addressList)) {
-                $addressList[] = $address;
-                $attendees[] = [$address, $it->getName(), $this->getStatus($it)];
-            }
-        }
+                $address = $it->getEmailAddress();
 
-        /** @var iterable<Lead> $leads */
-        $leads = $this->entityManager
-            ->getRelation($entity, Meeting::LINK_LEADS)
-            ->find();
+                if (!$address) {
+                    continue;
+                }
 
-        foreach ($leads as $it) {
-            $address = $it->getEmailAddress();
+                $normalized = strtolower($address);
 
-            if ($address && !in_array($address, $addressList)) {
-                $addressList[] = $address;
-                $attendees[] = [$address, $it->getName(), $this->getStatus($it)];
+                if (in_array($normalized, $normalizedList, true)) {
+                    continue;
+                }
+
+                $normalizedList[] = $normalized;
+
+                $name = !$enforceAcl || ($acl !== null && $this->canReadPersonName($acl, $foreignEntityType, $it))
+                    ? $it->getName()
+                    : null;
+
+                $attendees[] = [$address, $name, $this->getStatus($it)];
             }
         }
 
         return $attendees;
+    }
+
+    private function createInviteeAcl(User $invitee): ?Acl
+    {
+        if ($this->userAclManagerProvider === null && $this->injectableFactory !== null) {
+            $this->userAclManagerProvider = $this->injectableFactory->create(UserAclManagerProvider::class);
+        }
+
+        if ($this->userAclManagerProvider === null) {
+            return null;
+        }
+
+        try {
+            $aclManager = $this->userAclManagerProvider->get($invitee);
+        } catch (NotAvailable) {
+            return null;
+        }
+
+        if ($invitee->isPortal() && !$aclManager instanceof PortalAclManager) {
+            return null;
+        }
+
+        $acl = $aclManager->createUserAcl($invitee);
+
+        if ($invitee->isPortal() && !$acl instanceof PortalAcl) {
+            return null;
+        }
+
+        return $acl;
+    }
+
+    private function canCheckScopeRead(Acl $acl, string $scope): bool
+    {
+        try {
+            return $acl->checkScope($scope, Table::ACTION_READ);
+        } catch (NotImplemented) {
+            return false;
+        }
+    }
+
+    private function canReadEntityRecord(Acl $acl, Entity $entity): bool
+    {
+        try {
+            return $acl->checkEntityRead($entity);
+        } catch (NotImplemented) {
+            return false;
+        }
+    }
+
+    private function canReadEntityField(Acl $acl, string $entityType, string $field): bool
+    {
+        if (!$acl->checkField($entityType, $field, Table::ACTION_READ)) {
+            return false;
+        }
+
+        if (in_array($field, $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ), true)) {
+            return false;
+        }
+
+        if (in_array($field, $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ), true)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function canReadEntityLink(Acl $acl, string $entityType, string $link): bool
+    {
+        if (!$this->canReadEntityField($acl, $entityType, $link)) {
+            return false;
+        }
+
+        if (!$acl->checkLink($entityType, $link)) {
+            return false;
+        }
+
+        return !in_array($link, $acl->getScopeForbiddenLinkList($entityType), true);
+    }
+
+    private function canReadPersonName(Acl $acl, string $entityType, Entity $entity): bool
+    {
+        if (!$this->canReadEntityField($acl, $entityType, Field::NAME)) {
+            return false;
+        }
+
+        $forbiddenFields = $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+
+        $isPersonName = in_array($entityType, [User::ENTITY_TYPE, Contact::ENTITY_TYPE, Lead::ENTITY_TYPE], true) ||
+            $this->metadata?->get(['entityDefs', $entityType, 'fields', Field::NAME, 'type']) === FieldType::PERSON_NAME;
+
+        if ($isPersonName) {
+            foreach (['firstName', 'middleName', 'lastName'] as $part) {
+                if (
+                    in_array($part, $forbiddenFields, true) ||
+                    in_array($part, $forbiddenAttrs, true)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        if ($entityType === User::ENTITY_TYPE) {
+            $first = $entity->get('firstName');
+            $last = $entity->get('lastName');
+            $firstBlank = !is_string($first) || trim($first) === '';
+            $lastBlank = !is_string($last) || trim($last) === '';
+
+            if (
+                $firstBlank &&
+                $lastBlank &&
+                !$this->canReadEntityField($acl, User::ENTITY_TYPE, 'userName')
+            ) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

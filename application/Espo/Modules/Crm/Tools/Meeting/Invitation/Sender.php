@@ -97,6 +97,10 @@ class Sender
      */
     private function getRecipients(Meeting|Call $entity, string $type, ?array $targets): array
     {
+        if ($targets !== null && $targets === []) {
+            return [];
+        }
+
         $linkList = [
             Meeting::LINK_USERS,
             Meeting::LINK_CONTACTS,
@@ -106,19 +110,24 @@ class Sender
         $output = [];
 
         foreach ($linkList as $link) {
-            /** @var RDBRelation<User>|RDBRelation<Contact>|RDBRelation<Lead> $builder */
-            $builder = $this->entityManager->getRelation($entity, $link);
+            /** @var RDBRelation<User>|RDBRelation<Contact>|RDBRelation<Lead> $relation */
+            $relation = $this->entityManager->getRelation($entity, $link);
 
-            if ($targets === null && $type === self::TYPE_INVITATION) {
-                $builder->where(['@relation.status=' => Meeting::ATTENDEE_STATUS_NONE]);
-            }
+            $builder = ($targets === null && $type === self::TYPE_INVITATION)
+                ? $relation->where([
+                    'OR' => [
+                        ['@relation.status=' => Meeting::ATTENDEE_STATUS_NONE],
+                        ['@relation.status=' => null],
+                    ],
+                ])
+                : $relation;
 
             $collection = $builder->find();
 
             foreach ($collection as $attendee) {
                 $emailAddress = $attendee->getEmailAddress();
 
-                if ($targets) {
+                if ($targets !== null) {
                     $target = self::findTarget($attendee, $targets);
 
                     if (!$target) {
@@ -151,6 +160,10 @@ class Sender
     {
         $this->checkStatus($entity, $type);
 
+        if ($targets !== null && $targets === []) {
+            return [];
+        }
+
         $sender = $this->getSender();
 
         $sentAddressList = [];
@@ -158,20 +171,12 @@ class Sender
 
         $recipients = $this->getRecipients($entity, $type, $targets);
 
-        foreach ($recipients as $recipient) {
-            $link = $this->getLinkName($recipient);
-
-            $this->entityManager
-                ->getRelation($entity, $link)
-                ->updateColumns($recipient, ['status' => Meeting::ATTENDEE_STATUS_NONE]);
-        }
-
         foreach ($recipients as $attendee) {
             $emailAddress = $attendee->getEmailAddress();
 
             $link = $this->getLinkName($attendee);
 
-            if ($targets) {
+            if ($targets !== null) {
                 $target = self::findTarget($attendee, $targets);
 
                 if ($target?->getEmailAddress()) {
@@ -179,7 +184,13 @@ class Sender
                 }
             }
 
-            if (!$emailAddress || in_array($emailAddress, $sentAddressList)) {
+            if (!$emailAddress) {
+                continue;
+            }
+
+            $normalizedAddress = strtolower($emailAddress);
+
+            if (in_array($normalizedAddress, $sentAddressList, true)) {
                 continue;
             }
 
@@ -201,7 +212,13 @@ class Sender
                 continue;
             }
 
-            $sentAddressList[] = $emailAddress;
+            if ($type === self::TYPE_INVITATION) {
+                $this->entityManager
+                    ->getRelation($entity, $link)
+                    ->updateColumns($attendee, ['status' => Meeting::ATTENDEE_STATUS_NONE]);
+            }
+
+            $sentAddressList[] = $normalizedAddress;
             $resultEntityList[] = $attendee;
         }
 

@@ -376,6 +376,12 @@
                 "role": "userRole"
             },
             "additionalAttributeList": ["columns"],
+            "sanitizerClassNameList": [
+                "Espo\\Classes\\FieldSanitizers\\User\\Teams"
+            ],
+            "validatorClassNameList": [
+                "Espo\\Classes\\FieldValidators\\User\\Teams\\PositionsValid"
+            ],
             "layoutDetailDisabled": true,
             "view": "views/user/fields/teams",
             "audited": true,

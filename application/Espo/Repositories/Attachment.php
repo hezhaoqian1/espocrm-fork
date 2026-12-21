@@ -229,12 +229,14 @@ class Attachment extends Database implements
      */
     private function assertNoExistingStoredFileConflict(AttachmentEntity $entity): void
     {
+        $explicitId = $entity->hasId() ? $entity->getId() : null;
+        $hasExplicitId = is_string($explicitId) && $explicitId !== '';
         $sourceId = $entity->getSourceId();
         $storageFilePath = $entity->get('storageFilePath');
         $hasSourceId = is_string($sourceId) && $sourceId !== '';
         $hasStorageFilePath = is_string($storageFilePath) && $storageFilePath !== '';
 
-        if (!$hasSourceId && !$hasStorageFilePath) {
+        if (!$hasExplicitId && !$hasSourceId && !$hasStorageFilePath) {
             return;
         }
 
@@ -244,7 +246,7 @@ class Attachment extends Database implements
             throw new Conflict("Invalid attachment source ID.");
         }
 
-        if ($this->fileStorageManager->exists($entity)) {
+        if (($hasSourceId || $hasStorageFilePath) && $this->fileStorageManager->exists($entity)) {
             throw new Conflict("Attachment with this ID already exists.");
         }
 
@@ -260,40 +262,67 @@ class Attachment extends Database implements
             $orClause['storageFilePath'] = $storageFilePath;
         }
 
-        $whereClause = [
-            'OR' => $orClause,
-        ];
+        $isTxStarted = $this->entityManager->getTransactionManager()->isStarted();
+        $repo = $this->entityManager->getRDBRepositoryByClass(AttachmentEntity::class);
 
-        if ($storage === EspoUploadDir::NAME) {
-            $whereClause[] = [
-                'OR' => [
-                    ['storage' => EspoUploadDir::NAME],
-                    ['storage' => null],
-                    ['storage' => ''],
-                ],
+        if ($orClause !== []) {
+            $storageWhere = [
+                'OR' => $orClause,
             ];
-        } else {
-            $whereClause['storage'] = $storage;
+
+            if ($storage === EspoUploadDir::NAME) {
+                $storageWhere[] = [
+                    'OR' => [
+                        ['storage' => EspoUploadDir::NAME],
+                        ['storage' => null],
+                        ['storage' => ''],
+                    ],
+                ];
+            } else {
+                $storageWhere['storage'] = $storage;
+            }
+
+            $storageBuilder = $repo
+                ->clone(
+                    SelectBuilder::create()
+                        ->from(AttachmentEntity::ENTITY_TYPE)
+                        ->select([Attribute::ID])
+                        ->where($storageWhere)
+                        ->withDeleted()
+                        ->build()
+                )
+                ->limit(0, 1);
+
+            if ($isTxStarted) {
+                $storageBuilder = $storageBuilder->forShare();
+            }
+
+            if ($storageBuilder->findOne() !== null) {
+                throw new Conflict("Attachment with this ID already exists.");
+            }
         }
 
-        $builder = $this->entityManager
-            ->getRDBRepositoryByClass(AttachmentEntity::class)
-            ->clone(
-                SelectBuilder::create()
-                    ->from(AttachmentEntity::ENTITY_TYPE)
-                    ->select([Attribute::ID])
-                    ->where($whereClause)
-                    ->withDeleted()
-                    ->build()
-            )
-            ->limit(0, 1);
+        if ($hasExplicitId) {
+            // Primary key `id` is globally unique across all storages; run an O(1) indexed lookup
+            // outside the per-storage filter before writing contents to storage.
+            $pkBuilder = $repo
+                ->clone(
+                    SelectBuilder::create()
+                        ->from(AttachmentEntity::ENTITY_TYPE)
+                        ->select([Attribute::ID])
+                        ->where([Attribute::ID => $explicitId])
+                        ->withDeleted()
+                        ->build()
+                )
+                ->limit(0, 1);
 
-        if ($this->entityManager->getTransactionManager()->isStarted()) {
-            $builder = $builder->forShare();
-        }
+            if ($isTxStarted) {
+                $pkBuilder = $pkBuilder->forShare();
+            }
 
-        if ($builder->findOne() !== null) {
-            throw new Conflict("Attachment with this ID already exists.");
+            if ($pkBuilder->findOne() !== null) {
+                throw new Conflict("Attachment with this ID already exists.");
+            }
         }
     }
 

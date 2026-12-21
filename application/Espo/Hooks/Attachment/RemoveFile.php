@@ -29,10 +29,12 @@
 
 namespace Espo\Hooks\Attachment;
 
+use Espo\Core\Di\LogAware;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\Hook\Hook\AfterRemove;
 use Espo\Core\Utils\File\Manager as FileManager;
+use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
 use Espo\ORM\Entity;
@@ -43,10 +45,12 @@ use Throwable;
 /**
  * @implements AfterRemove<Attachment>
  */
-class RemoveFile implements AfterRemove
+class RemoveFile implements AfterRemove, LogAware
 {
     /** @var list<list<callable(): void>> */
     private static array $deferredStack = [];
+
+    private ?Log $log = null;
 
     public function __construct(
         private Metadata $metadata,
@@ -54,6 +58,11 @@ class RemoveFile implements AfterRemove
         private FileManager $fileManager,
         private FileStorageManager $fileStorageManager
     ) {}
+
+    public function setLog(Log $log): void
+    {
+        $this->log = $log;
+    }
 
     /**
      * @internal
@@ -190,7 +199,9 @@ class RemoveFile implements AfterRemove
                 ->getRDBRepositoryByClass(Attachment::class)
                 ->where($whereClause)
                 ->count();
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            $this->log?->warning('Attachment RemoveFile failed to count references: ' . $e->getMessage());
+
             return;
         }
 
@@ -206,14 +217,17 @@ class RemoveFile implements AfterRemove
             if ($this->fileStorageManager->exists($entity)) {
                 $this->fileStorageManager->unlink($entity);
             }
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            $this->log?->warning('Attachment RemoveFile failed to unlink stored file: ' . $e->getMessage());
+
             return;
         }
 
         try {
             $this->removeThumbs($entity);
-        } catch (Throwable) {
+        } catch (Throwable $e) {
             // Never abort subsequent TransactionManager afterCommit callbacks after DB commit.
+            $this->log?->warning('Attachment RemoveFile failed to remove thumbnails: ' . $e->getMessage());
         }
     }
 
@@ -256,6 +270,8 @@ class RemoveFile implements AfterRemove
             ->where([
                 'OR' => [
                     'id' => $base,
+                    ['id*' => '%/' . $escapedBase],
+                    ['id*' => '%\\\\' . $escapedBase],
                     'sourceId' => $base,
                     ['sourceId*' => '%/' . $escapedBase],
                     ['sourceId*' => '%\\\\' . $escapedBase],

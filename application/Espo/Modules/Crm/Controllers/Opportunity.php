@@ -35,6 +35,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Api\Request;
 use Espo\Core\Field\Date;
+use Espo\Entities\Email;
 use Espo\Modules\Crm\Entities\Opportunity as OpportunityEntity;
 use Espo\Modules\Crm\Tools\Opportunity\Report\ByLeadSource;
 use Espo\Modules\Crm\Tools\Opportunity\Report\ByStage;
@@ -177,7 +178,10 @@ class Opportunity extends Record
             throw new BadRequest();
         }
 
-        if (!$this->acl->checkScope(OpportunityEntity::ENTITY_TYPE, Table::ACTION_READ)) {
+        if (
+            !$this->acl->checkScope(OpportunityEntity::ENTITY_TYPE, Table::ACTION_READ) ||
+            !$this->acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE)
+        ) {
             throw new Forbidden();
         }
 

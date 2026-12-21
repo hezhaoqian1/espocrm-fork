@@ -30,6 +30,8 @@
 namespace Espo\Modules\Crm\Tools\Activities\Api;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
@@ -37,6 +39,7 @@ use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Entities\Email;
 use Espo\Modules\Crm\Tools\Activities\ComposeEmailService;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
@@ -54,6 +57,10 @@ class GetComposeAddressList implements Action
 
     public function process(Request $request): Response
     {
+        if (!$this->acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE)) {
+            throw new Forbidden();
+        }
+
         $parentType = $request->getRouteParam('parentType');
         $id = $request->getRouteParam('id');
 
@@ -76,13 +83,33 @@ class GetComposeAddressList implements Action
      */
     private function fetchEntity(string $parentType, string $id): Entity
     {
+        if (!$this->entityManager->hasRepository($parentType)) {
+            throw new NotFound();
+        }
+
+        try {
+            $canReadScope = $this->acl->checkScope($parentType, Table::ACTION_READ);
+        } catch (NotImplemented) {
+            throw new Forbidden();
+        }
+
+        if (!$canReadScope) {
+            throw new Forbidden();
+        }
+
         $entity = $this->entityManager->getEntityById($parentType, $id);
 
         if (!$entity) {
             throw new NotFound();
         }
 
-        if (!$this->acl->checkEntityRead($entity)) {
+        try {
+            $canReadEntity = $this->acl->checkEntityRead($entity);
+        } catch (NotImplemented) {
+            throw new Forbidden();
+        }
+
+        if (!$canReadEntity) {
             throw new Forbidden();
         }
 

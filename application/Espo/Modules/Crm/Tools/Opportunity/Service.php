@@ -30,12 +30,16 @@
 namespace Espo\Modules\Crm\Tools\Opportunity;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Field\EmailAddress;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Utils\Metadata;
+use Espo\Entities\Email;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Opportunity;
@@ -51,7 +55,8 @@ class Service
         private ServiceContainer $serviceContainer,
         private Acl $acl,
         private EntityManager $entityManager,
-        private SelectBuilderFactory $selectBuilderFactory
+        private SelectBuilderFactory $selectBuilderFactory,
+        private ?Metadata $metadata = null,
     ) {}
 
     /**
@@ -60,6 +65,10 @@ class Service
      */
     public function getEmailAddressList(string $id): array
     {
+        if (!$this->acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE)) {
+            throw new Forbidden();
+        }
+
         $entity = $this->serviceContainer->getByClass(Opportunity::class)->getEntity($id);
 
         if (!$entity) {
@@ -69,8 +78,8 @@ class Service
         $list = [];
 
         if (
-            $this->acl->checkField(Opportunity::ENTITY_TYPE, 'contacts') &&
-            $this->acl->checkScope(Contact::ENTITY_TYPE)
+            $this->canReadParentLink(Opportunity::ENTITY_TYPE, 'contacts') &&
+            $this->acl->checkScope(Contact::ENTITY_TYPE, Table::ACTION_READ)
         ) {
             foreach ($this->getContactEmailAddressList($entity) as $item) {
                 $list[] = $item;
@@ -79,8 +88,8 @@ class Service
 
         if (
             $list === [] &&
-            $this->acl->checkField(Opportunity::ENTITY_TYPE, 'account') &&
-            $this->acl->checkScope(Account::ENTITY_TYPE)
+            $this->canReadParentLink(Opportunity::ENTITY_TYPE, 'account') &&
+            $this->acl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ)
         ) {
             $item = $this->getAccountEmailAddress($entity, $list);
 
@@ -116,21 +125,23 @@ class Service
             return null;
         }
 
-        if (!$this->acl->checkEntity($account)) {
+        if (!$this->acl->checkEntityRead($account)) {
             return null;
         }
 
-        if (!$this->acl->checkField(Account::ENTITY_TYPE, Field::EMAIL_ADDRESS)) {
+        if (!$this->canReadForeignField(Account::ENTITY_TYPE, Field::EMAIL_ADDRESS)) {
             return null;
         }
 
         foreach ($dataList as $item) {
-            if ($item->getEmailAddress()->getAddress() === $emailAddress) {
+            if (strcasecmp($item->getEmailAddress()->getAddress(), $emailAddress) === 0) {
                 return null;
             }
         }
 
-        return new EmailAddressEntityPair(EmailAddress::create($emailAddress), $account);
+        $pair = new EmailAddressEntityPair(EmailAddress::create($emailAddress), $account);
+
+        return $this->canReadForeignName(Account::ENTITY_TYPE) ? $pair : $pair->withName(null);
     }
 
     /**
@@ -146,9 +157,14 @@ class Service
             return [];
         }
 
-        if (!$this->acl->checkField(Contact::ENTITY_TYPE, Field::EMAIL_ADDRESS)) {
+        if (!$this->canReadForeignField(Contact::ENTITY_TYPE, Field::EMAIL_ADDRESS)) {
             return [];
         }
+
+        $canReadContactName = $this->canReadForeignName(Contact::ENTITY_TYPE);
+        $select = $canReadContactName
+            ? [Attribute::ID, Field::EMAIL_ADDRESS, Field::NAME]
+            : [Attribute::ID, Field::EMAIL_ADDRESS];
 
         $dataList = [];
 
@@ -160,11 +176,7 @@ class Service
                 ->from(Contact::ENTITY_TYPE)
                 ->withStrictAccessControl()
                 ->buildQueryBuilder()
-                ->select([
-                    Attribute::ID,
-                    Field::EMAIL_ADDRESS,
-                    Field::NAME,
-                ])
+                ->select($select)
                 ->where([
                     Attribute::ID => $contactIdList,
                 ])
@@ -186,13 +198,20 @@ class Service
                 continue;
             }
 
-            if (in_array($emailAddress, $emailAddressList)) {
+            $normalizedAddress = strtolower($emailAddress);
+
+            if (in_array($normalizedAddress, $emailAddressList, true)) {
                 continue;
             }
 
-            $emailAddressList[] = $emailAddress;
+            $emailAddressList[] = $normalizedAddress;
 
-            $dataList[] = new EmailAddressEntityPair(EmailAddress::create($emailAddress), $contact);
+            $pair = new EmailAddressEntityPair(EmailAddress::create($emailAddress), $contact);
+            $dataList[] = $canReadContactName ? $pair : $pair->withName(null);
+        }
+
+        if (!$this->canReadParentLink(Opportunity::ENTITY_TYPE, 'contact')) {
+            return $dataList;
         }
 
         $contact = $entity->getContact();
@@ -220,5 +239,66 @@ class Service
         );
 
         return $dataList;
+    }
+
+    private function canReadParentLink(string $entityType, string $link): bool
+    {
+        if (
+            !$this->acl->checkField($entityType, $link, Table::ACTION_READ) ||
+            !$this->acl->checkLink($entityType, $link)
+        ) {
+            return false;
+        }
+
+        if (
+            in_array($link, $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ), true) ||
+            in_array($link, $this->acl->getScopeForbiddenLinkList($entityType), true)
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function canReadForeignField(string $entityType, string $field): bool
+    {
+        if (!$this->acl->checkField($entityType, $field, Table::ACTION_READ)) {
+            return false;
+        }
+
+        if (
+            in_array($field, $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ), true) ||
+            in_array($field, $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ), true)
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function canReadForeignName(string $entityType): bool
+    {
+        if (!$this->canReadForeignField($entityType, Field::NAME)) {
+            return false;
+        }
+
+        $isPersonName = $entityType === Contact::ENTITY_TYPE ||
+            $this->metadata?->get(['entityDefs', $entityType, 'fields', Field::NAME, 'type']) === FieldType::PERSON_NAME;
+
+        if ($isPersonName) {
+            $forbiddenFields = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+            $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+
+            foreach (['firstName', 'middleName', 'lastName'] as $part) {
+                if (
+                    in_array($part, $forbiddenFields, true) ||
+                    in_array($part, $forbiddenAttrs, true)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 }

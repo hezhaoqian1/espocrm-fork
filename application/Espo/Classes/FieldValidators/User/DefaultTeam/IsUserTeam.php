@@ -34,6 +34,7 @@ use Espo\Core\FieldValidation\Validator\Data;
 use Espo\Core\FieldValidation\Validator\Failure;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
+use stdClass;
 
 /**
  * @implements Validator<User>
@@ -42,12 +43,32 @@ class IsUserTeam implements Validator
 {
     public function validate(Entity $entity, string $field, Data $data): ?Failure
     {
-        if (!$entity->getDefaultTeam()) {
+        $defaultTeam = $entity->getDefaultTeam();
+
+        if (!$defaultTeam) {
             return null;
         }
 
-        if (in_array($entity->getDefaultTeam()->getId(), $entity->getTeamIdList())) {
+        $defaultTeamId = $defaultTeam->getId();
+        $teamIdList = $entity->getTeamIdList();
+
+        if (in_array($defaultTeamId, $teamIdList, true)) {
             return null;
+        }
+
+        if ($entity->isNew() && !$entity->has('teamsIds') && $entity->has('teamsColumns')) {
+            $columns = $entity->get('teamsColumns');
+
+            if ($columns instanceof stdClass) {
+                $columnTeamIds = array_map(
+                    static fn (int|string $id): string => (string) $id,
+                    array_keys(get_object_vars($columns))
+                );
+
+                if (in_array($defaultTeamId, $columnTeamIds, true)) {
+                    return null;
+                }
+            }
         }
 
         return Failure::create();
