@@ -153,6 +153,10 @@ class Wave228Bug65To67AndW227bClosureTest extends TestCase
         $inviteeUser = $this->createMock(User::class);
         $this->setMockEntityType($inviteeUser, User::ENTITY_TYPE);
         $inviteeUser->method('getId')->willReturn('user-invitee');
+        $inviteeUser->method('hasId')->willReturn(true);
+        $inviteeUser->method('isFetched')->willReturn(true);
+        $inviteeUser->method('isActive')->willReturn(true);
+        $inviteeUser->method('has')->willReturnCallback(static fn (string $a): bool => $a === User::FIELD_TYPE);
         $inviteeUser->method('getName')->willReturn('Bob Invitee');
         $inviteeUser->method('getEmailAddress')->willReturn('bob@example.com');
         $inviteeUser->method('get')->willReturnCallback(static fn (string $attr): mixed => match ($attr) {
@@ -864,6 +868,7 @@ class Wave228Bug65To67AndW227bClosureTest extends TestCase
 
         $updatedRole = 'UNSET';
         $teamUsersRel = $this->createMock(RDBRelation::class);
+        $teamUsersRel->method('isRelated')->willReturn(true);
         $teamUsersRel->method('updateColumns')->willReturnCallback(static function (Entity $e, array $cols) use (&$updatedRole): void {
             $updatedRole = $cols['role'];
         });

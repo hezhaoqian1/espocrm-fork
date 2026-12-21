@@ -87,9 +87,13 @@ class PutTeamUserPosition implements Action
             throw new BadRequest("Not allowed position.");
         }
 
-        $this->entityManager
-            ->getRelation($team, 'users')
-            ->updateColumns($user, ['role' => $position]);
+        $relation = $this->entityManager->getRelation($team, 'users');
+
+        if (!$relation->isRelated($user)) {
+            throw new BadRequest("User is not a member of the team.");
+        }
+
+        $relation->updateColumns($user, ['role' => $position]);
 
         return ResponseComposer::json(true);
     }

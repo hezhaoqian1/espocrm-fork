@@ -73,17 +73,31 @@ class RDBLoader implements Loader
         }
 
         foreach ($loaded->getAttributeList() as $attribute) {
-            if (!$loaded->has($attribute)) {
+            $loadedHas = $loaded instanceof BaseEntity
+                ? $loaded->hasLoadedAttribute($attribute)
+                : $loaded->has($attribute);
+
+            if (!$loadedHas) {
                 continue;
             }
 
-            $value = $loaded->get($attribute);
+            $value = $loaded instanceof BaseEntity
+                ? $loaded->getLoadedAttributeValue($attribute)
+                : $loaded->get($attribute);
 
-            if (!$entity->hasFetched($attribute)) {
+            $hasFetched = $entity instanceof BaseEntity
+                ? $entity->hasLoadedFetchedAttribute($attribute)
+                : $entity->hasFetched($attribute);
+
+            if (!$hasFetched) {
                 $entity->setFetched($attribute, $value);
             }
 
-            if (!$entity->has($attribute) && !($clearedMap[$attribute] ?? false)) {
+            $hasLoaded = $entity instanceof BaseEntity
+                ? $entity->hasLoadedAttribute($attribute)
+                : $entity->has($attribute);
+
+            if (!$hasLoaded && !($clearedMap[$attribute] ?? false)) {
                 $entity->set($attribute, $value);
             }
         }

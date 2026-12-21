@@ -254,7 +254,10 @@ class ForeignAccessControlProvider
      */
     private function buildAttachmentJoinConditions(string $entityType, string $relationType, User $user): ?array
     {
-        if ($user->isSystem()) {
+        if (
+            $user->isSystem() ||
+            ($user->isSuperAdmin() && $user->isEffectiveAdmin() && !$user->isPortal())
+        ) {
             return null;
         }
 
@@ -481,18 +484,24 @@ class ForeignAccessControlProvider
                     ];
                 }
             } else {
-                $boundParent = [
-                    'AND' => [
-                        ['parentType=' => $entityType],
-                        ['parentId=s' => $ownerIdConstraint],
-                    ],
+                $boundParentParts = [
+                    ['parentType=' => $entityType],
+                    ['parentId=s' => $ownerIdConstraint],
                 ];
-                $boundRelated = [
-                    'AND' => [
-                        ['relatedType=' => $entityType],
-                        ['relatedId=s' => $ownerIdConstraint],
-                    ],
+                $boundRelatedParts = [
+                    ['relatedType=' => $entityType],
+                    ['relatedId=s' => $ownerIdConstraint],
                 ];
+
+                if ($hasForbiddenAttachmentMultiple) {
+                    $boundParentParts[] = ['field!=' => null];
+                    $boundParentParts[] = ['field!=' => ''];
+                    $boundRelatedParts[] = ['field!=' => null];
+                    $boundRelatedParts[] = ['field!=' => ''];
+                }
+
+                $boundParent = ['AND' => $boundParentParts];
+                $boundRelated = ['AND' => $boundRelatedParts];
 
                 $andParts[] = ['OR' => [$unboundParent, $boundParent]];
                 $andParts[] = ['OR' => [$unboundRelated, $boundRelated]];

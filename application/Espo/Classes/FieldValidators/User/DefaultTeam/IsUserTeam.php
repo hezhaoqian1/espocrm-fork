@@ -34,6 +34,8 @@ use Espo\Core\FieldValidation\Validator\Data;
 use Espo\Core\FieldValidation\Validator\Failure;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use stdClass;
 
 /**
@@ -41,6 +43,9 @@ use stdClass;
  */
 class IsUserTeam implements Validator
 {
+    public function __construct(private ?EntityManager $entityManager = null)
+    {}
+
     public function validate(Entity $entity, string $field, Data $data): ?Failure
     {
         $defaultTeam = $entity->getDefaultTeam();
@@ -50,13 +55,16 @@ class IsUserTeam implements Validator
         }
 
         $defaultTeamId = $defaultTeam->getId();
-        $teamIdList = $entity->getTeamIdList();
 
-        if (in_array($defaultTeamId, $teamIdList, true)) {
-            return null;
+        if ($entity->has('teamsIds')) {
+            $teamIdList = $entity->get('teamsIds');
+
+            return is_array($teamIdList) && in_array($defaultTeamId, $teamIdList, true)
+                ? null
+                : Failure::create();
         }
 
-        if ($entity->isNew() && !$entity->has('teamsIds') && $entity->has('teamsColumns')) {
+        if ($entity->has('teamsColumns')) {
             $columns = $entity->get('teamsColumns');
 
             if ($columns instanceof stdClass) {
@@ -71,6 +79,47 @@ class IsUserTeam implements Validator
             }
         }
 
+        if (!$entity->isNew()) {
+            $existingTeamIdList = $this->getExistingTeamIdList($entity);
+
+            if (in_array($defaultTeamId, $existingTeamIdList, true)) {
+                return null;
+            }
+        }
+
         return Failure::create();
+    }
+
+    /**
+     * Fetch existing linked team IDs without mutating `$entity` (calling
+     * `User::getTeamIdList()` invokes `loadLinkMultipleField('teams')`, which
+     * populates `teamsIds` and overwrites pending `teamsColumns` updates).
+     *
+     * @return list<string>
+     */
+    private function getExistingTeamIdList(User $entity): array
+    {
+        if ($this->entityManager === null) {
+            /** @var list<string> */
+            return array_values($entity->getTeamIdList());
+        }
+
+        if (!$entity->hasId()) {
+            return [];
+        }
+
+        $collection = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->getRelation($entity, 'teams')
+            ->select([Attribute::ID])
+            ->find();
+
+        $idList = [];
+
+        foreach ($collection as $item) {
+            $idList[] = $item->getId();
+        }
+
+        return $idList;
     }
 }

@@ -36,6 +36,7 @@ use Espo\Core\Name\Field;
 use Espo\Core\ORM\Entity;
 use Espo\Core\ORM\Helper;
 
+use Espo\ORM\DataLoader\Loader;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Relation\Relations;
 use Espo\ORM\Value\ValueAccessorFactory;
@@ -51,13 +52,15 @@ class Person extends Entity
         Helper $helper,
         ?ValueAccessorFactory $valueAccessorFactory = null,
         ?Relations $relations = null,
+        ?Loader $loader = null,
     ) {
         parent::__construct(
             $entityType,
             $defs,
             $entityManager,
             $valueAccessorFactory,
-            $relations
+            $relations,
+            $loader
         );
 
         $this->helper = $helper;
@@ -71,7 +74,7 @@ class Person extends Entity
     {
         $this->setInContainer('lastName', $value);
 
-        if (!$this->helper->hasAllPersonNameAttributes($this, 'name')) {
+        if ($this->isAttributeCleared(Field::NAME) || !$this->helper->hasAllPersonNameAttributes($this, 'name')) {
             return;
         }
 
@@ -88,7 +91,7 @@ class Person extends Entity
     {
         $this->setInContainer('firstName', $value);
 
-        if (!$this->helper->hasAllPersonNameAttributes($this, 'name')) {
+        if ($this->isAttributeCleared(Field::NAME) || !$this->helper->hasAllPersonNameAttributes($this, 'name')) {
             return;
         }
 
@@ -105,7 +108,7 @@ class Person extends Entity
     {
         $this->setInContainer('middleName', $value);
 
-        if (!$this->helper->hasAllPersonNameAttributes($this, 'name')) {
+        if ($this->isAttributeCleared(Field::NAME) || !$this->helper->hasAllPersonNameAttributes($this, 'name')) {
             return;
         }
 

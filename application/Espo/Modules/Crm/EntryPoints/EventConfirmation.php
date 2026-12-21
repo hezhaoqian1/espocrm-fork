@@ -29,17 +29,28 @@
 
 namespace Espo\Modules\Crm\EntryPoints;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\Di\LogAware;
 use Espo\Core\EntryPoint\EntryPoint;
 use Espo\Core\EntryPoint\Traits\NoAuth;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\HookManager;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Portal\Acl as PortalAcl;
+use Espo\Core\Portal\AclManager as PortalAclManager;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Client\ActionRenderer;
 use Espo\Core\Utils\Language;
+use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
 use Espo\Entities\UniqueId;
@@ -48,7 +59,7 @@ use Espo\Modules\Crm\Entities\Meeting;
 use Espo\ORM\Entity;
 use Espo\ORM\Repository\RDBRepository;
 
-class EventConfirmation implements EntryPoint
+class EventConfirmation implements EntryPoint, InjectableFactoryAware, LogAware
 {
     use NoAuth;
 
@@ -58,6 +69,10 @@ class EventConfirmation implements EntryPoint
     private const ACTION_DECLINE = 'decline';
     private const ACTION_TENTATIVE = 'tentative';
 
+    private ?InjectableFactory $injectableFactory = null;
+    private ?UserAclManagerProvider $userAclManagerProvider = null;
+    private ?Log $log = null;
+
     public function __construct(
         private EntityManager $entityManager,
         private HookManager $hookManager,
@@ -65,6 +80,17 @@ class EventConfirmation implements EntryPoint
         private Metadata $metadata,
         private Language $language
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+        $this->userAclManagerProvider = null;
+    }
+
+    public function setLog(Log $log): void
+    {
+        $this->log = $log;
+    }
 
     /**
      * @throws BadRequest
@@ -144,14 +170,37 @@ class EventConfirmation implements EntryPoint
             return;
         }
 
+        $inviteeAcl = null;
+
+        if ($invitee instanceof User) {
+            $inviteeAcl = $this->createInviteeAcl($invitee);
+
+            if ($inviteeAcl === null || !$this->canReadEntityRecord($inviteeAcl, $event)) {
+                $this->renderNotFound($response);
+
+                return;
+            }
+        }
+
+        $canReadEventName = $inviteeAcl === null ||
+            $this->canReadEntityField($inviteeAcl, $eventType, Field::NAME);
+        $canReadDateStart = $inviteeAcl === null ||
+            $this->canReadEntityField($inviteeAcl, $eventType, 'dateStart');
+        $canReadEventStatus = $inviteeAcl === null ||
+            $this->canReadEntityField($inviteeAcl, $eventType, 'status');
+
         $eventStatus = $event->get('status');
 
         if (in_array($eventStatus, [Meeting::STATUS_HELD, Meeting::STATUS_NOT_HELD])) {
             $actionData = [
-                'eventName' => $event->get(Field::NAME),
+                'eventName' => $canReadEventName ? $event->get(Field::NAME) : null,
                 'translatedEntityType' => $this->language->translateLabel($eventType, 'scopeNames'),
-                'translatedStatus' => $this->language->translateOption($eventStatus, 'status', $eventType),
-                'style' => $this->metadata->get(['entityDefs', $eventType, 'fields', 'status', 'style', $eventStatus]),
+                'translatedStatus' => $canReadEventStatus
+                    ? $this->language->translateOption($eventStatus, 'status', $eventType)
+                    : null,
+                'style' => $canReadEventStatus
+                    ? $this->metadata->get(['entityDefs', $eventType, 'fields', 'status', 'style', $eventStatus])
+                    : null,
             ];
 
             $this->actionRenderer->write(
@@ -205,18 +254,89 @@ class EventConfirmation implements EntryPoint
             );
         }
 
-        $actionData['translatedEntityType'] = $this->language->translateLabel($eventType, 'scopeNames');
-        $actionData['translatedStatus'] = $this->language->translateOption($status, 'acceptanceStatus', $eventType);
-        $actionData['style'] = $this->metadata
+        $renderData = $actionData;
+        $renderData['eventName'] = $canReadEventName ? $event->get(Field::NAME) : null;
+        $renderData['dateStart'] = $canReadDateStart ? $event->get('dateStart') : null;
+        $renderData['translatedEntityType'] = $this->language->translateLabel($eventType, 'scopeNames');
+        $renderData['translatedStatus'] = $this->language->translateOption($status, 'acceptanceStatus', $eventType);
+        $renderData['style'] = $this->metadata
             ->get(['entityDefs', $eventType, 'fields', 'acceptanceStatus', 'style', $status]);
-        $actionData['sentDateStart'] = $sentDateStart;
-        $actionData['statusTranslation'] = $this->language->get([Meeting::ENTITY_TYPE, 'options', 'acceptanceStatus']);
+        $renderData['sentDateStart'] = $canReadDateStart ? $sentDateStart : null;
+        $renderData['statusTranslation'] = $this->language->get([Meeting::ENTITY_TYPE, 'options', 'acceptanceStatus']);
 
         $this->actionRenderer->write(
             $response,
             ActionRenderer\Params
-                ::create('crm:controllers/event-confirmation', 'confirmEvent', $actionData)
+                ::create('crm:controllers/event-confirmation', 'confirmEvent', $renderData)
         );
+    }
+
+    private function createInviteeAcl(User $invitee): ?Acl
+    {
+        if (
+            !$invitee->isFetched() ||
+            !$invitee->hasId() ||
+            !$invitee->has(User::FIELD_TYPE) ||
+            !$invitee->isActive()
+        ) {
+            return null;
+        }
+
+        if ($this->userAclManagerProvider === null && $this->injectableFactory !== null) {
+            $this->userAclManagerProvider = $this->injectableFactory->create(UserAclManagerProvider::class);
+        }
+
+        if ($this->userAclManagerProvider === null) {
+            $this->log?->warning(
+                'EventConfirmation: InjectableFactory is not set; failing closed on User invitee ACL checks.'
+            );
+
+            return null;
+        }
+
+        try {
+            $aclManager = $this->userAclManagerProvider->get($invitee);
+        } catch (NotAvailable) {
+            return null;
+        }
+
+        if ($invitee->isPortal() && !$aclManager instanceof PortalAclManager) {
+            return null;
+        }
+
+        $acl = $aclManager->createUserAcl($invitee);
+
+        if ($invitee->isPortal() && !$acl instanceof PortalAcl) {
+            return null;
+        }
+
+        return $acl;
+    }
+
+    private function canReadEntityRecord(Acl $acl, Entity $entity): bool
+    {
+        try {
+            return $acl->checkEntityRead($entity);
+        } catch (NotImplemented) {
+            return false;
+        }
+    }
+
+    private function canReadEntityField(Acl $acl, string $entityType, string $field): bool
+    {
+        if (!$acl->checkField($entityType, $field, Table::ACTION_READ)) {
+            return false;
+        }
+
+        if (in_array($field, $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ), true)) {
+            return false;
+        }
+
+        if (in_array($field, $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ), true)) {
+            return false;
+        }
+
+        return true;
     }
 
     private function setNoCacheHeaders(Response $response): void

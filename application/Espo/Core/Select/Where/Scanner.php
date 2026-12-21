@@ -105,14 +105,9 @@ class Scanner
 
 
         foreach (QueryComposerUtil::getAllAttributesFromComplexExpression($attribute) as $expr) {
-            if (!str_contains($expr, '.')) {
-                continue;
-            }
+            $link = $this->resolveLeafAttributeRelation($expr, $entityType);
 
-            [$link,] = explode('.', $expr);
-            $link = trim($link);
-
-            if ($link === '' || !$seed->hasRelation($link)) {
+            if ($link === null || !$seed->hasRelation($link)) {
                 continue;
             }
 
@@ -254,7 +249,7 @@ class Scanner
         $type = $item->getType();
         $value = $item->getValue();
 
-        if (in_array($type, $this->subQueryTypeList) || in_array($type, $this->arrayTypeList, true)) {
+        if (in_array($type, $this->subQueryTypeList)) {
             return;
         }
 

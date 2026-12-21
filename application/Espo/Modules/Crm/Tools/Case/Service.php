@@ -43,11 +43,13 @@ use Espo\Core\Templates\Entities\Company;
 use Espo\Core\Templates\Entities\Person;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Email;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\ORM\Collection;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Type\RelationType;
 use Espo\Tools\Email\EmailAddressEntityPair;
@@ -197,7 +199,7 @@ class Service
 
         $pair = new EmailAddressEntityPair(EmailAddress::create($emailAddress), $lead);
 
-        return $this->canReadForeignName(Lead::ENTITY_TYPE) ? $pair : $pair->withName(null);
+        return $this->canReadForeignName(Lead::ENTITY_TYPE, $lead) ? $pair : $pair->withName(null);
     }
 
     /**
@@ -378,7 +380,7 @@ class Service
         $emailAddress = EmailAddress::create($address);
         $pair = new EmailAddressEntityPair($emailAddress, $foreignEntity);
 
-        return $this->canReadForeignName($foreignEntityType) ? $pair : $pair->withName(null);
+        return $this->canReadForeignName($foreignEntityType, $foreignEntity) ? $pair : $pair->withName(null);
     }
 
     private function canReadScope(string $scope): bool
@@ -390,7 +392,7 @@ class Service
         }
     }
 
-    private function canReadEntityRecord(\Espo\ORM\Entity $entity): bool
+    private function canReadEntityRecord(Entity $entity): bool
     {
         try {
             return $this->acl->checkEntityRead($entity);
@@ -434,7 +436,7 @@ class Service
         return true;
     }
 
-    private function canReadForeignName(string $entityType): bool
+    private function canReadForeignName(string $entityType, ?Entity $entity = null): bool
     {
         if (!$this->canReadForeignField($entityType, Field::NAME)) {
             return false;
@@ -457,6 +459,88 @@ class Service
             }
         }
 
+        if ($entityType === User::ENTITY_TYPE && $entity !== null) {
+            if (
+                $this->isPersonNameUsingFallback($entity) &&
+                !$this->canReadForeignField(User::ENTITY_TYPE, 'userName')
+            ) {
+                return false;
+            }
+        }
+
+        if ($entityType === Lead::ENTITY_TYPE && $entity !== null) {
+            if ($this->isPersonNameUsingFallback($entity)) {
+                if ($entity->get('accountName')) {
+                    return $this->canReadForeignField(Lead::ENTITY_TYPE, 'accountName');
+                }
+
+                if ($entity->get(Field::EMAIL_ADDRESS)) {
+                    return $this->canReadForeignField(Lead::ENTITY_TYPE, Field::EMAIL_ADDRESS);
+                }
+
+                if ($entity->get(Field::PHONE_NUMBER)) {
+                    return $this->canReadForeignField(Lead::ENTITY_TYPE, Field::PHONE_NUMBER);
+                }
+            }
+        }
+
         return true;
+    }
+
+    private function isPersonNameUsingFallback(Entity $entity): bool
+    {
+        $first = $entity->get('firstName');
+        $middle = $entity->get('middleName');
+        $last = $entity->get('lastName');
+
+        $firstTrim = is_string($first) ? trim($first) : '';
+        $middleTrim = is_string($middle) ? trim($middle) : '';
+        $lastTrim = is_string($last) ? trim($last) : '';
+
+        $normalize = static fn (string $v): string => (string) preg_replace('/\s+/', ' ', trim($v));
+
+        $candidates = [
+            trim($firstTrim . ' ' . $lastTrim),
+            trim($lastTrim . ' ' . $firstTrim),
+            implode(' ', array_values(array_filter(
+                [$firstTrim, $middleTrim, $lastTrim],
+                static fn (string $v): bool => $v !== ''
+            ))),
+            implode(' ', array_values(array_filter(
+                [$lastTrim, $firstTrim, $middleTrim],
+                static fn (string $v): bool => $v !== ''
+            ))),
+        ];
+
+        if ($lastTrim !== '' && $firstTrim !== '') {
+            $candidates[] = $lastTrim . ', ' . $firstTrim;
+        }
+
+        if ($lastTrim !== '' && ($firstTrim !== '' || $middleTrim !== '')) {
+            $candidates[] = $lastTrim . ', ' . trim($firstTrim . ' ' . $middleTrim);
+        }
+
+        $allowed = array_values(array_filter(
+            array_map($normalize, $candidates),
+            static fn (string $v): bool => $v !== '' && $v !== '0'
+        ));
+
+        if ($allowed === []) {
+            return true;
+        }
+
+        $resolvedName = $entity->get(Field::NAME);
+
+        if (!is_string($resolvedName)) {
+            return true;
+        }
+
+        $normalizedResolved = $normalize($resolvedName);
+
+        if ($normalizedResolved === '' || $normalizedResolved === '0') {
+            return true;
+        }
+
+        return !in_array($normalizedResolved, $allowed, true);
     }
 }

@@ -555,20 +555,37 @@ class Util
 
     private function stripSqlStringLiterals(string $sql): string
     {
-        $preferBackslash = $this->preferBackslashEscapes($sql);
-        [$stripped, $unterminated] = $this->scanSqlStringLiterals($sql, $preferBackslash);
+        $driverBackslash = $this->detectDriverBackslashEscapes();
+        $preferBackslash = $driverBackslash ?? true;
+        [$stripped, $unterminated, $sawPgEscapeString, $usedBackslashQuote] =
+            $this->scanSqlStringLiterals($sql, $preferBackslash);
 
-        // If primary dialect scanning leaves an unterminated quote/identifier (e.g. PostgreSQL
-        // standard_conforming_strings=on vs MariaDB NO_BACKSLASH_ESCAPES), re-scan with the
-        // opposite plain-string escaping mode.
-        if ($unterminated) {
+        // If primary dialect scanning leaves an unterminated quote/identifier/comment (e.g.
+        // PostgreSQL standard_conforming_strings=on vs MariaDB NO_BACKSLASH_ESCAPES) or
+        // encounters a real PostgreSQL `E'...'` escape string outside comments/literals when
+        // the PDO driver is unknown, re-scan with the opposite plain-string escaping mode.
+        if ($unterminated || ($driverBackslash === null && $preferBackslash && $sawPgEscapeString)) {
             [$stripped] = $this->scanSqlStringLiterals($sql, !$preferBackslash);
+
+            return $stripped;
+        }
+
+        // When the PDO driver is unknown and MySQL-mode scanning consumed a `\'` escape inside a
+        // plain string (which could alternatively be a PostgreSQL literal ending in `\` that
+        // swallowed a subsequent `E'...'`), probe PostgreSQL mode and switch only if it parses
+        // cleanly with a genuine outside-comments `E'...'` literal.
+        if ($driverBackslash === null && $preferBackslash && $usedBackslashQuote) {
+            [$pgStripped, $pgUnterminated, $pgSawPgEscapeString] = $this->scanSqlStringLiterals($sql, false);
+
+            if (!$pgUnterminated && $pgSawPgEscapeString) {
+                return $pgStripped;
+            }
         }
 
         return $stripped;
     }
 
-    private function preferBackslashEscapes(string $sql): bool
+    private function detectDriverBackslashEscapes(): ?bool
     {
         try {
             $driver = $this->entityManager->getPDO()->getAttribute(PDO::ATTR_DRIVER_NAME);
@@ -588,13 +605,7 @@ class Util
             // Disconnected or mocked EntityManager without PDO.
         }
 
-        // PostgreSQL escape string literals (`E'...'` / `e'...'`) indicate PG semantics where
-        // plain `'...'` strings treat backslashes literally (`standard_conforming_strings=on`).
-        if (preg_match('/(?<![A-Za-z0-9_])[Ee]\'/', $sql) === 1) {
-            return false;
-        }
-
-        return true;
+        return null;
     }
 
     /**
@@ -603,7 +614,7 @@ class Util
      * preserving backtick identifiers (`` `...` ``) and PostgreSQL double-quoted identifiers
      * (`"alias"."col"`).
      *
-     * @return array{string, bool}
+     * @return array{string, bool, bool, bool}
      */
     private function scanSqlStringLiterals(string $sql, bool $backslashEscapes): array
     {
@@ -611,11 +622,18 @@ class Util
         $out = '';
         $i = 0;
         $unterminated = false;
+        $sawPgEscapeString = false;
+        $usedBackslashQuote = false;
 
         while ($i < $len) {
             $ch = $sql[$i];
 
-            if ($ch === '-' && $i + 1 < $len && $sql[$i + 1] === '-') {
+            if (
+                $ch === '-' &&
+                $i + 1 < $len &&
+                $sql[$i + 1] === '-' &&
+                (!$backslashEscapes || $i + 2 >= $len || ord($sql[$i + 2]) <= 32)
+            ) {
                 $i += 2;
 
                 while ($i < $len && $sql[$i] !== "\n") {
@@ -629,19 +647,27 @@ class Util
 
             if ($ch === '/' && $i + 1 < $len && $sql[$i + 1] === '*') {
                 $i += 2;
-                $closed = false;
+                $depth = 1;
 
-                while ($i < $len) {
-                    if ($sql[$i] === '*' && $i + 1 < $len && $sql[$i + 1] === '/') {
+                while ($i < $len && $depth > 0) {
+                    if (!$backslashEscapes && $sql[$i] === '/' && $i + 1 < $len && $sql[$i + 1] === '*') {
+                        $depth++;
                         $i += 2;
-                        $closed = true;
-                        break;
+
+                        continue;
+                    }
+
+                    if ($sql[$i] === '*' && $i + 1 < $len && $sql[$i + 1] === '/') {
+                        $depth--;
+                        $i += 2;
+
+                        continue;
                     }
 
                     $i++;
                 }
 
-                if (!$closed) {
+                if ($depth > 0) {
                     $unterminated = true;
                 }
 
@@ -687,6 +713,10 @@ class Util
                 ($i === 0 || !preg_match('/[A-Za-z0-9_]/', $sql[$i - 1]));
 
             if ($ch === "'" || $isPgEscapeString) {
+                if ($isPgEscapeString) {
+                    $sawPgEscapeString = true;
+                }
+
                 $literalBackslashEscapes = $isPgEscapeString ? true : $backslashEscapes;
                 $i += $isPgEscapeString ? 2 : 1;
                 $closed = false;
@@ -695,6 +725,10 @@ class Util
                     $c = $sql[$i];
 
                     if ($literalBackslashEscapes && $c === '\\' && $i + 1 < $len) {
+                        if (!$isPgEscapeString && $sql[$i + 1] === "'") {
+                            $usedBackslashQuote = true;
+                        }
+
                         $i += 2;
 
                         continue;
@@ -726,7 +760,7 @@ class Util
 
             if ($ch === '"') {
                 $start = $i;
-                $prevTrimmed = rtrim(substr($sql, 0, $start));
+                $prevTrimmed = rtrim($out);
                 $beforeIsDot = $prevTrimmed !== '' && $prevTrimmed[strlen($prevTrimmed) - 1] === '.';
                 $allowBackslash = $backslashEscapes && !$beforeIsDot;
 
@@ -761,8 +795,7 @@ class Util
                     $unterminated = true;
                 }
 
-                $after = ltrim(substr($sql, $i));
-                $afterIsDot = $after !== '' && $after[0] === '.';
+                $afterIsDot = $this->isDotFollowingIgnoringComments($sql, $i, $backslashEscapes);
 
                 if ($beforeIsDot || $afterIsDot) {
                     $out .= substr($sql, $start, $i - $start);
@@ -777,7 +810,67 @@ class Util
             $i++;
         }
 
-        return [$out, $unterminated];
+        return [$out, $unterminated, $sawPgEscapeString, $usedBackslashQuote];
+    }
+
+    private function isDotFollowingIgnoringComments(string $sql, int $pos, bool $backslashEscapes): bool
+    {
+        $len = strlen($sql);
+        $j = $pos;
+
+        while ($j < $len) {
+            $ch = $sql[$j];
+
+            if ($ch === ' ' || $ch === "\t" || $ch === "\n" || $ch === "\r") {
+                $j++;
+
+                continue;
+            }
+
+            if (
+                $ch === '-' &&
+                $j + 1 < $len &&
+                $sql[$j + 1] === '-' &&
+                (!$backslashEscapes || $j + 2 >= $len || ord($sql[$j + 2]) <= 32)
+            ) {
+                $j += 2;
+
+                while ($j < $len && $sql[$j] !== "\n") {
+                    $j++;
+                }
+
+                continue;
+            }
+
+            if ($ch === '/' && $j + 1 < $len && $sql[$j + 1] === '*') {
+                $j += 2;
+                $depth = 1;
+
+                while ($j < $len && $depth > 0) {
+                    if (!$backslashEscapes && $sql[$j] === '/' && $j + 1 < $len && $sql[$j + 1] === '*') {
+                        $depth++;
+                        $j += 2;
+
+                        continue;
+                    }
+
+                    if ($sql[$j] === '*' && $j + 1 < $len && $sql[$j + 1] === '/') {
+                        $depth--;
+                        $j += 2;
+
+                        continue;
+                    }
+
+                    $j++;
+                }
+
+                continue;
+            }
+
+            return $ch === '.';
+        }
+
+        return false;
     }
 
     /**

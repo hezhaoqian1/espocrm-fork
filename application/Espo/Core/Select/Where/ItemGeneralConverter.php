@@ -582,32 +582,65 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
                 throw new BadRequest("Bad where item.");
             }
 
-            $arrayEntityType = $entityDefs->getRelation($arrayLink)->getForeignEntityType();
+            $relationDefs = $entityDefs->getRelation($arrayLink);
+            $arrayEntityType = $relationDefs->getForeignEntityType();
             $arrayAlias = "{$arrayLink}ArrayFilter{$this->randomStringGenerator->generate()}";
             $idPart = "$arrayAlias.id";
 
             $joinConditions = $this->resolveForeignJoinConditions($this->entityType, $arrayLink);
+
+            $isManyRelation = in_array($relationDefs->getType(), [
+                Entity::MANY_MANY,
+                Entity::HAS_MANY,
+                Entity::HAS_CHILDREN,
+            ], true);
+
+            // For 1:N foreign relations, row-level LEFT JOIN + NOT EXISTS evaluates per related
+            // row (returning a parent whenever ANY other related row lacks the value). Emit
+            // set-level negation instead so ACL-filtered related rows are checked across the
+            // entire relation without row fan-out.
+            if ($isManyRelation && ($type === Type::ARRAY_NONE_OF || $type === Type::ARRAY_IS_EMPTY)) {
+                if ($type === Type::ARRAY_NONE_OF && !$value && !is_array($value)) {
+                    throw new BadRequest("Bad where item 'array'. No value.");
+                }
+
+                $arrayValueWhere = [
+                    'entityType' => $arrayEntityType,
+                    'attribute' => $arrayAttribute,
+                ];
+
+                if ($type === Type::ARRAY_NONE_OF) {
+                    $arrayValueWhere['value'] = $value;
+                }
+
+                $arrayValueSubQuery = SelectBuilder::create()
+                    ->select('entityId')
+                    ->from(ArrayValue::ENTITY_TYPE)
+                    ->where($arrayValueWhere)
+                    ->build();
+
+                $matchingParentsQuery = SelectBuilder::create()
+                    ->select(Attribute::ID)
+                    ->from($this->entityType);
+
+                if ($joinConditions !== null) {
+                    $matchingParentsQuery->join($arrayLink, $arrayAlias, $joinConditions);
+                } else {
+                    $matchingParentsQuery->join($arrayLink, $arrayAlias);
+                }
+
+                $matchingParentsQuery->where([
+                    "$arrayAlias.id=s" => $arrayValueSubQuery,
+                ]);
+
+                return [Attribute::ID . '!=s' => $matchingParentsQuery->build()];
+            }
 
             if ($joinConditions !== null) {
                 $queryBuilder->leftJoin($arrayLink, $arrayAlias, $joinConditions);
             } else {
                 $queryBuilder->leftJoin($arrayLink, $arrayAlias);
             }
-
-            // A sub-query is supposed to be used.
-            /*
-            $relationType = $entityDefs->getRelation($arrayLink)->getType();
-
-            if (
-                in_array($relationType, [
-                    Entity::MANY_MANY,
-                    Entity::HAS_MANY,
-                    Entity::HAS_CHILDREN,
-                ])
-            ) {
-                $queryBuilder->distinct();
-            }
-            */
         }
 
         if ($type === Type::ARRAY_ANY_OF) {

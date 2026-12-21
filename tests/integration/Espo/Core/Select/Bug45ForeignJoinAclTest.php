@@ -34,8 +34,11 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Select\Where\Converter\Params as WhereConverterParams;
+use Espo\Core\Select\Where\ConverterFactory as WhereConverterFactory;
 use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Core\Select\Where\Item\Type;
+use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
@@ -1196,5 +1199,176 @@ class Bug45ForeignJoinAclTest extends BaseTestCase
             ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'fileName', 'value' => 'legit-doc-file-227d.pdf']))
             ->build();
         $this->assertSame([$docOwn->getId()], $this->fetchIds(Document::ENTITY_TYPE, $qOwnFile), 'Wave #227d #3 BC: Legitimate Document.fileName must still match.');
+    }
+
+    public function testWave228bOneToManyForeignArrayNoneOfAndSuperAdminDeletedCreatorDocumentFile(): void
+    {
+        $em = $this->getEntityManager();
+        $factory = $this->createSelectBuilderFactory();
+
+        // 1. Audit #4: Real MariaDB 1:N foreign ARRAY_NONE_OF / ARRAY_IS_EMPTY on Account.teams.positionList
+        //    plus BELONGS_TO User.defaultTeam.positionList subquery isolation & ACL enforcement!
+        $teamVip = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'TeamVip228b', 'positionList' => ['VIP_228B']]);
+        $teamReg = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'TeamReg228b', 'positionList' => ['REG_228B']]);
+        $teamSecret = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'TeamSecret228b', 'positionList' => ['SECRET_228B']]);
+
+        $this->createUser(
+            [
+                'userName' => 'bug45_228b_tester',
+                'teamsIds' => [$teamVip->getId(), $teamReg->getId()],
+            ],
+            [
+                Role::FIELD_DATA => [
+                    'Account' => ['read' => 'all'],
+                    'Team' => ['read' => 'team'],
+                    'User' => ['read' => 'all'],
+                ],
+            ]
+        );
+        $this->authenticate('bug45_228b_tester');
+        $tester = $this->getContainer()->getByClass(User::class);
+
+        $accBoth = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'AccBoth228b',
+            'teamsIds' => [$teamVip->getId(), $teamReg->getId()],
+        ]);
+        $accRegOnly = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'AccRegOnly228b',
+            'teamsIds' => [$teamReg->getId()],
+        ]);
+        $accNoTeams = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'AccNoTeams228b',
+        ]);
+        $accSecretOnly = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'AccSecretOnly228b',
+            'teamsIds' => [$teamSecret->getId()],
+        ]);
+
+        // 1a. ARRAY_NONE_OF ['VIP_228B']: MUST EXCLUDE $accBoth (even though $accBoth also has $teamReg!),
+        //     and INCLUDE $accRegOnly, $accNoTeams, $accSecretOnly!
+        $qNoneVip = $factory->create()
+            ->from(Account::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withAccessControlFilter()
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::ARRAY_NONE_OF,
+                'attribute' => 'teams.positionList',
+                'value' => ['VIP_228B'],
+            ]))
+            ->build();
+        $noneVipIds = $this->fetchIds(Account::ENTITY_TYPE, $qNoneVip);
+        $this->assertNotContains($accBoth->getId(), $noneVipIds, 'Audit #4: 1:N foreign ARRAY_NONE_OF must exclude parent when ANY readable related record has the tag.');
+        $this->assertContains($accRegOnly->getId(), $noneVipIds);
+        $this->assertContains($accNoTeams->getId(), $noneVipIds);
+        $this->assertContains($accSecretOnly->getId(), $noneVipIds);
+
+        // 1b. ARRAY_NONE_OF ['SECRET_228B'] & ARRAY_IS_EMPTY: unreadable $teamSecret MUST NOT create a blind oracle
+        //     ($accSecretOnly behaves identically to $accNoTeams)!
+        $qNoneSecret = $factory->create()
+            ->from(Account::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withAccessControlFilter()
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::ARRAY_NONE_OF,
+                'attribute' => 'teams.positionList',
+                'value' => ['SECRET_228B'],
+            ]))
+            ->build();
+        $this->assertContains($accSecretOnly->getId(), $this->fetchIds(Account::ENTITY_TYPE, $qNoneSecret), 'Audit #4: Unreadable team must not be probed via 1:N ARRAY_NONE_OF.');
+
+        $qIsEmpty = $factory->create()
+            ->from(Account::ENTITY_TYPE)
+            ->forUser($tester)
+            ->withAccessControlFilter()
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::ARRAY_IS_EMPTY,
+                'attribute' => 'teams.positionList',
+            ]))
+            ->build();
+        $isEmptyIds = $this->fetchIds(Account::ENTITY_TYPE, $qIsEmpty);
+        $this->assertNotContains($accBoth->getId(), $isEmptyIds);
+        $this->assertNotContains($accRegOnly->getId(), $isEmptyIds);
+        $this->assertContains($accNoTeams->getId(), $isEmptyIds);
+        $this->assertContains($accSecretOnly->getId(), $isEmptyIds, 'Audit #4: Unreadable team must behave as empty in 1:N ARRAY_IS_EMPTY.');
+
+        // 1c. BELONGS_TO foreign arrayAnyOf (User.defaultTeam.positionList): isolated into subquery + blocks secret team
+        //     while still matching readable own team! (Use real DI Where\ConverterFactory directly with
+        //     applyAccessControl=true since User.defaultTeam is onlyAdmin in entityAcl.)
+        $userWithSecretDefault = $this->createUser([
+            'userName' => 'bug45_228b_secret_def',
+            'teamsIds' => [$teamSecret->getId()],
+            'defaultTeamId' => $teamSecret->getId(),
+        ], []);
+        $userWithOwnDefault = $this->createUser([
+            'userName' => 'bug45_228b_own_def',
+            'teamsIds' => [$teamVip->getId()],
+            'defaultTeamId' => $teamVip->getId(),
+        ], []);
+        $whereConverter = $this->getInjectableFactory()
+            ->create(WhereConverterFactory::class)
+            ->create(User::ENTITY_TYPE, $tester);
+        $convParams = new WhereConverterParams(useSubQueryIfMany: true, applyAccessControl: true);
+
+        $qbBelongsSecret = OrmSelectBuilder::create()->from(User::ENTITY_TYPE)->select(['id']);
+        $qbBelongsSecret->where($whereConverter->convert(
+            $qbBelongsSecret,
+            WhereItem::fromRaw([
+                'type' => Type::ARRAY_ANY_OF,
+                'attribute' => 'defaultTeam.positionList',
+                'value' => ['SECRET_228B'],
+            ]),
+            $convParams
+        ));
+        $qBelongsArraySecret = $qbBelongsSecret->build();
+        $this->assertEmpty($qBelongsArraySecret->getRaw()['joins'] ?? [], 'Audit #4: BELONGS_TO foreign arrayAnyOf must isolate ACL join into subquery (no outer joins).');
+        $this->assertEmpty($qBelongsArraySecret->getRaw()['leftJoins'] ?? [], 'Audit #4: BELONGS_TO foreign arrayAnyOf must isolate ACL join into subquery (no outer leftJoins).');
+        $this->assertNotContains($userWithSecretDefault->getId(), $this->fetchIds(User::ENTITY_TYPE, $qBelongsArraySecret));
+
+        $qbBelongsOwn = OrmSelectBuilder::create()->from(User::ENTITY_TYPE)->select(['id']);
+        $qbBelongsOwn->where($whereConverter->convert(
+            $qbBelongsOwn,
+            WhereItem::fromRaw([
+                'type' => Type::ARRAY_ANY_OF,
+                'attribute' => 'defaultTeam.positionList',
+                'value' => ['VIP_228B'],
+            ]),
+            $convParams
+        ));
+        $qBelongsArrayOwn = $qbBelongsOwn->build();
+        $this->assertEmpty($qBelongsArrayOwn->getRaw()['joins'] ?? []);
+        $this->assertEmpty($qBelongsArrayOwn->getRaw()['leftJoins'] ?? []);
+        $this->assertContains($userWithOwnDefault->getId(), $this->fetchIds(User::ENTITY_TYPE, $qBelongsArrayOwn));
+
+        // 2. Audit #3 / W227D-02: SuperAdmin parity on Document.fileName when orphan Attachment creator is soft-deleted!
+        $deletedCreator = $this->createUser('bug45_228b_delcreator', []);
+        $em->removeEntity($deletedCreator);
+
+        $orphanAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'sa-deleted-creator-228b.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+        ], [SaveOption::CREATED_BY_ID => $deletedCreator->getId()]);
+
+        $docSa = $em->createEntity(Document::ENTITY_TYPE, ['name' => 'DocSaDeletedCreator228b']);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()->update()->in(Document::ENTITY_TYPE)->set(['fileId' => $orphanAtt->getId()])->where(['id' => $docSa->getId()])->build()
+        );
+
+        $superAdmin = $this->createUser([
+            'type' => User::TYPE_SUPER_ADMIN,
+            'userName' => 'bug45_228b_superadmin',
+        ], []);
+        $superAdmin = $em->getRDBRepositoryByClass(User::class)->getById($superAdmin->getId());
+        $this->assertNotNull($superAdmin);
+        $qSa = $factory->create()
+            ->from(Document::ENTITY_TYPE)
+            ->forUser($superAdmin)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'fileName', 'value' => 'sa-deleted-creator-228b.pdf']))
+            ->build();
+        $this->assertSame([$docSa->getId()], $this->fetchIds(Document::ENTITY_TYPE, $qSa), 'Audit #3 / W227D-02: SuperAdmin must retain Document.fileName access for orphan attachment with soft-deleted creator.');
     }
 }

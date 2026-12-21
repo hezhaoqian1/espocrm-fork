@@ -1015,6 +1015,21 @@ class BaseEntity implements Entity
     }
 
     /**
+     * Get a currently loaded attribute value directly from the container without triggering
+     * partial loading or computed fallback getters.
+     *
+     * @internal
+     */
+    public function getLoadedAttributeValue(string $attribute): mixed
+    {
+        if ($attribute === Attribute::ID) {
+            return $this->id;
+        }
+
+        return $this->getFromContainer($attribute);
+    }
+
+    /**
      * Whether an attribute's fetched value is currently loaded without triggering partial loading.
      *
      * @internal

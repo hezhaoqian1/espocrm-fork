@@ -31,9 +31,15 @@ namespace tests\integration\Espo\Modules\Crm;
 
 use Espo\Core\Acl\Table;
 use Espo\Core\Api\Request;
+use Espo\Core\Api\Response;
+use Espo\Core\Api\ResponseWrapper;
 use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Field\DateTime as DateTimeField;
+use Espo\Core\Field\LinkParent;
+use Espo\Core\FieldValidation\Exceptions\ValidationError;
+use Espo\Core\FieldValidation\FieldValidationManager;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Mail\EmailSender;
 use Espo\Core\Mail\Exceptions\SendingError;
@@ -43,9 +49,13 @@ use Espo\Core\MassAction\Params as MassActionParams;
 use Espo\Core\Record\CreateParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
+use Espo\Core\Utils\Client\ActionRenderer;
+use Espo\Core\Utils\Client\ActionRenderer\Params as ActionRendererParams;
 use Espo\Entities\Email;
+use Espo\Entities\Portal;
 use Espo\Entities\Role;
 use Espo\Entities\Team;
+use Espo\Entities\UniqueId;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Business\Event\Invitations;
 use Espo\Modules\Crm\Entities\Account;
@@ -54,6 +64,7 @@ use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Opportunity;
+use Espo\Modules\Crm\EntryPoints\EventConfirmation;
 use Espo\Modules\Crm\Tools\Activities\Api\GetComposeAddressList;
 use Espo\Modules\Crm\Tools\Case\Service as CaseService;
 use Espo\Modules\Crm\Tools\Meeting\Invitation\Invitee;
@@ -62,6 +73,7 @@ use Espo\Modules\Crm\Tools\Opportunity\Service as OpportunityService;
 use Espo\Tools\MassUpdate\Data as MassUpdateData;
 use Espo\Tools\MassUpdate\Processor as MassUpdateProcessor;
 use Espo\Tools\User\Api\PutTeamUserPosition;
+use GuzzleHttp\Psr7\Response as Psr7Response;
 use tests\integration\Core\BaseTestCase;
 
 class Wave228Bug65To67HardeningTest extends BaseTestCase
@@ -525,5 +537,417 @@ class Wave228Bug65To67HardeningTest extends BaseTestCase
             'teamsColumns' => (object) [$teamId => (object) ['role' => 'LegacyPreMigrationRole']],
         ], UpdateParams::create());
         $this->assertSame('LegacyPreMigrationRole', $em->getRelation($team, 'users')->getColumn($targetUser, 'role'));
+    }
+
+    public function testWave228bRealDbEventConfirmationAclLeadFallbackAppendOnlyTeamsAndNonMemberPut(): void
+    {
+        $em = $this->getEntityManager();
+
+        $admin = $this->createUser([
+            'type' => User::TYPE_ADMIN,
+            'userName' => 'w228b_admin',
+            'lastName' => 'Admin228b',
+            'emailAddress' => 'admin228b@example.com',
+        ]);
+
+        // 1. Audit #1 / W228-01 & W228-03: EventConfirmation live User ACL + Invitations UniqueId + Portal .ics description!
+        $noReadUser = $this->createUser([
+            'userName' => 'w228b_noread',
+            'lastName' => 'NoRead228b',
+            'emailAddress' => 'noread228b@example.com',
+        ], [
+            Role::FIELD_DATA => [
+                Meeting::ENTITY_TYPE => false,
+            ],
+        ]);
+
+        $fieldRestrictedUser = $this->createUser([
+            'userName' => 'w228b_fieldrestricted',
+            'lastName' => 'FieldRestricted228b',
+            'emailAddress' => 'fieldres228b@example.com',
+        ], [
+            Role::FIELD_DATA => [
+                Meeting::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                Meeting::ENTITY_TYPE => [
+                    'name' => ['read' => Table::LEVEL_NO],
+                    'dateStart' => ['read' => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, ['name' => 'Portal228b']);
+        $portalUser = $this->createUser(
+            [
+                'userName' => 'w228b_portal',
+                'lastName' => 'Portal228b',
+                'emailAddress' => 'portal228b@example.com',
+                'portalsIds' => [$portal->getId()],
+            ],
+            [
+                Role::FIELD_DATA => [
+                    Meeting::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                ],
+            ],
+            true
+        );
+
+        $meeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => 'Secret Board Sync 228b',
+            'description' => 'INTERNAL_PORTAL_BLOCKED_228B',
+            'status' => Meeting::STATUS_PLANNED,
+            'dateStart' => '2030-09-01 10:00:00',
+            'dateEnd' => '2030-09-01 11:00:00',
+            'assignedUserId' => $admin->getId(),
+            'usersIds' => [$admin->getId(), $noReadUser->getId(), $fieldRestrictedUser->getId(), $portalUser->getId()],
+        ]);
+
+        $this->auth('w228b_admin');
+        $app = $this->createApplication();
+        $realFactory = $app->getInjectableFactory();
+
+        /** @var list<array{to: string, ics: string}> $sent */
+        $sent = [];
+        $emailSender = $this->createMock(EmailSender::class);
+        $emailSender->method('create')->willReturnCallback(function () use (&$sent): MailSender {
+            $capturedIcs = '';
+            $ms = $this->createMock(MailSender::class);
+            $ms->method('withoutInlineAttachments')->willReturnSelf();
+            $ms->method('withSmtpParams')->willReturnSelf();
+            $ms->method('withAttachments')->willReturnCallback(static function (array $containers) use (&$capturedIcs, $ms): MailSender {
+                foreach ($containers as $c) {
+                    if ($c instanceof AttachmentContainer) {
+                        $capturedIcs = (string) $c->attachment->get('contents');
+                    }
+                }
+
+                return $ms;
+            });
+            $ms->method('send')->willReturnCallback(static function (Email $email) use (&$sent, &$capturedIcs): void {
+                $sent[] = ['to' => (string) $email->get('to'), 'ics' => $capturedIcs];
+            });
+
+            return $ms;
+        });
+
+        /** @var Invitations $invitations */
+        $invitations = $realFactory->createWithBinding(
+            Invitations::class,
+            BindingContainerBuilder::create()->bindInstance(EmailSender::class, $emailSender)->build()
+        );
+
+        $noReadUser = $em->getRDBRepositoryByClass(User::class)->getById($noReadUser->getId());
+        $fieldRestrictedUser = $em->getRDBRepositoryByClass(User::class)->getById($fieldRestrictedUser->getId());
+        $portalUser = $em->getRDBRepositoryByClass(User::class)->getById($portalUser->getId());
+        $this->assertNotNull($noReadUser);
+        $this->assertNotNull($fieldRestrictedUser);
+        $this->assertNotNull($portalUser);
+
+        $invitations->sendInvitation($meeting, $noReadUser, Meeting::LINK_USERS);
+        $invitations->sendInvitation($meeting, $fieldRestrictedUser, Meeting::LINK_USERS);
+        $invitations->sendInvitation($meeting, $portalUser, Meeting::LINK_USERS);
+
+        // No UniqueId created for unreadable user; UniqueId for field-restricted user omits dateStart!
+        $allUids = [...$em->getRDBRepositoryByClass(UniqueId::class)->where(['targetId' => $meeting->getId()])->find()];
+        $uidByInvitee = [];
+        foreach ($allUids as $u) {
+            $uidByInvitee[(string) ($u->getData()->inviteeId ?? '')] = $u;
+        }
+        $this->assertArrayNotHasKey($noReadUser->getId(), $uidByInvitee, 'W228-01: Must NOT create UniqueId for unreadable User.');
+        $this->assertArrayHasKey($fieldRestrictedUser->getId(), $uidByInvitee);
+        $this->assertNull($uidByInvitee[$fieldRestrictedUser->getId()]->getData()->dateStart ?? null, 'W228-01: UniqueId must omit dateStart when read=no.');
+
+        // Portal user .ics must NOT contain internal description!
+        $portalIcs = null;
+        foreach ($sent as $row) {
+            if ($row['to'] === 'portal228b@example.com') {
+                $portalIcs = $row['ics'];
+            }
+        }
+        $this->assertNotNull($portalIcs);
+        $this->assertStringNotContainsString('INTERNAL_PORTAL_BLOCKED_228B', $portalIcs, 'W228-03: Portal User .ics must redact internal description.');
+
+        // Insert a stale pre-revocation UniqueId for $noReadUser and run real EventConfirmation!
+        $staleUid = $em->getRDBRepositoryByClass(UniqueId::class)->getNew();
+        $staleUid->setData([
+            'eventType' => Meeting::ENTITY_TYPE,
+            'eventId' => $meeting->getId(),
+            'inviteeId' => $noReadUser->getId(),
+            'inviteeType' => User::ENTITY_TYPE,
+            'link' => Meeting::LINK_USERS,
+            'dateStart' => '2030-09-01 10:00:00',
+        ]);
+        $staleUid->setTarget(LinkParent::fromEntity($meeting));
+        $staleUid->setTerminateAt(DateTimeField::fromString('2030-10-01 10:00:00'));
+        $em->saveEntity($staleUid);
+
+        $runEventConfirmation = function (string $uidToken) use ($realFactory): ActionRendererParams {
+            $captured = null;
+            $renderer = $this->createMock(ActionRenderer::class);
+            $renderer->method('write')->willReturnCallback(static function (Response $r, ActionRendererParams $p) use (&$captured): void {
+                $captured = $p;
+            });
+
+            /** @var EventConfirmation $entryPoint */
+            $entryPoint = $realFactory->createWithBinding(
+                EventConfirmation::class,
+                BindingContainerBuilder::create()->bindInstance(ActionRenderer::class, $renderer)->build()
+            );
+
+            $req = $this->createMock(Request::class);
+            $req->method('getQueryParam')->willReturnCallback(static fn (string $k): ?string => match ($k) {
+                'uid' => $uidToken,
+                'action' => 'accept',
+                default => null,
+            });
+            $entryPoint->run($req, new ResponseWrapper(new Psr7Response()));
+            $this->assertNotNull($captured);
+
+            return $captured;
+        };
+
+        $deniedParams = $runEventConfirmation($staleUid->getIdValue());
+        $this->assertSame('error404', $deniedParams->getAction(), 'Audit #1 / W228-01: Real DB EventConfirmation must return 404 when User cannot read Meeting.');
+        $this->assertNotSame(
+            Meeting::ATTENDEE_STATUS_ACCEPTED,
+            $em->getRelation($meeting, Meeting::LINK_USERS)->getColumn($noReadUser, 'status')
+        );
+
+        $fieldResParams = $runEventConfirmation($uidByInvitee[$fieldRestrictedUser->getId()]->getIdValue());
+        $this->assertSame('confirmEvent', $fieldResParams->getAction());
+        $fieldResData = $fieldResParams->getData();
+        $this->assertIsArray($fieldResData);
+        $this->assertNull($fieldResData['eventName'], 'W228-01: Real DB EventConfirmation must redact forbidden eventName.');
+        $this->assertNull($fieldResData['dateStart'], 'W228-01: Real DB EventConfirmation must redact forbidden dateStart.');
+        $this->assertNull($fieldResData['sentDateStart'], 'W228-01: Real DB EventConfirmation must redact forbidden sentDateStart.');
+        $this->assertSame(
+            Meeting::ATTENDEE_STATUS_ACCEPTED,
+            $em->getRelation($meeting, Meeting::LINK_USERS)->getColumn($fieldRestrictedUser, 'status')
+        );
+
+        // R1 #1: Deactivated internal & portal Users (who had Meeting read=all while active) MUST get 404
+        // from EventConfirmation (zero status mutation!) and MUST NOT receive new UniqueId tokens from Invitations!
+        $portalUser->set('isActive', false);
+        $em->saveEntity($portalUser);
+        $deactivatedPortal = $em->getRDBRepositoryByClass(User::class)->getById($portalUser->getId());
+        $this->assertNotNull($deactivatedPortal);
+
+        $deactivatedPortalUid = $uidByInvitee[$portalUser->getId()] ?? null;
+        $this->assertNotNull($deactivatedPortalUid);
+        $deactivatedParams = $runEventConfirmation($deactivatedPortalUid->getIdValue());
+        $this->assertSame('error404', $deactivatedParams->getAction(), 'R1 #1: Deactivated Portal User must get 404 from EventConfirmation.');
+        $this->assertNotSame(
+            Meeting::ATTENDEE_STATUS_ACCEPTED,
+            $em->getRelation($meeting, Meeting::LINK_USERS)->getColumn($deactivatedPortal, 'status')
+        );
+
+        $uidCountBeforeDeactivatedSend = $em->getRDBRepositoryByClass(UniqueId::class)
+            ->where(['targetId' => $meeting->getId()])
+            ->count();
+        $sent = [];
+        $invitations->sendInvitation($meeting, $deactivatedPortal, Meeting::LINK_USERS);
+        $this->assertSame(
+            $uidCountBeforeDeactivatedSend,
+            $em->getRDBRepositoryByClass(UniqueId::class)->where(['targetId' => $meeting->getId()])->count(),
+            'R1 #1: Invitations must NOT create a new UniqueId for a deactivated User.'
+        );
+        $this->assertStringNotContainsString('Secret Board Sync 228b', $sent[0]['ics'] ?? '', 'R1 #1: Deactivated User .ics must be redacted.');
+
+        // 2. Audit #2 & W228-05: Real DB existing User append-only teamsColumns + defaultTeamId (NO silent wipe!) + PutTeamUserPosition non-member rejection!
+        $teamA = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'TeamA228b', 'positionList' => ['Manager']]);
+        $teamB = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'TeamB228b', 'positionList' => ['Sales']]);
+
+        $userService = $app->getContainer()->getByClass(ServiceContainer::class)->get(User::ENTITY_TYPE);
+        $appendUser = $userService->create((object) [
+            'userName' => 'w228b_append_user',
+            'lastName' => 'AppendUser',
+            'teamsIds' => [$teamA->getId()],
+            'defaultTeamId' => $teamA->getId(),
+        ], CreateParams::create())->getEntity();
+
+        // Append teamB + set defaultTeamId=teamB on freshly fetched User (omitting teamsIds) through real
+        // FieldValidationManager (runs IsUserTeam before PositionsValid) + saveEntity -> MUST NOT wipe teamsColumns!
+        $fieldValidationManager = $realFactory->create(FieldValidationManager::class);
+        $freshAppendUser = $em->getRDBRepositoryByClass(User::class)->getById($appendUser->getId());
+        $this->assertNotNull($freshAppendUser);
+        $appendPayload = (object) [
+            'defaultTeamId' => $teamB->getId(),
+            'teamsColumns' => (object) [$teamB->getId() => (object) ['role' => 'Sales']],
+        ];
+        $freshAppendUser->setMultiple($appendPayload);
+        $fieldValidationManager->process($freshAppendUser, $appendPayload);
+        $this->assertFalse($freshAppendUser->has('teamsIds'), 'Audit #2: IsUserTeam must not mutate entity by loading teamsIds.');
+        $em->saveEntity($freshAppendUser);
+        $this->assertTrue($em->getRelation($teamB, 'users')->isRelated($appendUser), 'Audit #2: Append-only teamsColumns with defaultTeamId must link teamB without silent data loss.');
+        $this->assertSame('Sales', $em->getRelation($teamB, 'users')->getColumn($appendUser, 'role'));
+        $this->assertTrue($em->getRelation($teamA, 'users')->isRelated($appendUser));
+
+        // Append-only invalid role with defaultTeamId=teamA (existing DB team) -> IsUserTeam must NOT wipe teamsColumns so PositionsValid rejects it!
+        $freshInvalidUser = $em->getRDBRepositoryByClass(User::class)->getById($appendUser->getId());
+        $this->assertNotNull($freshInvalidUser);
+        $invalidAppendPayload = (object) [
+            'defaultTeamId' => $teamA->getId(),
+            'teamsColumns' => (object) [$teamB->getId() => (object) ['role' => 'InjectedCEO']],
+        ];
+        $freshInvalidUser->setMultiple($invalidAppendPayload);
+        $threwInvalidAppend = false;
+        try {
+            $fieldValidationManager->process($freshInvalidUser, $invalidAppendPayload);
+        } catch (ValidationError) {
+            $threwInvalidAppend = true;
+        }
+        $this->assertTrue($threwInvalidAppend, 'Audit #2: IsUserTeam must not wipe invalid teamsColumns before PositionsValid runs.');
+        $this->assertSame('Sales', $em->getRelation($teamB, 'users')->getColumn($appendUser, 'role'));
+
+        // W228-05: PutTeamUserPosition rejects non-member user with BadRequest!
+        $nonMemberUser = $userService->create((object) [
+            'userName' => 'w228b_nonmember',
+            'lastName' => 'NonMember',
+        ], CreateParams::create())->getEntity();
+        $putAction = $realFactory->create(PutTeamUserPosition::class);
+        $putReq = $this->createMock(Request::class);
+        $putReq->method('getRouteParam')->with('id')->willReturn($teamB->getId());
+        $putReq->method('getParsedBody')->willReturn((object) ['id' => $nonMemberUser->getId(), 'position' => 'Sales']);
+        $threwNonMember = false;
+        try {
+            $putAction->process($putReq);
+        } catch (BadRequest) {
+            $threwNonMember = true;
+        }
+        $this->assertTrue($threwNonMember, 'W228-05: PutTeamUserPosition must reject non-member user with BadRequest.');
+
+        // 3. W228-02 & R1 #2: Real DB Lead blank personName, middleName-only (default firstLast), AND PHP falsy '0'
+        //    falling back to accountName when Lead.accountName read=no!
+        $lead = $em->createEntity(Lead::ENTITY_TYPE, [
+            'accountName' => 'SecretLeadCorp228b',
+            'emailAddress' => 'lead228b@example.com',
+        ]);
+        $leadMiddle = $em->createEntity(Lead::ENTITY_TYPE, [
+            'middleName' => 'M',
+            'accountName' => 'SecretMiddleCorp228b',
+            'emailAddress' => 'leadmid228b@example.com',
+        ]);
+        $leadZero = $em->createEntity(Lead::ENTITY_TYPE, [
+            'firstName' => '0',
+            'accountName' => 'SecretZeroCorp228b',
+            'emailAddress' => 'leadzero228b@example.com',
+        ]);
+        $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'CaseLead228b',
+            'leadId' => $lead->getId(),
+        ]);
+        $caseMid = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'CaseLeadMid228b',
+            'leadId' => $leadMiddle->getId(),
+        ]);
+        $caseZero = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'CaseLeadZero228b',
+            'leadId' => $leadZero->getId(),
+        ]);
+
+        $this->createUser('w228b_lead_no_accname', [
+            Role::FIELD_DATA => [
+                Email::ENTITY_TYPE => ['create' => Table::LEVEL_YES, 'read' => Table::LEVEL_ALL],
+                CaseObj::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                Lead::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                Lead::ENTITY_TYPE => [
+                    'accountName' => ['read' => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+        $this->auth('w228b_lead_no_accname');
+        $appLead = $this->createApplication();
+
+        foreach (
+            [
+                'blank' => [$case, 'lead228b@example.com'],
+                'middleName-only' => [$caseMid, 'leadmid228b@example.com'],
+                'zero-firstName' => [$caseZero, 'leadzero228b@example.com'],
+            ] as $label => [$targetCase, $expectedEmail]
+        ) {
+            $reqLeadCase = $this->createMock(Request::class);
+            $reqLeadCase->method('getRouteParam')->willReturnMap([['parentType', CaseObj::ENTITY_TYPE], ['id', $targetCase->getId()]]);
+            $respLead = $appLead->getInjectableFactory()->create(GetComposeAddressList::class)->process($reqLeadCase);
+            $listLead = json_decode($respLead->getBody());
+            $this->assertCount(1, $listLead, "GetComposeAddressList ({$label})");
+            $this->assertSame($expectedEmail, $listLead[0]->emailAddress);
+            $this->assertNull($listLead[0]->name, "W228-02 / R1 #2: GetComposeAddressList must redact Lead accountName fallback ({$label}).");
+
+            $caseLeadList = $appLead->getInjectableFactory()->create(CaseService::class)->getEmailAddressList($targetCase->getId());
+            $this->assertCount(1, $caseLeadList, "CaseService ({$label}) must resolve deferred-loaded Lead emailAddress.");
+            $this->assertSame($expectedEmail, $caseLeadList[0]->getValueMap()->emailAddress);
+            $this->assertNull($caseLeadList[0]->getValueMap()->name, "W228-02 / R1 #2: Case\\Service must redact Lead accountName fallback ({$label}).");
+        }
+
+        // 4. R2 #1: Real DB partial-select Lead & User MUST hydrate before fallback on very first getName()
+        //    (returning personName, NEVER accountName/userName), and clear('name') must survive partial load!
+        $namedLead = $em->createEntity(Lead::ENTITY_TYPE, [
+            'firstName' => 'Jane',
+            'lastName' => 'Doe228b',
+            'accountName' => 'Top Secret Holdings 228b',
+            'emailAddress' => 'jane228b@example.com',
+        ]);
+        /** @var ?Lead $partialLead */
+        $partialLead = $em->getRDBRepositoryByClass(Lead::class)
+            ->select(['id', 'status'])
+            ->where(['id' => $namedLead->getId()])
+            ->findOne();
+        $this->assertNotNull($partialLead);
+        $this->assertSame('Jane Doe228b', $partialLead->getName(), 'R2 #1: First getName() on partial-select Lead must return personName, not accountName.');
+
+        /** @var ?Lead $clearedPartialLead */
+        $clearedPartialLead = $em->getRDBRepositoryByClass(Lead::class)
+            ->select(['id', 'status'])
+            ->where(['id' => $namedLead->getId()])
+            ->findOne();
+        $this->assertNotNull($clearedPartialLead);
+        $clearedPartialLead->clear('name');
+        $this->assertSame('jane228b@example.com', $clearedPartialLead->getEmailAddress());
+        $this->assertFalse($clearedPartialLead->has('name'), 'R2 #1: clear(name) on partial-select Lead must survive lazy load.');
+        $this->assertNull($clearedPartialLead->getName());
+
+        $namedUser = $this->createUser([
+            'userName' => 'secret_user_228b',
+            'firstName' => 'Alice',
+            'lastName' => 'Smith228b',
+            'emailAddress' => 'alice228b@example.com',
+        ]);
+        /** @var ?User $partialUser */
+        $partialUser = $em->getRDBRepositoryByClass(User::class)
+            ->select(['id', 'emailAddress'])
+            ->where(['id' => $namedUser->getId()])
+            ->findOne();
+        $this->assertNotNull($partialUser);
+        $this->assertSame('Alice Smith228b', $partialUser->getName(), 'R2 #1: First getName() on partial-select User must return personName, not userName.');
+
+        // 5. R3 #1 & #2: Real DB partial-select Email subject edit survives lazy load; blank-name Lead with cleared accountName does not leak!
+        $emailRow = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Old Subject 228b',
+            'body' => 'Body Content 228b',
+            'status' => Email::STATUS_ARCHIVED,
+        ]);
+        /** @var ?Email $partialEmail */
+        $partialEmail = $em->getRDBRepositoryByClass(Email::class)
+            ->select(['id', 'name'])
+            ->where(['id' => $emailRow->getId()])
+            ->findOne();
+        $this->assertNotNull($partialEmail);
+        $partialEmail->set('subject', 'Edited Subject 228b');
+        $this->assertSame('Body Content 228b', $partialEmail->get('body'));
+        $this->assertSame('Edited Subject 228b', $partialEmail->get('name'), 'R3 #1: Partial-select Email subject edit must survive lazy load.');
+
+        /** @var ?Lead $partialBlankLead */
+        $partialBlankLead = $em->getRDBRepositoryByClass(Lead::class)
+            ->select(['id', 'emailAddress'])
+            ->where(['id' => $lead->getId()])
+            ->findOne();
+        $this->assertNotNull($partialBlankLead);
+        $partialBlankLead->clear('accountName');
+        $partialBlankLead->clear('lastName');
+        $this->assertSame('lead228b@example.com', $partialBlankLead->getName(), 'R3 #2: Cleared accountName on blank Lead must not leak via RDBLoader.');
+        $this->assertNull($partialBlankLead->getFetched('name'));
     }
 }

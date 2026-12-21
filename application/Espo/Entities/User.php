@@ -462,6 +462,14 @@ class User extends Person
 
     private function getNameInternal(): ?string
     {
+        if ($this->isAttributeCleared(Field::NAME)) {
+            return null;
+        }
+
+        if (!$this->isNew() && $this->isPartiallyLoaded() && !$this->hasInContainer(Field::NAME)) {
+            $this->ensureFullyLoaded();
+        }
+
         if (!$this->hasInContainer(Field::NAME) || !$this->getFromContainer(Field::NAME)) {
             if ($this->get('userName')) {
                 return $this->get('userName');
@@ -473,6 +481,14 @@ class User extends Person
 
     private function hasNameInternal(): bool
     {
+        if ($this->isAttributeCleared(Field::NAME)) {
+            return false;
+        }
+
+        if (!$this->isNew() && $this->isPartiallyLoaded() && !$this->hasInContainer(Field::NAME)) {
+            $this->ensureFullyLoaded();
+        }
+
         if ($this->hasInContainer(Field::NAME)) {
             return true;
         }

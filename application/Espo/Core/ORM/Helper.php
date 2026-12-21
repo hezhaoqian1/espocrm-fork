@@ -122,7 +122,11 @@ class Helper
                 return implode(' ', $arr);
 
             case self::FORMAT_FIRST_MIDDLE_LAST:
-                if (!$first && !$last && !$middle) {
+                if (
+                    ($first === null || $first === '') &&
+                    ($last === null || $last === '') &&
+                    ($middle === null || $middle === '')
+                ) {
                     return null;
                 }
 

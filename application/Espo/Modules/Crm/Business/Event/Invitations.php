@@ -34,6 +34,7 @@ use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\Table;
 use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\Di\LogAware;
 use Espo\Core\Di\MetadataAware;
 use Espo\Core\Field\DateTime as DateTimeField;
 use Espo\Core\Field\LinkParent;
@@ -46,6 +47,7 @@ use Espo\Core\Portal\Acl as PortalAcl;
 use Espo\Core\Portal\AclManager as PortalAclManager;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config\ApplicationConfig;
+use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
@@ -72,13 +74,14 @@ use DateTime;
  * Do not use. Use `Espo\Modules\Crm\Tools\Meeting\Invitation\Sender`.
  * @internal
  */
-class Invitations implements InjectableFactoryAware, MetadataAware
+class Invitations implements InjectableFactoryAware, MetadataAware, LogAware
 {
     private const TYPE_INVITATION = 'invitation';
     private const TYPE_CANCELLATION = 'cancellation';
 
     private ?InjectableFactory $injectableFactory = null;
     private ?Metadata $metadata = null;
+    private ?Log $log = null;
     private ?UserAclManagerProvider $userAclManagerProvider = null;
 
     /**
@@ -107,6 +110,11 @@ class Invitations implements InjectableFactoryAware, MetadataAware
         $this->metadata = $metadata;
     }
 
+    public function setLog(Log $log): void
+    {
+        $this->log = $log;
+    }
+
     /**
      * @throws SendingError
      */
@@ -133,8 +141,6 @@ class Invitations implements InjectableFactoryAware, MetadataAware
         string $type,
         ?string $emailAddress,
     ): void {
-
-        $uid = $type === self::TYPE_INVITATION ? $this->createUniqueId($entity, $invitee, $link) : null;
 
         /** @var ?string $emailAddress */
         $emailAddress ??= $invitee->get(Field::EMAIL_ADDRESS);
@@ -167,6 +173,15 @@ class Invitations implements InjectableFactoryAware, MetadataAware
         } else {
             $htmlizer = $this->htmlizerFactory->createNoAcl();
         }
+
+        $canReadDateStart = $canReadEvent && (
+            !$isUserInvitee ||
+            ($inviteeAcl !== null && $this->canReadEntityField($inviteeAcl, $entity->getEntityType(), 'dateStart'))
+        );
+
+        $uid = $type === self::TYPE_INVITATION && (!$isUserInvitee || $canReadEvent)
+            ? $this->createUniqueId($entity, $invitee, $link, $canReadDateStart)
+            : null;
 
         $renderEntity = $canReadEvent ? $entity : null;
         $data = $this->prepareData($entity, $uid, $invitee, $inviteeAcl, $canReadEvent);
@@ -236,8 +251,12 @@ class Invitations implements InjectableFactoryAware, MetadataAware
             ->send($email);
     }
 
-    private function createUniqueId(Entity $entity, Entity $invitee, string $link): UniqueId
-    {
+    private function createUniqueId(
+        Entity $entity,
+        Entity $invitee,
+        string $link,
+        bool $includeDateStart = true,
+    ): UniqueId {
         $uid = $this->entityManager->getRDBRepositoryByClass(UniqueId::class)->getNew();
 
         $uid->setData([
@@ -246,7 +265,7 @@ class Invitations implements InjectableFactoryAware, MetadataAware
             'inviteeId' => $invitee->getId(),
             'inviteeType' => $invitee->getEntityType(),
             'link' => $link,
-            'dateStart' => $entity->get('dateStart'),
+            'dateStart' => $includeDateStart ? $entity->get('dateStart') : null,
         ]);
 
         if ($entity->get('dateEnd')) {
@@ -281,12 +300,6 @@ class Invitations implements InjectableFactoryAware, MetadataAware
             Ics::METHOD_CANCEL :
             Ics::METHOD_REQUEST;
 
-        $uid = $entity->getId();
-
-        if ($entity instanceof Meeting || $entity instanceof Call) {
-            $uid = $entity->getUid() ?? $uid;
-        }
-
         $acl = $resolvedAcl;
         $isUserInvitee = $invitee instanceof User;
         $canReadEvent = $resolvedCanReadEvent ?? true;
@@ -294,6 +307,16 @@ class Invitations implements InjectableFactoryAware, MetadataAware
         if ($isUserInvitee && $resolvedCanReadEvent === null) {
             $acl = $this->createInviteeAcl($invitee);
             $canReadEvent = $acl !== null && $this->canReadEntityRecord($acl, $entity);
+        }
+
+        if ($canReadEvent) {
+            $uid = $entity->getId();
+
+            if ($entity instanceof Meeting || $entity instanceof Call) {
+                $uid = $entity->getUid() ?? $uid;
+            }
+        } else {
+            $uid = Util::generateId();
         }
 
         $entityType = $entity->getEntityType();
@@ -332,9 +355,14 @@ class Invitations implements InjectableFactoryAware, MetadataAware
                 }
             }
 
-            // Internal description is shown only to internal Users (matching body.tpl `{{#if isUser}}`)
-            // and must respect User field-level READ ACL.
-            if ($isUserInvitee && $acl !== null && $this->canReadEntityField($acl, $entityType, 'description')) {
+            // Internal description is shown only to internal non-Portal Users (matching body.tpl
+            // `{{#if isUser}}`) and must respect User field-level READ ACL.
+            if (
+                $isUserInvitee &&
+                !$invitee->isPortal() &&
+                $acl !== null &&
+                $this->canReadEntityField($acl, $entityType, 'description')
+            ) {
                 $description = $entity->get('description');
             }
 
@@ -502,11 +530,24 @@ class Invitations implements InjectableFactoryAware, MetadataAware
 
     private function createInviteeAcl(User $invitee): ?Acl
     {
+        if (
+            !$invitee->isFetched() ||
+            !$invitee->hasId() ||
+            !$invitee->has(User::FIELD_TYPE) ||
+            !$invitee->isActive()
+        ) {
+            return null;
+        }
+
         if ($this->userAclManagerProvider === null && $this->injectableFactory !== null) {
             $this->userAclManagerProvider = $this->injectableFactory->create(UserAclManagerProvider::class);
         }
 
         if ($this->userAclManagerProvider === null) {
+            $this->log?->warning(
+                'Invitations: InjectableFactory is not set; failing closed on User invitee ACL checks.'
+            );
+
             return null;
         }
 
@@ -601,21 +642,93 @@ class Invitations implements InjectableFactoryAware, MetadataAware
         }
 
         if ($entityType === User::ENTITY_TYPE) {
-            $first = $entity->get('firstName');
-            $last = $entity->get('lastName');
-            $firstBlank = !is_string($first) || trim($first) === '';
-            $lastBlank = !is_string($last) || trim($last) === '';
-
             if (
-                $firstBlank &&
-                $lastBlank &&
+                $this->isPersonNameUsingFallback($entity) &&
                 !$this->canReadEntityField($acl, User::ENTITY_TYPE, 'userName')
             ) {
                 return false;
             }
         }
 
+        if ($entityType === Lead::ENTITY_TYPE) {
+            if ($this->isPersonNameUsingFallback($entity)) {
+                if ($entity->get('accountName')) {
+                    return $this->canReadEntityField($acl, Lead::ENTITY_TYPE, 'accountName');
+                }
+
+                if ($entity->get(Field::EMAIL_ADDRESS)) {
+                    return $this->canReadEntityField($acl, Lead::ENTITY_TYPE, Field::EMAIL_ADDRESS);
+                }
+
+                if ($entity->get(Field::PHONE_NUMBER)) {
+                    return $this->canReadEntityField($acl, Lead::ENTITY_TYPE, Field::PHONE_NUMBER);
+                }
+            }
+        }
+
         return true;
+    }
+
+    /**
+     * Determines whether `User::getNameInternal()` / `Lead::getNameInternal()` falls back
+     * from `firstName`/`middleName`/`lastName` to secondary attributes (accounting for
+     * `personNameFormat` omitting `middleName` under `firstLast`/`lastFirst` and PHP falsy `'0'`).
+     */
+    private function isPersonNameUsingFallback(Entity $entity): bool
+    {
+        $first = $entity->get('firstName');
+        $middle = $entity->get('middleName');
+        $last = $entity->get('lastName');
+
+        $firstTrim = is_string($first) ? trim($first) : '';
+        $middleTrim = is_string($middle) ? trim($middle) : '';
+        $lastTrim = is_string($last) ? trim($last) : '';
+
+        $normalize = static fn (string $v): string => (string) preg_replace('/\s+/', ' ', trim($v));
+
+        $candidates = [
+            trim($firstTrim . ' ' . $lastTrim),
+            trim($lastTrim . ' ' . $firstTrim),
+            implode(' ', array_values(array_filter(
+                [$firstTrim, $middleTrim, $lastTrim],
+                static fn (string $v): bool => $v !== ''
+            ))),
+            implode(' ', array_values(array_filter(
+                [$lastTrim, $firstTrim, $middleTrim],
+                static fn (string $v): bool => $v !== ''
+            ))),
+        ];
+
+        if ($lastTrim !== '' && $firstTrim !== '') {
+            $candidates[] = $lastTrim . ', ' . $firstTrim;
+        }
+
+        if ($lastTrim !== '' && ($firstTrim !== '' || $middleTrim !== '')) {
+            $candidates[] = $lastTrim . ', ' . trim($firstTrim . ' ' . $middleTrim);
+        }
+
+        $allowed = array_values(array_filter(
+            array_map($normalize, $candidates),
+            static fn (string $v): bool => $v !== '' && $v !== '0'
+        ));
+
+        if ($allowed === []) {
+            return true;
+        }
+
+        $resolvedName = $entity->get(Field::NAME);
+
+        if (!is_string($resolvedName)) {
+            return true;
+        }
+
+        $normalizedResolved = $normalize($resolvedName);
+
+        if ($normalizedResolved === '' || $normalizedResolved === '0') {
+            return true;
+        }
+
+        return !in_array($normalizedResolved, $allowed, true);
     }
 
     /**
