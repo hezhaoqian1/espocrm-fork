@@ -1094,38 +1094,59 @@ function Clear-QaSingleWorkerNonDbEnv {
                 if ($null -eq $savedSrvTmpDir) { Remove-Item Env:TMPDIR -ErrorAction SilentlyContinue } else { $env:TMPDIR = $savedSrvTmpDir }
             }
 
-            $httpDeadline = [DateTime]::UtcNow.AddSeconds(10)
-            while ([DateTime]::UtcNow -lt $httpDeadline) {
-                if ($phpServerProc.get_HasExited()) {
-                    try { $null = $phpServerProc.WaitForExit(2000) } catch {}
-                    $errDetail = Protect-QaSecretText -Text (Get-QaLogTailSafe -Path $srvStderr -TailLines 80) -Secrets @($script:qaRedactionSecrets)
-                    throw "PHP smoke server exited early (code $($phpServerProc.ExitCode)): $errDetail"
+            $rootReadyWait = Wait-QaHttpRootReady -TimeoutSeconds 15 -PollIntervalMs 200 `
+                -IsProcessExited { return $phpServerProc.get_HasExited() } `
+                -ProbeScript {
+                    if (-not (Test-TcpPortOpen -HostName '127.0.0.1' -Port $HttpPort -TimeoutMs 250)) {
+                        return $null
+                    }
+                    $hReady = $null
+                    $cReady = $null
+                    $qReady = $null
+                    $rReady = $null
+                    try {
+                        $uReady = [System.Uri]::new("$siteUrl/")
+                        $hReady = [System.Net.Http.HttpClientHandler]::new()
+                        $hReady.AllowAutoRedirect = $false
+                        $hReady.UseCookies = $false
+                        if ($uReady.IsLoopback) { $hReady.UseProxy = $false }
+                        $cReady = [System.Net.Http.HttpClient]::new($hReady)
+                        $cReady.Timeout = [TimeSpan]::FromSeconds(5)
+                        $qReady = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $uReady)
+                        $rReady = $cReady.SendAsync($qReady).GetAwaiter().GetResult()
+                        $ctReady = if ($null -ne $rReady.Content -and $null -ne $rReady.Content.Headers.ContentType) {
+                            [string]$rReady.Content.Headers.ContentType.MediaType
+                        }
+                        else { '' }
+                        $bodyReady = $rReady.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                        return [PSCustomObject]@{
+                            StatusCode  = [int]$rReady.StatusCode
+                            ContentType = $ctReady
+                            Body        = $bodyReady
+                        }
+                    }
+                    finally {
+                        if ($null -ne $rReady) { $rReady.Dispose() }
+                        if ($null -ne $qReady) { $qReady.Dispose() }
+                        if ($null -ne $cReady) { $cReady.Dispose() }
+                        if ($null -ne $hReady) { $hReady.Dispose() }
+                    }
                 }
-                if (Test-TcpPortOpen -HostName '127.0.0.1' -Port $HttpPort -TimeoutMs 250) {
-                    break
-                }
-                Start-Sleep -Milliseconds 150
-            }
 
-            if (-not (Test-TcpPortOpen -HostName '127.0.0.1' -Port $HttpPort -TimeoutMs 400)) {
+            if ($rootReadyWait.ProcessExited) {
+                try { $null = $phpServerProc.WaitForExit(2000) } catch {}
+                $errDetail = Protect-QaSecretText -Text (Get-QaLogTailSafe -Path $srvStderr -TailLines 80) -Secrets @($script:qaRedactionSecrets)
+                throw "PHP smoke server exited early (code $($phpServerProc.ExitCode)): $errDetail"
+            }
+            if (-not $rootReadyWait.Ready) {
                 $timeoutErrDetail = Protect-QaSecretText -Text (Get-QaLogTailSafe -Path $srvStderr -TailLines 80) -Secrets @($script:qaRedactionSecrets)
                 $timeoutSuffix = if ([string]::IsNullOrWhiteSpace($timeoutErrDetail)) { '' } else { " Stderr tail: $timeoutErrDetail" }
-                throw "Timed out waiting for PHP built-in server on 127.0.0.1:$HttpPort.$timeoutSuffix"
+                throw "Timed out waiting for PHP built-in server on 127.0.0.1:$HttpPort ($($rootReadyWait.LastError)).$timeoutSuffix"
             }
 
             $probeRoot = Invoke-QaHttpProbe -Url "$siteUrl/" -ExpectedStatusCodes @(200) -Name 'root' -BodyValidator {
                 param($body, $ct)
-                if ([string]::IsNullOrWhiteSpace($body)) { return 'Empty HTML body on /.' }
-                if ($body -match '(?i)\b(Fatal error|Parse error|Uncaught\s+\w*Error|Uncaught\s+\w*Exception)\b') {
-                    return 'PHP fatal/error output detected in / response body.'
-                }
-                if ($body -notmatch '(?i)espo') {
-                    return 'EspoCRM HTML shell marker missing from / response body.'
-                }
-                if ($body -match '(?i)window\.location\.href\s*=\s*[''"]install/') {
-                    return 'Root / redirected to installer instead of installed EspoCRM app.'
-                }
-                return ''
+                return (Test-QaRootHtmlReadyBody -Body $body -ContentType $ct)
             }
             $httpProbes.Add($probeRoot)
             Write-QaLog "HTTP probe GET / -> $($probeRoot.statusCode) (expected 200$(if (-not [string]::IsNullOrWhiteSpace($probeRoot.bodyError)) { "; BODY ERROR: $($probeRoot.bodyError)" }))" $(if ($probeRoot.ok) { 'Green' } else { 'Red' })

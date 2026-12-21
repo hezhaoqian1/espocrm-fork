@@ -289,14 +289,30 @@ function Get-QaSafeBodySnippet {
 
 function Test-QaHttpSmokeRootReadyBody {
     param(
-        [AllowEmptyString()][AllowNull()][string]$Body = ''
+        [AllowEmptyString()][AllowNull()][string]$Body = '',
+        [AllowEmptyString()][AllowNull()][string]$ContentType = ''
     )
 
+    if (-not [string]::IsNullOrWhiteSpace($ContentType) -and ($ContentType -notmatch '(?i)(?:^|[\s;,])text/html(?:[\s;]|$)')) {
+        return "Unexpected Content-Type '$ContentType' on / (expected text/html)."
+    }
     if ([string]::IsNullOrWhiteSpace($Body)) {
         return 'Empty HTML body on /.'
     }
     if ($Body -match '(?i)\b(Fatal error|Parse error|Uncaught\s+\w*Error|Uncaught\s+\w*Exception)\b') {
         return 'PHP fatal/error output detected in / response body.'
+    }
+    if ($Body -match '(?i)\b(Warning|Notice|Deprecated)\s*:') {
+        return 'PHP Warning/Notice/Deprecated output detected in / response body.'
+    }
+    if ($Body -match '(?i)You need to configure your webserver') {
+        return 'Unconfigured webserver root index.php served on /.'
+    }
+    if ($Body -match '\{\{loaderParams\}\}') {
+        return 'Unrendered HTML template placeholder ({{loaderParams}}) detected in / response body.'
+    }
+    if ($Body -notmatch '(?i)(?:<!doctype\s+html|<html\b)') {
+        return 'HTML document shell (<!doctype html>/<html) missing from / response body.'
     }
     if ($Body -notmatch '(?i)espo') {
         return 'EspoCRM HTML shell marker missing from / response body.'
@@ -981,7 +997,7 @@ try {
             try {
                 $readyResp = Invoke-QaApiRequest -Method 'GET' -Url "$effectiveBaseUrl/" -TimeoutSeconds $probeTimeout
                 if ($readyResp.StatusCode -eq 200) {
-                    $readyBodyErr = Test-QaHttpSmokeRootReadyBody -Body $readyResp.Body
+                    $readyBodyErr = Test-QaHttpSmokeRootReadyBody -Body $readyResp.Body -ContentType $readyResp.ContentType
                     if ([string]::IsNullOrWhiteSpace($readyBodyErr)) {
                         $serverReady = $true
                         break

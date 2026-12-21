@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '131\s*项\s*`?T1\.\.T131`?') -and ($qaDoc36 -notmatch '130\s*项\s*`?T1\.\.T130`?') -and ($qaDoc36 -notmatch '129\s*项\s*`?T1\.\.T129`?') -and ($qaDoc36 -notmatch '128\s*项\s*`?T1\.\.T128`?') -and ($qaDoc36 -notmatch '127\s*项\s*`?T1\.\.T127`?') -and ($qaDoc36 -notmatch '126\s*项\s*`?T1\.\.T126`?') -and ($qaDoc36 -notmatch '125\s*项\s*`?T1\.\.T125`?') -and ($qaDoc36 -notmatch '124\s*项\s*`?T1\.\.T124`?') -and ($qaDoc36 -notmatch '123\s*项\s*`?T1\.\.T123`?') -and ($qaDoc36 -notmatch '122\s*项\s*`?T1\.\.T122`?') -and ($qaDoc36 -notmatch '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '132\s*项\s*`?T1\.\.T132`?') -and ($qaDoc36 -notmatch '131\s*项\s*`?T1\.\.T131`?') -and ($qaDoc36 -notmatch '130\s*项\s*`?T1\.\.T130`?') -and ($qaDoc36 -notmatch '129\s*项\s*`?T1\.\.T129`?') -and ($qaDoc36 -notmatch '128\s*项\s*`?T1\.\.T128`?') -and ($qaDoc36 -notmatch '127\s*项\s*`?T1\.\.T127`?') -and ($qaDoc36 -notmatch '126\s*项\s*`?T1\.\.T126`?') -and ($qaDoc36 -notmatch '125\s*项\s*`?T1\.\.T125`?') -and ($qaDoc36 -notmatch '124\s*项\s*`?T1\.\.T124`?') -and ($qaDoc36 -notmatch '123\s*项\s*`?T1\.\.T123`?') -and ($qaDoc36 -notmatch '122\s*项\s*`?T1\.\.T122`?') -and ($qaDoc36 -notmatch '121\s*项\s*`?T1\.\.T121`?') -and ($qaDoc36 -notmatch '120\s*项\s*`?T1\.\.T120`?') -and ($qaDoc36 -notmatch '119\s*项\s*`?T1\.\.T119`?') -and ($qaDoc36 -notmatch '118\s*项\s*`?T1\.\.T118`?') -and ($qaDoc36 -notmatch '117\s*项\s*`?T1\.\.T117`?') -and ($qaDoc36 -notmatch '116\s*项\s*`?T1\.\.T116`?') -and ($qaDoc36 -notmatch '115\s*项\s*`?T1\.\.T115`?') -and ($qaDoc36 -notmatch '114\s*项\s*`?T1\.\.T114`?') -and ($qaDoc36 -notmatch '113\s*项\s*`?T1\.\.T113`?') -and ($qaDoc36 -notmatch '112\s*项\s*`?T1\.\.T112`?') -and ($qaDoc36 -notmatch '111\s*项\s*`?T1\.\.T111`?') -and ($qaDoc36 -notmatch '110\s*项\s*`?T1\.\.T110`?') -and ($qaDoc36 -notmatch '109\s*项\s*`?T1\.\.T109`?') -and ($qaDoc36 -notmatch '108\s*项\s*`?T1\.\.T108`?') -and ($qaDoc36 -notmatch '107\s*项\s*`?T1\.\.T107`?') -and ($qaDoc36 -notmatch '106\s*项\s*`?T1\.\.T106`?') -and ($qaDoc36 -notmatch '105\s*项\s*`?T1\.\.T105`?') -and ($qaDoc36 -notmatch '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -17621,13 +17621,13 @@ echo json_encode(['r1' => $r1, 'r2' => $r2, 'r3' => $r3]);
         # Docs parity: 65 core classes, 56 runtime funcs, 17 GD funcs, 74 harness checks, 9228e62cf2 DEV_ENV sync
         $qaDoc74 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc74 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs74Ok = ($qaDoc74 -match '(?:7[4-9]|[8-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:7[4-9]|[8-9][0-9]|1[0-9]{2})`?') -and ($qaDoc74 -notmatch '73\s*项\s*`?T1\.\.T73`?') `
-            -and ($qaDoc74 -match '(?:6[5-9]|[7-9][0-9]|1[0-9]{2})\s*项') -and ($qaDoc74 -notmatch '45\s*项') `
-            -and ($qaDoc74 -match '(?:5[6-9]|[6-9][0-9]|1[0-9]{2})\s*项') -and ($qaDoc74 -notmatch '42\s*项') `
+        $docs74Ok = ($qaDoc74 -match '(?:7[4-9]|[8-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:7[4-9]|[8-9][0-9]|1[0-9]{2})`?') -and ($qaDoc74 -notmatch '(?<!\d)73\s*项\s*`?T1\.\.T73`?') `
+            -and ($qaDoc74 -match '(?:6[5-9]|[7-9][0-9]|1[0-9]{2})\s*项') -and ($qaDoc74 -notmatch '(?<!\d)45\s*项') `
+            -and ($qaDoc74 -match '(?:5[6-9]|[6-9][0-9]|[1-9][0-9]{2})\s*项') -and ($qaDoc74 -notmatch '(?<!\d)42\s*项') `
             -and ($qaDoc74 -match '\bDOMElement\b') -and ($qaDoc74 -match '\bReflectionParameter\b') `
             -and ($qaDoc74 -match '\bexif_read_data\b') -and ($qaDoc74 -match '\bpreg_split\b') -and ($qaDoc74 -match '\bctype_digit\b') `
-            -and ($winDoc74 -match '(?:6[5-9]|[7-9][0-9]|1[0-9]{2})\s*项核心类') -and ($winDoc74 -notmatch '45\s*项核心类') `
-            -and ($winDoc74 -match '(?:5[6-9]|[6-9][0-9]|1[0-9]{2})\s*项') -and ($winDoc74 -notmatch '42\s*项') `
+            -and ($winDoc74 -match '(?:6[5-9]|[7-9][0-9]|1[0-9]{2})\s*项核心类') -and ($winDoc74 -notmatch '(?<!\d)45\s*项核心类') `
+            -and ($winDoc74 -match '(?:5[6-9]|[6-9][0-9]|[1-9][0-9]{2})\s*项') -and ($winDoc74 -notmatch '(?<!\d)42\s*项') `
             -and ($winDoc74 -match '\bDOMElement\b') -and ($winDoc74 -match '\bReflectionParameter\b') `
             -and ($winDoc74 -match '\bexif_read_data\b') -and ($winDoc74 -match '\bpreg_split\b') -and ($winDoc74 -match '\bctype_digit\b') `
             -and ($winDoc74 -match '9228e62cf2') -and ($winDoc74 -match '203c4d6ed7') -and ($winDoc74 -match 'hasLoadedFetchedAttribute')
@@ -33881,7 +33881,7 @@ echo json_encode(['caseA' => $caseA, 'caseB' => $caseB]);
             }
         }
         $testerSrc127 = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'tests\integration\Core\Tester.php'), [System.Text.Encoding]::UTF8)
-        $fallthroughMatch127 = [regex]::Match($testerSrc127, '(?s)Snapshot restoration failed[^\r\n]*\r?\n\s*\}\s*(?<after>.*?)\$this->reset\(\$fileManager')
+        $fallthroughMatch127 = [regex]::Match($testerSrc127, '(?s)restoreCleanSnapshot\([^\r\n]*\).*?return;\s*\}\s*[^\r\n]*\r?\n\s*\}\s*(?<after>.*?)\$this->reset\(\$fileManager')
         if (-not $fallthroughMatch127.Success) {
             $q96t01Fail.Add('install-fallthrough-region-missing')
         }
@@ -35763,6 +35763,501 @@ echo json_encode(['bad' => $bad], JSON_THROW_ON_ERROR);
 }
 catch {
     Add-HarnessTestResult -Id 'T131-AUDIT-10001' -Name 'AUDIT-10001 Q100-01..07 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T132-AUDIT-10101:
+#   Q101T-01: Save-QaFailureArtifacts fail-closed on $null Get-Item, fallback FileStream copy catch cleanup & RO|H|S re-applied oversized catch test.
+#   Q101T-02: Sync-QaReproOverlayDir behavioral entry-level confinement (traversal rejection) & real ReadOnly|Hidden|System parent leaf clearing.
+#   Q101T-03: Test-QaRootHtmlReadyBody / Test-QaHttpSmokeRootReadyBody strict HTML/Content-Type/index.php/Warning/placeholder checks + Wait-QaHttpRootReady retry helper (Q101-03 + Q101-07).
+#   Q101T-04: Resolve-QaMariaDbFailureDiagLogs live-open Windows NTFS FileStream.Length probe on mid-run -stderr.log.
+#   Q101T-05: Behavioral Tester::install() fallthrough Registry::$isCleanAndReady/$cleanSnapshot reset (replacing brittle comment-grep).
+#   Q101T-06: check-env.php +14 core runtime functions (245 total) & docs/QA.md + docs/WINDOWS.md 245/132 + DEV_ENV 3cc8f29ff8 (#227c) sync.
+try {
+    $t132Dir = Join-Path $defaults.TmpRoot ("qa-harness-t132-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t132Dir -Force | Out-Null
+    try {
+        $commonPath132 = Join-Path $PSScriptRoot 'common.ps1'
+        $vrPath132     = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $hsPath132     = Join-Path $PSScriptRoot 'http-smoke.ps1'
+        $rrPath132     = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $cePath132     = Join-Path $PSScriptRoot 'check-env.php'
+
+        # Q101T-01: Save-QaFailureArtifacts fail-closed ($null Get-Item, fallback copy catch cleanup, RO|H|S re-applied before oversized throw)
+        $q101t01Fail = [System.Collections.Generic.List[string]]::new()
+        $artRoot132 = Join-Path $t132Dir 'art132'
+        $srcNull132 = Join-Path $t132Dir 'null-item.log'
+        $srcOver132 = Join-Path $t132Dir 'ro-over-132.log'
+        $srcFall132 = Join-Path $t132Dir 'fallback-err.log'
+        [System.IO.File]::WriteAllText($srcNull132, "Authorization: Bearer NullItemSec132`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($srcOver132, ("X" * 160) + "`ntoken=OverRoSec132`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($srcFall132, "password=FallbackSec132`n", [System.Text.UTF8Encoding]::new($false))
+
+        # (a) $null Get-Item during redaction MUST fail-closed (delete unredacted copy, exclude from manifest, emit warning)
+        $sbNullGi132 = {
+            param([string]$CommonIn, [string]$RepoIn, [string]$ArtIn, [string]$SrcIn)
+            . $CommonIn
+            function Get-Item {
+                param([string]$LiteralPath, [switch]$Force, [string]$ErrorAction)
+                if ($LiteralPath -like '*null-item.log' -and $LiteralPath -like '*art132*') {
+                    return $null
+                }
+                return Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath -Force:$Force -ErrorAction SilentlyContinue
+            }
+            $saved = Save-QaFailureArtifacts -RepoRoot $RepoIn -ArtifactsRoot $ArtIn -RunId 't132-nullgi' -ExtraFiles @($SrcIn) -RedactSecrets @('NullItemSec132')
+            $dest = Join-Path $saved 'null-item.log'
+            $manifest = Get-Content -LiteralPath (Join-Path $saved 'manifest.json') -Raw | ConvertFrom-Json
+            return [PSCustomObject]@{
+                Surv = (Test-Path -LiteralPath $dest -PathType Leaf)
+                Coll = @($manifest.collected)
+                Warn = @($manifest.warnings)
+            }
+        }
+        $rNullGi = & $sbNullGi132 $commonPath132 $repoRoot $artRoot132 $srcNull132
+        if ([bool]$rNullGi.Surv) { $q101t01Fail.Add('null-getitem-left-unredacted-file') }
+        if (@($rNullGi.Coll | Where-Object { $_ -like '*null-item.log' }).Count -gt 0) { $q101t01Fail.Add('null-getitem-added-to-collected') }
+        if (@($rNullGi.Warn).Count -eq 0) { $q101t01Fail.Add('null-getitem-no-warning') }
+
+        # (b) Oversized artifact where RO|H|S attributes are re-applied onto destination right before redaction throws
+        $sbRoOver132 = {
+            param([string]$CommonIn, [string]$RepoIn, [string]$ArtIn, [string]$SrcIn)
+            . $CommonIn
+            $script:roOverDest132 = $null
+            function Protect-QaSecretText {
+                param([string]$Text, [string[]]$Secrets, [string]$Replacement = '<REDACTED>')
+                if ($Text -like '*OverRoSec132*') {
+                    $cands = @(Get-ChildItem -LiteralPath $ArtIn -Recurse -File -Force -Filter 'ro-over-132.log' -ErrorAction SilentlyContinue)
+                    foreach ($c in $cands) {
+                        $script:roOverDest132 = $c.FullName
+                        [System.IO.File]::SetAttributes($c.FullName, ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System))
+                    }
+                    throw 'Simulated oversized redaction failure with RO|H|S dest'
+                }
+                return $Text
+            }
+            $saved = Save-QaFailureArtifacts -RepoRoot $RepoIn -ArtifactsRoot $ArtIn -RunId 't132-roover' -ExtraFiles @($SrcIn) -RedactSecrets @('OverRoSec132') -MaxRedactBytes 64
+            $dest = Join-Path $saved 'ro-over-132.log'
+            $manifest = Get-Content -LiteralPath (Join-Path $saved 'manifest.json') -Raw | ConvertFrom-Json
+            return [PSCustomObject]@{
+                HadDest = ($null -ne $script:roOverDest132)
+                Surv    = (Test-Path -LiteralPath $dest -PathType Leaf)
+                Coll    = @($manifest.collected)
+            }
+        }
+        $rRoOver = & $sbRoOver132 $commonPath132 $repoRoot $artRoot132 $srcOver132
+        if (-not [bool]$rRoOver.HadDest) { $q101t01Fail.Add('ro-over-mock-did-not-trigger') }
+        if ([bool]$rRoOver.Surv) { $q101t01Fail.Add('ro-over-catch-failed-to-delete-rohs-dest') }
+        if (@($rRoOver.Coll | Where-Object { $_ -like '*ro-over-132.log' }).Count -gt 0) { $q101t01Fail.Add('ro-over-added-to-collected') }
+
+        # (c) Behavioral fallback copy test: lock source so Copy-Item fails, enter open-handle FileStream fallback,
+        #     re-apply RO|H|S onto destination + force post-copy throw, and verify fallback catch deletes unredacted partial file.
+        $sbFallCopy132 = {
+            param([string]$CommonIn, [string]$RepoIn, [string]$ArtIn, [string]$SrcIn)
+            . $CommonIn
+            function Copy-Item {
+                param([string]$LiteralPath, [string]$Destination, [switch]$Force)
+                if ($LiteralPath -eq $SrcIn) {
+                    # Leave a ReadOnly|Hidden|System partial stub at $Destination to also prove fallback clears attrs before File::Create
+                    [System.IO.File]::WriteAllText($Destination, "partial-stub-132`n", [System.Text.UTF8Encoding]::new($false))
+                    [System.IO.File]::SetAttributes($Destination, ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System))
+                    throw 'Simulated Copy-Item lock to trigger FileStream fallback'
+                }
+                return Microsoft.PowerShell.Management\Copy-Item -LiteralPath $LiteralPath -Destination $Destination -Force:$Force
+            }
+            $script:fallCopyRedactedCalled132 = $false
+            function Protect-QaSecretText {
+                param([string]$Text, [string[]]$Secrets, [string]$Replacement = '<REDACTED>')
+                if ($Text -like '*FallbackSec132*') {
+                    $script:fallCopyRedactedCalled132 = $true
+                    throw 'Simulated fallback post-copy failure'
+                }
+                return $Text
+            }
+            $saved = Save-QaFailureArtifacts -RepoRoot $RepoIn -ArtifactsRoot $ArtIn -RunId 't132-fallback' -ExtraFiles @($SrcIn) -RedactSecrets @('FallbackSec132')
+            $dest = Join-Path $saved 'fallback-err.log'
+            $manifest = Get-Content -LiteralPath (Join-Path $saved 'manifest.json') -Raw | ConvertFrom-Json
+            return [PSCustomObject]@{
+                HitFallback = $script:fallCopyRedactedCalled132
+                Surv        = (Test-Path -LiteralPath $dest -PathType Leaf)
+                Coll        = @($manifest.collected)
+            }
+        }
+        $rFallCopy = & $sbFallCopy132 $commonPath132 $repoRoot $artRoot132 $srcFall132
+        if (-not [bool]$rFallCopy.HitFallback) { $q101t01Fail.Add('fallback-copy-did-not-enter-filestream-path') }
+        if ([bool]$rFallCopy.Surv) { $q101t01Fail.Add('fallback-copy-left-unredacted-file') }
+        if (@($rFallCopy.Coll | Where-Object { $_ -like '*fallback-err.log' }).Count -gt 0) { $q101t01Fail.Add('fallback-copy-added-to-collected') }
+        $saveArtDef132 = Get-AstFunctionDefinition -ScriptPath $commonPath132 -FunctionName 'Save-QaFailureArtifacts'
+        if ($null -eq $saveArtDef132) {
+            $q101t01Fail.Add('missing-Save-QaFailureArtifacts')
+        }
+        else {
+            $saveArtTxt132 = $saveArtDef132.Extent.Text
+            if ($saveArtTxt132 -notmatch '(?s)Fallback for files currently held open.*?catch\s*\{[^}]*removeUnredactedFailClosed') {
+                $q101t01Fail.Add('fallback-copy-catch-missing-removeUnredactedFailClosed')
+            }
+        }
+        $q101t01Ok = ($q101t01Fail.Count -eq 0)
+
+        # Q101T-02: Sync-QaReproOverlayDir behavioral entry-level confinement & RO|H|S parent leaf clearing
+        $q101t02Fail = [System.Collections.Generic.List[string]]::new()
+        $vrAst132 = Parse-PowerShellAst -ScriptPath $vrPath132
+        $syncDef132 = $vrAst132.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Sync-QaReproOverlayDir' }, $true) | Select-Object -First 1
+        if ($null -eq $syncDef132) {
+            $q101t02Fail.Add('missing-Sync-QaReproOverlayDir')
+        }
+        else {
+            $syncRepo132 = Join-Path $t132Dir 'sync-repo'
+            $syncTgt132  = Join-Path $t132Dir 'sync-target'
+            $syncOut132  = Join-Path $t132Dir 'outside-sentinel.txt'
+            New-Item -ItemType Directory -Path (Join-Path $syncRepo132 'application\Espo'), $syncTgt132 -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $syncRepo132 'application\Espo\Keep132.php'), "<?php // head-keep-132`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText($syncOut132, "OUTSIDE_SENTINEL_132`n", [System.Text.UTF8Encoding]::new($false))
+            $prevN132a = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                & git -C $syncRepo132 init -q 2>&1 | Out-Null
+                & git -C $syncRepo132 config user.email 'qa@example.test' 2>&1 | Out-Null
+                & git -C $syncRepo132 config user.name 'QA' 2>&1 | Out-Null
+                & git -C $syncRepo132 add -A 2>&1 | Out-Null
+                & git -C $syncRepo132 commit -q -m 'init' 2>&1 | Out-Null
+                $headSha132 = (& git -C $syncRepo132 rev-parse HEAD).Trim()
+            }
+            finally {
+                $PSNativeCommandUseErrorActionPreference = $prevN132a
+            }
+            # Dirty tracked file so Sync-QaReproOverlayDir enters Pass 2 for application/Espo/Keep132.php
+            [System.IO.File]::WriteAllText((Join-Path $syncRepo132 'application\Espo\Keep132.php'), "<?php // dirty-132`n", [System.Text.UTF8Encoding]::new($false))
+            # (a) Obstructing RO|H|S parent leaf file at $syncTgt132\application\Espo
+            New-Item -ItemType Directory -Path (Join-Path $syncTgt132 'application') -Force | Out-Null
+            $obsParent132 = Join-Path $syncTgt132 'application\Espo'
+            [System.IO.File]::WriteAllText($obsParent132, 'obstructing-parent-leaf', [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::SetAttributes($obsParent132, ([System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System))
+
+            $sbSync132 = [scriptblock]::Create(@"
+param([string]`$CommonIn, [string]`$RepoIn, [string]`$TgtIn, [string]`$ShaIn)
+. `$CommonIn
+$($syncDef132.Extent.Text)
+`$rOk = Sync-QaReproOverlayDir -RepoRoot `$RepoIn -TargetDir `$TgtIn -RefSha `$ShaIn
+function Get-QaDirtyOverlayPaths {
+    param([string]`$RepoRoot)
+    return [PSCustomObject]@{ HasDirty = `$true; Paths = @('../outside-sentinel.txt') }
+}
+`$travThrew = `$false
+`$travMsg = ''
+try {
+    [void](Sync-QaReproOverlayDir -RepoRoot `$RepoIn -TargetDir `$TgtIn -RefSha `$ShaIn)
+}
+catch {
+    `$travThrew = `$true
+    `$travMsg = `$_.Exception.Message
+}
+return [PSCustomObject]@{ Restored = @(`$rOk.RestoredPaths); TravThrew = `$travThrew; TravMsg = `$travMsg }
+"@)
+            $rSync132 = & $sbSync132 $commonPath132 $syncRepo132 $syncTgt132 $headSha132
+            $restoredFile132 = Join-Path $syncTgt132 'application\Espo\Keep132.php'
+            if (-not (Test-Path -LiteralPath $restoredFile132 -PathType Leaf) -or ([System.IO.File]::ReadAllText($restoredFile132) -notmatch 'head-keep-132')) {
+                $q101t02Fail.Add('sync-failed-to-clear-rohs-parent-leaf')
+            }
+            if (-not [bool]$rSync132.TravThrew -or ([string]$rSync132.TravMsg -notmatch 'outside TargetDir')) {
+                $q101t02Fail.Add("sync-missing-entry-confinement-throw(threw=$($rSync132.TravThrew),msg=$($rSync132.TravMsg))")
+            }
+            if (-not (Test-Path -LiteralPath $syncOut132 -PathType Leaf) -or ([System.IO.File]::ReadAllText($syncOut132) -notmatch 'OUTSIDE_SENTINEL_132')) {
+                $q101t02Fail.Add('sync-traversal-corrupted-outside-sentinel')
+            }
+            if ($syncDef132.Extent.Text -notmatch 'Refusing to sync overlay path outside TargetDir' -or $syncDef132.Extent.Text -notmatch 'Test-Path -LiteralPath \$cursor -PathType Container') {
+                $q101t02Fail.Add('sync-missing-confinement-or-container-break')
+            }
+        }
+        $q101t02Ok = ($q101t02Fail.Count -eq 0)
+
+        # Q101T-03: Strict root HTML readiness body validator (common.ps1 + http-smoke.ps1) & Wait-QaHttpRootReady retry (Q101-03 + Q101-07)
+        $q101t03Fail = [System.Collections.Generic.List[string]]::new()
+        $commonReadyFn132 = Get-AstFunctionDefinition -ScriptPath $commonPath132 -FunctionName 'Test-QaRootHtmlReadyBody'
+        $commonWaitFn132  = Get-AstFunctionDefinition -ScriptPath $commonPath132 -FunctionName 'Wait-QaHttpRootReady'
+        $hsAst132 = Parse-PowerShellAst -ScriptPath $hsPath132
+        $hsReadyFn132 = $hsAst132.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-QaHttpSmokeRootReadyBody' }, $true) | Select-Object -First 1
+        if ($null -eq $commonReadyFn132) { $q101t03Fail.Add('missing-Test-QaRootHtmlReadyBody') }
+        if ($null -eq $commonWaitFn132)  { $q101t03Fail.Add('missing-Wait-QaHttpRootReady') }
+        if ($null -eq $hsReadyFn132)     { $q101t03Fail.Add('missing-Test-QaHttpSmokeRootReadyBody') }
+        if ($q101t03Fail.Count -eq 0) {
+            $misconfBody = '<!doctype html><html><head><link href="client/css/espo/hazyblue-vertical.css"></head><body><strong>You need to configure your webserver in order to being able to run EspoCRM.</strong></body></html>'
+            $warnBody    = '<!doctype html><html><body>Warning: include(D:\learn-data\espocrm-qa\bootstrap.php): Failed to open stream</body></html>'
+            $noticeBody  = '<!doctype html><html><body>Notice: Undefined variable in espocrm-qa</body></html>'
+            $rawTplBody  = '<!doctype html><html><head><title>EspoCRM</title></head><body><script>{{loaderParams}}</script></body></html>'
+            $noHtmlBody  = 'plain text mentioning EspoCRM without html shell'
+            $validHtml   = '<!doctype html><html><head><title>EspoCRM</title></head><body><div id="main"></div></body></html>'
+
+            $sbReady132 = [scriptblock]::Create(@"
+param([string]`$CommonIn)
+. `$CommonIn
+$($hsReadyFn132.Extent.Text)
+return [PSCustomObject]@{
+    cMisconf = (Test-QaRootHtmlReadyBody -Body '$($misconfBody.Replace("'","''"))' -ContentType 'text/html; charset=utf-8')
+    cWarn    = (Test-QaRootHtmlReadyBody -Body '$($warnBody.Replace("'","''"))' -ContentType 'text/html')
+    cNotice  = (Test-QaRootHtmlReadyBody -Body '$($noticeBody.Replace("'","''"))' -ContentType 'text/html')
+    cRawTpl  = (Test-QaRootHtmlReadyBody -Body '$($rawTplBody.Replace("'","''"))' -ContentType 'text/html')
+    cNoHtml  = (Test-QaRootHtmlReadyBody -Body '$($noHtmlBody.Replace("'","''"))' -ContentType 'text/html')
+    cBadCt   = (Test-QaRootHtmlReadyBody -Body '$($validHtml.Replace("'","''"))' -ContentType 'text/plain; charset=utf-8')
+    cValid   = (Test-QaRootHtmlReadyBody -Body '$($validHtml.Replace("'","''"))' -ContentType 'text/html; charset=utf-8')
+    hMisconf = (Test-QaHttpSmokeRootReadyBody -Body '$($misconfBody.Replace("'","''"))' -ContentType 'text/html')
+    hWarn    = (Test-QaHttpSmokeRootReadyBody -Body '$($warnBody.Replace("'","''"))' -ContentType 'text/html')
+    hRawTpl  = (Test-QaHttpSmokeRootReadyBody -Body '$($rawTplBody.Replace("'","''"))' -ContentType 'text/html')
+    hBadCt   = (Test-QaHttpSmokeRootReadyBody -Body '$($validHtml.Replace("'","''"))' -ContentType 'application/json')
+    hValid   = (Test-QaHttpSmokeRootReadyBody -Body '$($validHtml.Replace("'","''"))' -ContentType 'text/html')
+}
+"@)
+            $rReady = & $sbReady132 $commonPath132
+            foreach ($kRej in @('cMisconf','cWarn','cNotice','cRawTpl','cNoHtml','cBadCt','hMisconf','hWarn','hRawTpl','hBadCt')) {
+                if ([string]::IsNullOrWhiteSpace([string]$rReady.$kRej)) { $q101t03Fail.Add("accepted-invalid-$kRej") }
+            }
+            if (-not [string]::IsNullOrWhiteSpace([string]$rReady.cValid)) { $q101t03Fail.Add("rejected-valid-cValid:$($rReady.cValid)") }
+            if (-not [string]::IsNullOrWhiteSpace([string]$rReady.hValid)) { $q101t03Fail.Add("rejected-valid-hValid:$($rReady.hValid)") }
+
+            # Behavioral test of Wait-QaHttpRootReady: null (port closed) -> transient throw -> 503 -> 200 invalid body -> 200 valid HTML
+            $waitState132 = [PSCustomObject]@{ Count = 0 }
+            $waitRes132 = Wait-QaHttpRootReady -TimeoutSeconds 5 -PollIntervalMs 10 -ProbeScript {
+                $waitState132.Count++
+                if ($waitState132.Count -eq 1) { return $null }
+                if ($waitState132.Count -eq 2) { throw 'Simulated transient connection reset' }
+                if ($waitState132.Count -eq 3) { return [PSCustomObject]@{ StatusCode = 503; Body = 'Service Unavailable'; ContentType = 'text/plain' } }
+                if ($waitState132.Count -eq 4) { return [PSCustomObject]@{ StatusCode = 200; Body = '<!doctype html><html><body>Warning: php err in espocrm</body></html>'; ContentType = 'text/html' } }
+                return [PSCustomObject]@{ StatusCode = 200; Body = '<!doctype html><html><title>EspoCRM</title></html>'; ContentType = 'text/html; charset=utf-8' }
+            }
+            if (-not [bool]$waitRes132.Ready -or [int]$waitRes132.Attempts -ne 5) {
+                $q101t03Fail.Add("wait-retry-failed(ready=$($waitRes132.Ready),att=$($waitRes132.Attempts))")
+            }
+            # Early process exit must abort immediately with ProcessExited=$true
+            $waitExitRes132 = Wait-QaHttpRootReady -TimeoutSeconds 5 -PollIntervalMs 10 -IsProcessExited { return $true } -ProbeScript {
+                throw 'Should not probe when process already exited'
+            }
+            if ([bool]$waitExitRes132.Ready -or -not [bool]$waitExitRes132.ProcessExited -or [int]$waitExitRes132.Attempts -ne 0) {
+                $q101t03Fail.Add("wait-process-exit-guard-failed(ready=$($waitExitRes132.Ready),exited=$($waitExitRes132.ProcessExited),att=$($waitExitRes132.Attempts))")
+            }
+        }
+        $hsSrc132 = [System.IO.File]::ReadAllText($hsPath132, [System.Text.Encoding]::UTF8)
+        $rrSrc132 = [System.IO.File]::ReadAllText($rrPath132, [System.Text.Encoding]::UTF8)
+        if ($hsSrc132 -notmatch 'Test-QaHttpSmokeRootReadyBody\s+-Body\s+\$readyResp\.Body\s+-ContentType\s+\$readyResp\.ContentType') {
+            $q101t03Fail.Add('http-smoke-missing-ContentType-arg')
+        }
+        if ($rrSrc132 -notmatch 'Wait-QaHttpRootReady' -or $rrSrc132 -notmatch 'Test-QaRootHtmlReadyBody') {
+            $q101t03Fail.Add('run-regression-not-wired-to-Wait-QaHttpRootReady-and-Test-QaRootHtmlReadyBody')
+        }
+        $q101t03Ok = ($q101t03Fail.Count -eq 0)
+
+        # Q101T-04: Resolve-QaMariaDbFailureDiagLogs probes live-open NTFS -stderr.log via FileStream.Length
+        $q101t04Fail = [System.Collections.Generic.List[string]]::new()
+        $diagTmp132 = Join-Path $t132Dir 'diag132'
+        New-Item -ItemType Directory -Path $diagTmp132 -Force | Out-Null
+        $port132 = 3398
+        $err132 = Join-Path $diagTmp132 "espocrm-qa-mariadb-$port132-error.log"
+        $stderr132 = Join-Path $diagTmp132 "espocrm-qa-mariadb-$port132-stderr.log"
+        [System.IO.File]::WriteAllText($err132, "err-log-132`n", [System.Text.UTF8Encoding]::new($false))
+        $nowUtc132 = [DateTime]::UtcNow
+        $fakeHandle132 = [PSCustomObject]@{ ErrorLog = $err132 }
+        $openShare132 = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        # Open writer handle, write + flush non-empty bytes WITHOUT closing writer handle
+        $wFs132 = [System.IO.File]::Open($stderr132, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, $openShare132)
+        try {
+            $msgBytes132 = [System.Text.Encoding]::UTF8.GetBytes("InnoDB live open stderr assertion`n")
+            $wFs132.Write($msgBytes132, 0, $msgBytes132.Length)
+            $wFs132.Flush()
+            $resOpenNonEmpty = Resolve-QaMariaDbFailureDiagLogs -TmpRoot $diagTmp132 -DbPort $port132 -MariaDbHandle $fakeHandle132 -Attempted $true -AttemptedAtUtc $nowUtc132
+            if (@($resOpenNonEmpty.ExtraFiles) -notcontains $stderr132) {
+                $q101t04Fail.Add('open-nonempty-stderr-not-included')
+            }
+            # Deterministic simulation of Windows NTFS stale cached directory metadata (Get-Item reports Length=0 while open FileStream has >0 bytes)
+            $sbStaleLen132 = {
+                param([string]$CommonIn, [string]$TmpIn, [int]$PortIn, $HandleIn, [DateTime]$NowIn, [string]$StderrIn)
+                . $CommonIn
+                function Get-Item {
+                    param([string]$LiteralPath, [switch]$Force, [string]$ErrorAction)
+                    if ($LiteralPath -eq $StderrIn) {
+                        return [PSCustomObject]@{ Length = [int64]0; LastWriteTimeUtc = $NowIn }
+                    }
+                    return Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath -Force:$Force -ErrorAction SilentlyContinue
+                }
+                return Resolve-QaMariaDbFailureDiagLogs -TmpRoot $TmpIn -DbPort $PortIn -MariaDbHandle $HandleIn -Attempted $true -AttemptedAtUtc $NowIn
+            }
+            $resStaleNtfs = & $sbStaleLen132 $commonPath132 $diagTmp132 $port132 $fakeHandle132 $nowUtc132 $stderr132
+            if (@($resStaleNtfs.ExtraFiles) -notcontains $stderr132) {
+                $q101t04Fail.Add('stale-ntfs-len0-stderr-not-probed')
+            }
+        }
+        finally {
+            $wFs132.Dispose()
+        }
+        # Open 0-byte writer handle -> MUST still be excluded
+        $wFsZero132 = [System.IO.File]::Open($stderr132, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, $openShare132)
+        try {
+            $resOpenZero = Resolve-QaMariaDbFailureDiagLogs -TmpRoot $diagTmp132 -DbPort $port132 -MariaDbHandle $fakeHandle132 -Attempted $true -AttemptedAtUtc $nowUtc132
+            if (@($resOpenZero.ExtraFiles) -contains $stderr132) {
+                $q101t04Fail.Add('open-zero-byte-stderr-wrongly-included')
+            }
+        }
+        finally {
+            $wFsZero132.Dispose()
+        }
+        $diagDef132 = Get-AstFunctionDefinition -ScriptPath $commonPath132 -FunctionName 'Resolve-QaMariaDbFailureDiagLogs'
+        if ($null -eq $diagDef132 -or ($diagDef132.Extent.Text -notmatch '\[System\.IO\.File\]::Open')) {
+            $q101t04Fail.Add('diag-helper-missing-File-Open-eof-probe')
+        }
+        $q101t04Ok = ($q101t04Fail.Count -eq 0)
+
+        # Q101T-05: Behavioral Tester::install() fallthrough Registry reset (no brittle comment-grep)
+        $q101t05Fail = [System.Collections.Generic.List[string]]::new()
+        $testerBehPhp = Join-Path $t132Dir 'probe_tester_install132.php'
+        $repoFwd132 = $repoRoot.Replace('\', '/')
+        $tmpFwd132  = $t132Dir.Replace('\', '/')
+        [System.IO.File]::WriteAllText($testerBehPhp, @'
+<?php
+declare(strict_types=1);
+require '__REPO_FWD__/vendor/autoload.php';
+require '__REPO_FWD__/tests/integration/Core/Registry.php';
+require '__REPO_FWD__/tests/integration/Core/Tester.php';
+use tests\integration\Core\Registry;
+use tests\integration\Core\Tester;
+
+$rc = new \ReflectionClass(Tester::class);
+$installMethod = $rc->getMethod('install');
+$installMethod->setAccessible(true);
+$paramsProp = $rc->getProperty('params');
+$paramsProp->setAccessible(true);
+$installPathProp = $rc->getProperty('installPath');
+$installPathProp->setAccessible(true);
+$configPathProp = $rc->getProperty('configPath');
+$configPathProp->setAccessible(true);
+$buildPathProp = $rc->getProperty('buildPath');
+$buildPathProp->setAccessible(true);
+$packageJsonPathProp = $rc->getProperty('packageJsonPath');
+$packageJsonPathProp->setAccessible(true);
+
+// Build an isolated stub build dir under TmpRoot (works even on clean checkouts with no repo build/ dir or alternate CWD)
+$stubBuild = '__TMP_FWD__/stub-build/EspoCRM-10.1.4';
+@mkdir($stubBuild, 0777, true);
+file_put_contents($stubBuild . '/bootstrap.php', "<?php\n");
+$stubCfg = '__TMP_FWD__/stub-config.php';
+file_put_contents($stubCfg, "<?php return ['siteUrl' => 'http://127.0.0.1:8081'];\n");
+// Point installPath at a ReadOnly leaf file so is_writable($this->installPath) === false right after
+// install()'s fallthrough Registry reset (zero reset() side effects / zero PHP warnings).
+$obstructLeaf = '__TMP_FWD__/not-a-dir-leaf';
+file_put_contents($obstructLeaf, 'leaf');
+chmod($obstructLeaf, 0444);
+
+// Neutralize ambient TEST_DISABLE_CLEAN_SNAPSHOT so Tester.php:631-635 cannot clear Registry before fallthrough.
+putenv('TEST_DISABLE_CLEAN_SNAPSHOT=0');
+
+$t = $rc->newInstanceWithoutConstructor();
+$paramsProp->setValue($t, [
+    'fullReset' => false,
+]);
+$buildPathProp->setValue($t, '__TMP_FWD__/stub-build');
+$packageJsonPathProp->setValue($t, '__REPO_FWD__/package.json');
+$installPathProp->setValue($t, $obstructLeaf);
+$configPathProp->setValue($t, $stubCfg);
+
+// Pre-seed stale clean snapshot -> key mismatch + missing bootstrap.php triggers real fallthrough
+Registry::$isCleanAndReady = true;
+Registry::$cleanSnapshot = ['key' => 'stale-key-132', 'files' => []];
+$threw = false;
+$exMsg = '';
+try {
+    $installMethod->invoke($t);
+} catch (\Throwable $e) {
+    $threw = true;
+    $exMsg = $e->getMessage();
+} finally {
+    @chmod($obstructLeaf, 0666);
+}
+echo json_encode([
+    'threw' => $threw,
+    'exMsg' => $exMsg,
+    'isCleanAndReady' => Registry::$isCleanAndReady,
+    'cleanSnapshotNull' => (Registry::$cleanSnapshot === null),
+], JSON_THROW_ON_ERROR);
+'@.Replace('__REPO_FWD__', $repoFwd132).Replace('__TMP_FWD__', $tmpFwd132), [System.Text.UTF8Encoding]::new($false))
+        $prevN132b = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $outT132 = (& $toolchain.PhpBin -d display_errors=0 -d display_startup_errors=0 $testerBehPhp 2>&1) -join "`n"
+            $ecT132 = $LASTEXITCODE
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevN132b
+        }
+        $oT132 = try { $outT132.Trim() | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+        if ($ecT132 -ne 0 -or $null -eq $oT132 -or -not [bool]$oT132.threw -or ([string]$oT132.exMsg -notmatch 'is not writable') -or [bool]$oT132.isCleanAndReady -or -not [bool]$oT132.cleanSnapshotNull) {
+            $q101t05Fail.Add("tester-install-fallthrough-probe-failed(ec=$ecT132,out=$($outT132.Trim()))")
+        }
+        $harnessSrc132 = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'test-qa-harness.ps1'), [System.Text.Encoding]::UTF8)
+        if ($harnessSrc132 -match 'Snapshot restoration failed\[\^\\r\\n\]') {
+            $q101t05Fail.Add('t127-still-uses-brittle-comment-grep')
+        }
+        $q101t05Ok = ($q101t05Fail.Count -eq 0)
+
+        # Q101T-06: check-env.php +14 core runtime functions (245 total) & docs/QA.md + docs/WINDOWS.md 245/132 + DEV_ENV 3cc8f29ff8 sync
+        $q101t06Fail = [System.Collections.Generic.List[string]]::new()
+        $newFns132 = @('array_reduce', 'rawurlencode', 'base_convert', 'array_diff_key', 'number_format', 'nl2br', 'asort', 'fgets', 'touch', 'uksort', 'stat', 'phpversion', 'dechex', 'get_debug_type')
+        $prevN132c = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            foreach ($fn132 in $newFns132) {
+                $outFn132 = (& $toolchain.PhpBin -d display_errors=0 -d display_startup_errors=0 -d "disable_functions=$fn132" $cePath132 --json 2>&1) -join "`n"
+                $ecFn132 = $LASTEXITCODE
+                $jFn132 = try { $outFn132.Trim() | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+                $capChk132 = if ($null -ne $jFn132) { @($jFn132.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' }) | Select-Object -First 1 } else { $null }
+                if ($ecFn132 -ne 1 -or $null -eq $jFn132 -or [bool]$jFn132.ok -or $null -eq $capChk132 -or [string]$capChk132.status -ne 'FAIL' -or ([string]$capChk132.value -notmatch ([regex]::Escape($fn132)))) {
+                    $q101t06Fail.Add("disable-$fn132-not-caught(ec=$ecFn132)")
+                }
+            }
+            $outPass132 = (& $toolchain.PhpBin -d display_errors=0 -d display_startup_errors=0 $cePath132 --json 2>&1) -join "`n"
+            $ecPass132 = $LASTEXITCODE
+            $jPass132 = try { $outPass132.Trim() | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+            $capPass132 = if ($null -ne $jPass132) { @($jPass132.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' }) | Select-Object -First 1 } else { $null }
+            if ($ecPass132 -ne 0 -or $null -eq $jPass132 -or -not [bool]$jPass132.ok -or $null -eq $capPass132) {
+                $q101t06Fail.Add("baseline-check-env-failed(ec=$ecPass132)")
+            }
+            else {
+                foreach ($fn132 in $newFns132) {
+                    if ([string]$capPass132.value -notmatch ('(?<![A-Za-z0-9_])' + [regex]::Escape($fn132) + '(?![A-Za-z0-9_])')) {
+                        $q101t06Fail.Add("pass-value-missing-$fn132")
+                    }
+                    if ([string]$capPass132.required -notmatch ('(?<![A-Za-z0-9_])' + [regex]::Escape($fn132) + '(?![A-Za-z0-9_])')) {
+                        $q101t06Fail.Add("pass-required-missing-$fn132")
+                    }
+                }
+            }
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevN132c
+        }
+        $qaDoc132  = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'docs\QA.md'), [System.Text.Encoding]::UTF8)
+        $winDoc132 = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'docs\WINDOWS.md'), [System.Text.Encoding]::UTF8)
+        foreach ($tok132 in @('(?:24[5-9]|2[5-9][0-9]|[3-9][0-9]{2})\s*项', '\barray_reduce\b', '\brawurlencode\b', '\bget_debug_type\b', '\bphpversion\b')) {
+            if ($qaDoc132 -notmatch $tok132)  { $q101t06Fail.Add("qa-doc-missing-$tok132") }
+            if ($winDoc132 -notmatch $tok132) { $q101t06Fail.Add("win-doc-missing-$tok132") }
+        }
+        foreach ($wTok132 in @('3cc8f29ff8', 'b74bfb400f', '241\.17s', '273\.94s', '3,656/3,656', 'getJoinItemPart', 'withSearchParams', 'DefsData')) {
+            if ($winDoc132 -notmatch $wTok132) { $q101t06Fail.Add("win-doc-missing-$wTok132") }
+        }
+        if ($qaDoc132 -notmatch '(?:13[2-9]|1[4-9][0-9])\s*项\s*`?T1\.\.T(?:13[2-9]|1[4-9][0-9])`?') {
+            $q101t06Fail.Add('qa-doc-missing-132-count')
+        }
+        if ($qaDoc132 -match '231\s*项|131\s*项\s*`?T1\.\.T131`?') { $q101t06Fail.Add('qa-doc-stale-231-or-131') }
+        if ($winDoc132 -match '231\s*项') { $q101t06Fail.Add('win-doc-stale-231') }
+        $q101t06Ok = ($q101t06Fail.Count -eq 0)
+
+        $ok132 = $q101t01Ok -and $q101t02Ok -and $q101t03Ok -and $q101t04Ok -and $q101t05Ok -and $q101t06Ok
+        Add-HarnessTestResult `
+            -Id 'T132-AUDIT-10101' `
+            -Name 'AUDIT-10101 Q101-01..07 Save-QaFailureArtifacts Null-GetItem/Fallback-Cleanup/ROHS-Oversized, Sync-QaReproOverlayDir Confinement & ROHS Parent Clear, Strict Root HTML/Content-Type & Wait-QaHttpRootReady Retry, Live-Open MariaDB stderr Probe, Behavioral Tester::install() Fallthrough, check-env +14 Funcs (245) & DEV_ENV 3cc8f29ff8 Sync' `
+            -Passed $ok132 `
+            -Detail "q101t01=$q101t01Ok([$($q101t01Fail -join ';')]), q101t02=$q101t02Ok([$($q101t02Fail -join ';')]), q101t03=$q101t03Ok([$($q101t03Fail -join ';')]), q101t04=$q101t04Ok([$($q101t04Fail -join ';')]), q101t05=$q101t05Ok([$($q101t05Fail -join ';')]), q101t06=$q101t06Ok([$($q101t06Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t132Dir) { Remove-QaDirectorySafe -Path $t132Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T132-AUDIT-10101' -Name 'AUDIT-10101 Q101-01..07 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

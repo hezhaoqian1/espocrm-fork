@@ -697,6 +697,116 @@ function Invoke-QaComposer {
     }
 }
 
+function Test-QaRootHtmlReadyBody {
+    param(
+        [AllowEmptyString()][AllowNull()][string]$Body = '',
+        [AllowEmptyString()][AllowNull()][string]$ContentType = ''
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($ContentType) -and ($ContentType -notmatch '(?i)(?:^|[\s;,])text/html(?:[\s;]|$)')) {
+        return "Unexpected Content-Type '$ContentType' on / (expected text/html)."
+    }
+    if ([string]::IsNullOrWhiteSpace($Body)) {
+        return 'Empty HTML body on /.'
+    }
+    if ($Body -match '(?i)\b(Fatal error|Parse error|Uncaught\s+\w*Error|Uncaught\s+\w*Exception)\b') {
+        return 'PHP fatal/error output detected in / response body.'
+    }
+    if ($Body -match '(?i)\b(Warning|Notice|Deprecated)\s*:') {
+        return 'PHP Warning/Notice/Deprecated output detected in / response body.'
+    }
+    if ($Body -match '(?i)You need to configure your webserver') {
+        return 'Unconfigured webserver root index.php served on /.'
+    }
+    if ($Body -match '\{\{loaderParams\}\}') {
+        return 'Unrendered HTML template placeholder ({{loaderParams}}) detected in / response body.'
+    }
+    if ($Body -notmatch '(?i)(?:<!doctype\s+html|<html\b)') {
+        return 'HTML document shell (<!doctype html>/<html) missing from / response body.'
+    }
+    if ($Body -notmatch '(?i)espo') {
+        return 'EspoCRM HTML shell marker missing from / response body.'
+    }
+    if ($Body -match '(?i)window\.location\.href\s*=\s*[''"]install/') {
+        return 'Root / redirected to installer instead of installed EspoCRM app.'
+    }
+    return ''
+}
+
+function Wait-QaHttpRootReady {
+    param(
+        [Parameter(Mandatory = $true)][scriptblock]$ProbeScript,
+        [scriptblock]$IsProcessExited = $null,
+        [int]$TimeoutSeconds = 15,
+        [int]$PollIntervalMs = 200
+    )
+
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    $attempts = 0
+    $lastError = 'HTTP root readiness probe not yet attempted'
+    $lastResponse = $null
+
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ($null -ne $IsProcessExited -and [bool](& $IsProcessExited)) {
+            return [PSCustomObject]@{
+                Ready         = $false
+                ProcessExited = $true
+                Attempts      = $attempts
+                LastError     = 'HTTP server process exited prematurely'
+                LastResponse  = $lastResponse
+            }
+        }
+        $attempts++
+        try {
+            $resp = & $ProbeScript
+            $lastResponse = $resp
+            if ($null -ne $resp) {
+                $statusCode = if ($resp.PSObject.Properties['StatusCode']) { [int]$resp.StatusCode } elseif ($resp.PSObject.Properties['statusCode']) { [int]$resp.statusCode } else { 0 }
+                $respBody = if ($resp.PSObject.Properties['Body']) { [string]$resp.Body } else { '' }
+                $respCt = if ($resp.PSObject.Properties['ContentType']) { [string]$resp.ContentType } elseif ($resp.PSObject.Properties['contentType']) { [string]$resp.contentType } else { '' }
+                if ($statusCode -eq 200) {
+                    $bodyErr = Test-QaRootHtmlReadyBody -Body $respBody -ContentType $respCt
+                    if ([string]::IsNullOrWhiteSpace($bodyErr)) {
+                        return [PSCustomObject]@{
+                            Ready         = $true
+                            ProcessExited = $false
+                            Attempts      = $attempts
+                            LastError     = ''
+                            LastResponse  = $resp
+                        }
+                    }
+                    $lastError = "GET / returned HTTP 200 with invalid body: $bodyErr"
+                }
+                else {
+                    $lastError = "GET / returned HTTP $statusCode"
+                }
+            }
+            else {
+                $lastError = 'GET / probe returned null response'
+            }
+        }
+        catch {
+            $ex = $_.Exception
+            while ($null -ne $ex.InnerException -and $ex -is [System.Management.Automation.MethodInvocationException]) {
+                $ex = $ex.InnerException
+            }
+            $lastError = $ex.Message
+        }
+        if ([DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds ([Math]::Max(1, $PollIntervalMs))
+        }
+    }
+
+    $exitedAfterLoop = ($null -ne $IsProcessExited -and [bool](& $IsProcessExited))
+    return [PSCustomObject]@{
+        Ready         = $false
+        ProcessExited = $exitedAfterLoop
+        Attempts      = $attempts
+        LastError     = if ($exitedAfterLoop) { 'HTTP server process exited prematurely' } else { $lastError }
+        LastResponse  = $lastResponse
+    }
+}
+
 function Test-TcpPortOpen {
     param(
         [string]$HostName = '127.0.0.1',
@@ -1746,7 +1856,26 @@ function Resolve-QaMariaDbFailureDiagLogs {
         $midRunStderr = Join-Path $TmpRoot "espocrm-qa-mariadb-$DbPort-stderr.log"
         if (Test-Path -LiteralPath $midRunStderr -PathType Leaf) {
             $stderrItem = Get-Item -LiteralPath $midRunStderr -Force -ErrorAction SilentlyContinue
-            if ($null -ne $stderrItem -and $stderrItem.Length -gt 0 -and ($null -eq $cutoffUtc -or $stderrItem.LastWriteTimeUtc -ge $cutoffUtc)) {
+            $stderrFresh = ($null -eq $cutoffUtc -or ($null -ne $stderrItem -and $stderrItem.LastWriteTimeUtc -ge $cutoffUtc))
+            $stderrLen = if ($null -ne $stderrItem) { [int64]$stderrItem.Length } else { [int64]0 }
+            if ($stderrFresh -and $stderrLen -le 0) {
+                # Windows NTFS lazily reports cached WIN32_FIND_DATA.Length == 0 while mariadbd.exe keeps -stderr.log open;
+                # probe true EOF length via FileStream with ReadWrite|Delete sharing.
+                try {
+                    $stderrProbeShare = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+                    $stderrProbeFs = [System.IO.File]::Open($midRunStderr, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $stderrProbeShare)
+                    try {
+                        $stderrLen = [int64]$stderrProbeFs.Length
+                    }
+                    finally {
+                        $stderrProbeFs.Dispose()
+                    }
+                }
+                catch {
+                    $stderrLen = [int64]0
+                }
+            }
+            if ($stderrFresh -and $stderrLen -gt 0) {
                 $mariaExtraFiles.Add($midRunStderr)
             }
         }
@@ -3579,7 +3708,17 @@ function Save-QaFailureArtifacts {
             return $true
         }
         $fileInfo = Get-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
-        if ($null -eq $fileInfo -or $fileInfo.Length -le 0) {
+        if ($null -eq $fileInfo) {
+            $deletedNullInfo = & $removeUnredactedFailClosed $DestPath
+            if (-not $deletedNullInfo) {
+                $copyWarnings.Add("CRITICAL: failed to inspect artifact '$DestPath' (Get-Item returned null) and could not delete potentially unredacted file; excluded from manifest.")
+            }
+            else {
+                $copyWarnings.Add("Failed to inspect artifact '$DestPath' (Get-Item returned null); removed unredacted copy fail-closed.")
+            }
+            return $false
+        }
+        if ($fileInfo.Length -le 0) {
             return $true
         }
         if ($fileInfo.Length -gt $MaxRedactBytes) {
@@ -3854,6 +3993,9 @@ function Save-QaFailureArtifacts {
         catch {
             # Fallback for files currently held open for writing (e.g., live MariaDB error log).
             try {
+                if (Test-Path -LiteralPath $DestPath -PathType Leaf) {
+                    try { [System.IO.File]::SetAttributes($DestPath, [System.IO.FileAttributes]::Normal) } catch {}
+                }
                 $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
                 $inStream = [System.IO.File]::Open($SourcePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
                 try {
@@ -3876,7 +4018,15 @@ function Save-QaFailureArtifacts {
                 return
             }
             catch {
-                $copyWarnings.Add("Failed to copy '$SourcePath' -> '$RelativeLabel': $($_.Exception.Message)")
+                $copyErrMsg = $_.Exception.Message
+                if (Test-Path -LiteralPath $DestPath -PathType Leaf) {
+                    $cleanedPartial = & $removeUnredactedFailClosed $DestPath
+                    if (-not $cleanedPartial) {
+                        $copyWarnings.Add("CRITICAL: failed to copy '$SourcePath' -> '$RelativeLabel' ($copyErrMsg) and could not delete partial unredacted artifact '$DestPath'; excluded from manifest.")
+                        return
+                    }
+                }
+                $copyWarnings.Add("Failed to copy '$SourcePath' -> '$RelativeLabel': $copyErrMsg")
             }
         }
     }

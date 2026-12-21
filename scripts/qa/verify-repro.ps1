@@ -242,6 +242,16 @@ function Sync-QaReproOverlayDir {
         }
     }
 
+    # Entry-level TargetDir confinement check before any deletion or write in Pass 1 / Pass 2
+    $normTargetRoot = [System.IO.Path]::GetFullPath($TargetDir).TrimEnd('\', '/')
+    foreach ($checkRel in (@($nonBlobPaths) + @($blobPaths))) {
+        $candDest = Join-Path $TargetDir ($checkRel.Replace('/', '\'))
+        $normCand = [System.IO.Path]::GetFullPath($candDest).TrimEnd('\', '/')
+        if (-not $normCand.StartsWith($normTargetRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to sync overlay path outside TargetDir '$TargetDir': $checkRel"
+        }
+    }
+
     # Pass 1: Remove all non-blob dirty entries (incl. untracked files or dirty files colliding with HEAD tree dirs)
     foreach ($relPath in $nonBlobPaths) {
         $destFile = Join-Path $TargetDir ($relPath.Replace('/', '\'))
@@ -251,9 +261,12 @@ function Sync-QaReproOverlayDir {
     }
 
     # Pass 2: Restore all HEAD blobs (clearing any obstructing container at dest or obstructing leaf file along parent segments first)
-    $normTargetRoot = [System.IO.Path]::GetFullPath($TargetDir).TrimEnd('\', '/')
     foreach ($relPath in $blobPaths) {
         $destFile = Join-Path $TargetDir ($relPath.Replace('/', '\'))
+        $normDest = [System.IO.Path]::GetFullPath($destFile).TrimEnd('\', '/')
+        if (-not $normDest.StartsWith($normTargetRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to sync overlay path outside TargetDir '$TargetDir': $relPath"
+        }
         if (Test-Path -LiteralPath $destFile -PathType Container) {
             Remove-QaDirectorySafe -Path $destFile
         }
@@ -265,6 +278,9 @@ function Sync-QaReproOverlayDir {
                 -not [string]::Equals($cursor.TrimEnd('\', '/'), $normTargetRoot, [System.StringComparison]::OrdinalIgnoreCase) -and
                 $cursor.StartsWith($normTargetRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)
             ) {
+                if (Test-Path -LiteralPath $cursor -PathType Container) {
+                    break
+                }
                 if (Test-Path -LiteralPath $cursor -PathType Leaf) {
                     try {
                         $cAttrs = [System.IO.File]::GetAttributes($cursor)
