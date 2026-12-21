@@ -599,6 +599,7 @@ class Wave227cAuditClosureTest extends TestCase
                     'parentType' => ['type' => AttributeType::VARCHAR],
                     'relatedId' => ['type' => AttributeType::FOREIGN_ID],
                     'relatedType' => ['type' => AttributeType::VARCHAR],
+                    'createdById' => ['type' => AttributeType::FOREIGN_ID],
                 ],
                 'fields' => [
                     'id' => ['type' => AttributeType::ID],
@@ -610,6 +611,7 @@ class Wave227cAuditClosureTest extends TestCase
                     'parentType' => ['type' => AttributeType::VARCHAR],
                     'relatedId' => ['type' => AttributeType::FOREIGN_ID],
                     'relatedType' => ['type' => AttributeType::VARCHAR],
+                    'createdById' => ['type' => AttributeType::FOREIGN_ID],
                 ],
                 'relations' => [],
             ],
@@ -941,11 +943,15 @@ class Wave227cAuditClosureTest extends TestCase
         $this->assertStringContainsString("(attachments.field IS NULL OR attachments.field NOT IN ('body'))", $bodyOnlySql);
         $this->assertStringContainsString("(attachments.role IS NULL OR attachments.role <> 'Inline Attachment')", $bodyOnlySql);
 
-        // 1c. Positive BC controls: Document.file (BELONGS_TO, no forbidden fields) returns null;
+        // 1c. Positive BC controls: Document.file (BELONGS_TO) enforces parent/related/orphan ownership while
+        //     still allowing the Document's own related Attachment (relatedType='Document' AND relatedId=document.id);
         //     R2 #2: Note.attachments enforces `related` guard while preserving stream-parent (`relatedType = note.parent_type AND relatedId = note.parent_id`)!
-        $this->assertNull(
-            $provider->getJoinConditions('Document', 'file', $user),
-            'BC: Document.file with no forbidden fields must remain unrestricted.'
+        $docFileCond = $provider->getJoinConditions('Document', 'file', $user);
+        $this->assertNotNull($docFileCond, 'Wave #227d Finding #3: Document.file must enforce parent/related/orphan ownership.');
+        $qbDocFile = SelectBuilder::create()->from('Document')->select(['id'])->leftJoin('file', null, $docFileCond);
+        $this->assertStringContainsString(
+            "file.related_type = 'Document' AND file.related_id = document.id",
+            $mysql->composeSelect($qbDocFile->build())
         );
         $noteAttCond = $provider->getJoinConditions(Note::ENTITY_TYPE, 'attachments', $user);
         $this->assertNotNull($noteAttCond, 'R2 #2: Note.attachments must enforce related-entity guard.');

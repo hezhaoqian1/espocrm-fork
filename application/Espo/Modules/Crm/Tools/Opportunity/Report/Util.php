@@ -40,6 +40,8 @@ use Espo\ORM\Query\Part\WhereItem;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Type\AttributeType;
+use PDO;
+use Throwable;
 
 class Util
 {
@@ -340,6 +342,7 @@ class Util
         mixed $node,
         array &$aliases,
         ?EntityDefs $entityDefs,
+        ?string $enclosingFrom = null,
     ): void {
         if ($node instanceof Expression) {
             $this->collectReferencedAliases($node->getValue(), $aliases, $entityDefs);
@@ -348,13 +351,13 @@ class Util
         }
 
         if ($node instanceof WhereItem) {
-            $this->collectReferencedAliasesFromConditionMap($node->getRaw(), $aliases, $entityDefs);
+            $this->collectReferencedAliasesFromConditionMap($node->getRaw(), $aliases, $entityDefs, $enclosingFrom);
 
             return;
         }
 
         if ($node instanceof Select) {
-            $this->collectReferencedAliasesFromLateralSubQuery($node, $aliases);
+            $this->collectReferencedAliasesFromLateralSubQuery($node, $aliases, $enclosingFrom);
 
             return;
         }
@@ -368,7 +371,7 @@ class Util
                 if (is_string($value)) {
                     $this->collectReferencedAliases($value, $aliases, $entityDefs);
                 } else {
-                    $this->collectReferencedAliasesFromConditionMap($value, $aliases, $entityDefs);
+                    $this->collectReferencedAliasesFromConditionMap($value, $aliases, $entityDefs, $enclosingFrom);
                 }
 
                 continue;
@@ -377,17 +380,17 @@ class Util
             $upperKey = strtoupper($key);
 
             if ($upperKey === 'AND' || $upperKey === 'OR' || $upperKey === 'NOT') {
-                $this->collectReferencedAliasesFromConditionMap($value, $aliases, $entityDefs);
+                $this->collectReferencedAliasesFromConditionMap($value, $aliases, $entityDefs, $enclosingFrom);
 
                 continue;
             }
 
             if ($upperKey === 'EXISTS') {
                 if ($value instanceof Select) {
-                    $this->collectReferencedAliasesFromLateralSubQuery($value, $aliases);
+                    $this->collectReferencedAliasesFromLateralSubQuery($value, $aliases, $enclosingFrom);
                 } elseif (is_array($value)) {
-                    $subRaw = $this->extractRawSubQueryWithFallbackFrom($value, $entityDefs);
-                    $this->collectReferencedAliasesFromSubQueryRaw($subRaw, $aliases);
+                    $subRaw = $this->extractRawSubQueryWithFallbackFrom($value, $entityDefs, $enclosingFrom);
+                    $this->collectReferencedAliasesFromSubQueryRaw($subRaw, $aliases, $enclosingFrom);
                 }
 
                 continue;
@@ -400,15 +403,15 @@ class Util
             if ($value instanceof Expression) {
                 $this->collectReferencedAliases($value->getValue(), $aliases, $entityDefs);
             } elseif ($value instanceof Select) {
-                $this->collectReferencedAliasesFromLateralSubQuery($value, $aliases);
+                $this->collectReferencedAliasesFromLateralSubQuery($value, $aliases, $enclosingFrom);
             } elseif ($value instanceof WhereItem) {
-                $this->collectReferencedAliasesFromConditionMap($value->getRaw(), $aliases, $entityDefs);
+                $this->collectReferencedAliasesFromConditionMap($value->getRaw(), $aliases, $entityDefs, $enclosingFrom);
             } elseif (
                 is_array($value) &&
                 (str_ends_with($trimmedKey, '=s') || str_ends_with($trimmedKey, '!=s'))
             ) {
-                $subRaw = $this->extractRawSubQueryWithFallbackFrom($value, $entityDefs);
-                $this->collectReferencedAliasesFromSubQueryRaw($subRaw, $aliases);
+                $subRaw = $this->extractRawSubQueryWithFallbackFrom($value, $entityDefs, $enclosingFrom);
+                $this->collectReferencedAliasesFromSubQueryRaw($subRaw, $aliases, $enclosingFrom);
             } elseif (str_ends_with($trimmedKey, ':')) {
                 // Trailing colon denotes a column/expression RHS rather than a scalar SQL literal.
                 $this->collectReferencedAliases($value, $aliases, $entityDefs);
@@ -423,8 +426,11 @@ class Util
      * @param array<string|int, mixed> $value
      * @return array<string|int, mixed>
      */
-    private function extractRawSubQueryWithFallbackFrom(array $value, ?EntityDefs $entityDefs): array
-    {
+    private function extractRawSubQueryWithFallbackFrom(
+        array $value,
+        ?EntityDefs $entityDefs,
+        ?string $enclosingFrom = null,
+    ): array {
         $subRaw = !empty($value['selectParams']) && is_array($value['selectParams'])
             ? $value['selectParams']
             : $value;
@@ -432,7 +438,7 @@ class Util
         if (!isset($subRaw['from']) && !isset($subRaw['fromQuery'])) {
             $fallbackFrom = is_string($value['entityType'] ?? null) && $value['entityType'] !== ''
                 ? $value['entityType']
-                : $entityDefs?->getName();
+                : ($entityDefs?->getName() ?? $enclosingFrom);
 
             if ($fallbackFrom !== null && $fallbackFrom !== '') {
                 $subRaw['from'] = $fallbackFrom;
@@ -445,21 +451,30 @@ class Util
     /**
      * @param array<string, true> $aliases
      */
-    private function collectReferencedAliasesFromLateralSubQuery(Select $subQuery, array &$aliases): void
-    {
-        $this->collectReferencedAliasesFromSubQueryRaw($subQuery->getRaw(), $aliases);
+    private function collectReferencedAliasesFromLateralSubQuery(
+        Select $subQuery,
+        array &$aliases,
+        ?string $parentFrom = null,
+    ): void {
+        $this->collectReferencedAliasesFromSubQueryRaw($subQuery->getRaw(), $aliases, $parentFrom);
     }
 
     /**
      * @param array<string|int, mixed> $subRaw
      * @param array<string, true> $aliases
      */
-    private function collectReferencedAliasesFromSubQueryRaw(array $subRaw, array &$aliases): void
-    {
+    private function collectReferencedAliasesFromSubQueryRaw(
+        array $subRaw,
+        array &$aliases,
+        ?string $parentFrom = null,
+    ): void {
         /** @var array<string, true> $localAliases */
         $localAliases = [];
 
         $fromAlias = $subRaw['fromAlias'] ?? null;
+        $subFrom = is_string($subRaw['from'] ?? null) && $subRaw['from'] !== ''
+            ? $subRaw['from']
+            : $parentFrom;
 
         if (is_string($fromAlias) && $fromAlias !== '') {
             $localAliases[$fromAlias] = true;
@@ -494,11 +509,11 @@ class Util
         }
 
         if (array_key_exists('whereClause', $subRaw)) {
-            $this->collectReferencedAliasesFromConditionMap($subRaw['whereClause'], $subRefs, null);
+            $this->collectReferencedAliasesFromConditionMap($subRaw['whereClause'], $subRefs, null, $subFrom);
         }
 
         if (array_key_exists('havingClause', $subRaw)) {
-            $this->collectReferencedAliasesFromConditionMap($subRaw['havingClause'], $subRefs, null);
+            $this->collectReferencedAliasesFromConditionMap($subRaw['havingClause'], $subRefs, null, $subFrom);
         }
 
         if (array_key_exists('groupBy', $subRaw)) {
@@ -511,17 +526,17 @@ class Util
 
         foreach ($subJoins as $subJoin) {
             if (is_array($subJoin) && ($subJoin[0] ?? null) instanceof Select && !empty($subJoin[3]['isLateral'])) {
-                $this->collectReferencedAliasesFromLateralSubQuery($subJoin[0], $subRefs);
+                $this->collectReferencedAliasesFromLateralSubQuery($subJoin[0], $subRefs, $subFrom);
             }
 
             if (is_array($subJoin) && isset($subJoin[2])) {
-                $this->collectReferencedAliasesFromConditionMap($subJoin[2], $subRefs, null);
+                $this->collectReferencedAliasesFromConditionMap($subJoin[2], $subRefs, null, $subFrom);
             }
         }
 
         if (is_array($subRaw['joinConditions'] ?? null)) {
             foreach ($subRaw['joinConditions'] as $subJoinCond) {
-                $this->collectReferencedAliasesFromConditionMap($subJoinCond, $subRefs, null);
+                $this->collectReferencedAliasesFromConditionMap($subJoinCond, $subRefs, null, $subFrom);
             }
         }
 
@@ -540,22 +555,53 @@ class Util
 
     private function stripSqlStringLiterals(string $sql): string
     {
-        [$stripped, $unterminated] = $this->scanSqlStringLiterals($sql, true);
+        $preferBackslash = $this->preferBackslashEscapes($sql);
+        [$stripped, $unterminated] = $this->scanSqlStringLiterals($sql, $preferBackslash);
 
-        // If backslash-escaped scanning leaves an unterminated quote (e.g. PostgreSQL
-        // `standard_conforming_strings=on` or MariaDB `NO_BACKSLASH_ESCAPES` trailing-backslash
-        // literal `'C:\' AND ...'`), re-scan with standard SQL `''`/`""`-only escaping.
+        // If primary dialect scanning leaves an unterminated quote/identifier (e.g. PostgreSQL
+        // standard_conforming_strings=on vs MariaDB NO_BACKSLASH_ESCAPES), re-scan with the
+        // opposite plain-string escaping mode.
         if ($unterminated) {
-            [$stripped] = $this->scanSqlStringLiterals($sql, false);
+            [$stripped] = $this->scanSqlStringLiterals($sql, !$preferBackslash);
         }
 
         return $stripped;
     }
 
+    private function preferBackslashEscapes(string $sql): bool
+    {
+        try {
+            $driver = $this->entityManager->getPDO()->getAttribute(PDO::ATTR_DRIVER_NAME);
+
+            if (is_string($driver)) {
+                $lowerDriver = strtolower($driver);
+
+                if ($lowerDriver === 'pgsql') {
+                    return false;
+                }
+
+                if ($lowerDriver === 'mysql') {
+                    return true;
+                }
+            }
+        } catch (Throwable) {
+            // Disconnected or mocked EntityManager without PDO.
+        }
+
+        // PostgreSQL escape string literals (`E'...'` / `e'...'`) indicate PG semantics where
+        // plain `'...'` strings treat backslashes literally (`standard_conforming_strings=on`).
+        if (preg_match('/(?<![A-Za-z0-9_])[Ee]\'/', $sql) === 1) {
+            return false;
+        }
+
+        return true;
+    }
+
     /**
-     * Single-pass scanner that replaces single-quoted SQL literals (`'...'`) and double-quoted ORM
-     * string literals (`"..."`) while preserving backtick identifiers (`` `...` ``) and PostgreSQL
-     * double-quoted identifiers (`"alias"."col"`).
+     * Single-pass scanner that replaces single-quoted SQL literals (`'...'`, PostgreSQL `E'...'`),
+     * double-quoted ORM string literals (`"..."`), and SQL `--` / `/* *\/` comments while
+     * preserving backtick identifiers (`` `...` ``) and PostgreSQL double-quoted identifiers
+     * (`"alias"."col"`).
      *
      * @return array{string, bool}
      */
@@ -569,9 +615,45 @@ class Util
         while ($i < $len) {
             $ch = $sql[$i];
 
+            if ($ch === '-' && $i + 1 < $len && $sql[$i + 1] === '-') {
+                $i += 2;
+
+                while ($i < $len && $sql[$i] !== "\n") {
+                    $i++;
+                }
+
+                $out .= ' ';
+
+                continue;
+            }
+
+            if ($ch === '/' && $i + 1 < $len && $sql[$i + 1] === '*') {
+                $i += 2;
+                $closed = false;
+
+                while ($i < $len) {
+                    if ($sql[$i] === '*' && $i + 1 < $len && $sql[$i + 1] === '/') {
+                        $i += 2;
+                        $closed = true;
+                        break;
+                    }
+
+                    $i++;
+                }
+
+                if (!$closed) {
+                    $unterminated = true;
+                }
+
+                $out .= ' ';
+
+                continue;
+            }
+
             if ($ch === '`') {
                 $start = $i;
                 $i++;
+                $closed = false;
 
                 while ($i < $len) {
                     if ($sql[$i] === '`') {
@@ -582,10 +664,15 @@ class Util
                         }
 
                         $i++;
+                        $closed = true;
                         break;
                     }
 
                     $i++;
+                }
+
+                if (!$closed) {
+                    $unterminated = true;
                 }
 
                 $out .= substr($sql, $start, $i - $start);
@@ -593,14 +680,21 @@ class Util
                 continue;
             }
 
-            if ($ch === "'") {
-                $i++;
+            $isPgEscapeString =
+                ($ch === 'E' || $ch === 'e') &&
+                $i + 1 < $len &&
+                $sql[$i + 1] === "'" &&
+                ($i === 0 || !preg_match('/[A-Za-z0-9_]/', $sql[$i - 1]));
+
+            if ($ch === "'" || $isPgEscapeString) {
+                $literalBackslashEscapes = $isPgEscapeString ? true : $backslashEscapes;
+                $i += $isPgEscapeString ? 2 : 1;
                 $closed = false;
 
                 while ($i < $len) {
                     $c = $sql[$i];
 
-                    if ($backslashEscapes && $c === '\\' && $i + 1 < $len) {
+                    if ($literalBackslashEscapes && $c === '\\' && $i + 1 < $len) {
                         $i += 2;
 
                         continue;

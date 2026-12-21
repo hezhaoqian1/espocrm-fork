@@ -179,12 +179,13 @@ class Checker implements MetadataAware, ConfigAware
                 throw new BadRequest("Bad attribute in where.");
             }
 
+            $isComplexExpression = QueryUtil::isComplexExpression($attributeToCheck);
             $argumentList = Util::getAllAttributesFromComplexExpression($attributeToCheck);
 
             foreach ($argumentList as $argument) {
                 $this->checkAttributeExistence($argument, $type);
 
-                $this->checkAttributePermission($argument, $type, $value, $checkWherePermission);
+                $this->checkAttributePermission($argument, $type, $value, $checkWherePermission, $isComplexExpression);
             }
         }
 
@@ -271,8 +272,13 @@ class Checker implements MetadataAware, ConfigAware
      * @throws Forbidden
      * @throws BadRequest
      */
-    private function checkAttributePermission(string $attribute, string $type, mixed $value, bool $aclCheck): void
-    {
+    private function checkAttributePermission(
+        string $attribute,
+        string $type,
+        mixed $value,
+        bool $aclCheck,
+        bool $isComplexExpression = false,
+    ): void {
         $entityType = $this->entityType;
 
         $includeMiddleAlways =
@@ -354,7 +360,7 @@ class Checker implements MetadataAware, ConfigAware
 
         $this->checkForeignAttributePermission($entityType, $attribute, $aclCheck, $includeMiddleAlways, 0);
 
-        $this->checkCustomWhereAttributePermission($entityType, $attribute, $type, $value, $aclCheck);
+        $this->checkCustomWhereAttributePermission($entityType, $attribute, $type, $value, $aclCheck, $isComplexExpression);
     }
 
     /**
@@ -371,6 +377,7 @@ class Checker implements MetadataAware, ConfigAware
         string $type,
         mixed $value,
         bool $aclCheck,
+        bool $isComplexExpression = false,
     ): void {
         $normalizedType = match ($type) {
             Type::ON => Type::EQUALS,
@@ -382,6 +389,10 @@ class Checker implements MetadataAware, ConfigAware
 
         if ($entityType === 'Contact' && $attribute === 'accountAnyId') {
             $this->assertCustomWhereLinkAccess($entityType, 'accounts', $attribute, $aclCheck);
+
+            if ($isComplexExpression) {
+                throw new BadRequest("Complex expressions are not supported for attribute '$attribute' in where.");
+            }
 
             if (
                 $normalizedType === Type::IS_NULL ||
@@ -433,6 +444,11 @@ class Checker implements MetadataAware, ConfigAware
 
         if ($entityType === 'Contact' && $attribute === 'hasPortalUser') {
             $this->assertCustomWhereLinkAccess($entityType, 'portalUser', $attribute, $aclCheck);
+
+            if ($isComplexExpression) {
+                throw new BadRequest("Complex expressions are not supported for attribute '$attribute' in where.");
+            }
+
             $this->assertSupportedBoolCustomWhereOperator($type, $normalizedType, $normalizedValue, $attribute);
 
             return;
@@ -448,6 +464,10 @@ class Checker implements MetadataAware, ConfigAware
                 throw new Forbidden("Forbidden attribute '$attribute' in where.");
             }
 
+            if ($isComplexExpression) {
+                throw new BadRequest("Complex expressions are not supported for attribute '$attribute' in where.");
+            }
+
             $this->assertSupportedBoolCustomWhereOperator($type, $normalizedType, $normalizedValue, $attribute);
 
             return;
@@ -455,6 +475,11 @@ class Checker implements MetadataAware, ConfigAware
 
         if ($entityType === 'Contact' && $attribute === 'title') {
             $this->assertCustomWhereLinkAccess($entityType, 'accounts', $attribute, $aclCheck);
+
+            if ($isComplexExpression) {
+                throw new BadRequest("Complex expressions are not supported for attribute '$attribute' in where.");
+            }
+
             $this->assertSupportedMiddleRoleCustomWhereOperator($type, $normalizedType, $normalizedValue, $attribute, false);
 
             return;
@@ -462,6 +487,11 @@ class Checker implements MetadataAware, ConfigAware
 
         if ($entityType === User::ENTITY_TYPE && $attribute === 'position') {
             $this->assertCustomWhereLinkAccess($entityType, 'teams', $attribute, $aclCheck);
+
+            if ($isComplexExpression) {
+                throw new BadRequest("Complex expressions are not supported for attribute '$attribute' in where.");
+            }
+
             $this->assertSupportedMiddleRoleCustomWhereOperator($type, $normalizedType, $normalizedValue, $attribute, false);
 
             return;
@@ -482,6 +512,10 @@ class Checker implements MetadataAware, ConfigAware
                 throw new Forbidden("Forbidden attribute '$attribute' in where.");
             }
 
+            if ($isComplexExpression) {
+                throw new BadRequest("Complex expressions are not supported for attribute '$attribute' in where.");
+            }
+
             if (
                 !in_array($normalizedType, [Type::EQUALS, Type::NOT_EQUALS, Type::IN, Type::NOT_IN], true) ||
                 $normalizedValue === null
@@ -500,6 +534,11 @@ class Checker implements MetadataAware, ConfigAware
 
         if ($roleLink !== null) {
             $this->assertCustomWhereLinkAccess($entityType, $roleLink, $attribute, $aclCheck);
+
+            if ($isComplexExpression) {
+                throw new BadRequest("Complex expressions are not supported for attribute '$attribute' in where.");
+            }
+
             $this->assertSupportedMiddleRoleCustomWhereOperator($type, $normalizedType, $normalizedValue, $attribute, true);
         }
     }
@@ -571,6 +610,10 @@ class Checker implements MetadataAware, ConfigAware
                 Type::NOT_CONTAINS,
             ], true)
         ) {
+            if (!is_string($value)) {
+                throw new BadRequest("Bad where item '$originalType'.");
+            }
+
             return;
         }
 

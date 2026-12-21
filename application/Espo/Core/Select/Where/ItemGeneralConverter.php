@@ -415,7 +415,10 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
             $subPart = $this->convert($queryBuilder, Item::fromRaw($item))->getRaw();
 
             foreach ($subPart as $left => $right) {
-                if (!empty($right) || is_null($right) || $right === '' || $right === 0 || $right === false) {
+                $isEmptyLogicalGroup = is_array($right) && $right === [] &&
+                    (is_int($left) || in_array(strtoupper($left), ['AND', 'OR', 'NOT'], true));
+
+                if (!$isEmptyLogicalGroup) {
                     $whereClause[] = [
                         $left => $right,
                     ];
@@ -1948,7 +1951,7 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
         string $attribute,
         mixed $value,
     ): ?array {
-        $targetAttribute = $attribute;
+        $targetAttribute = trim($attribute);
 
         if ($type === Type::EXPRESSION) {
             $exprAttr = str_ends_with($targetAttribute, ':')
@@ -1957,6 +1960,35 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
 
             [$exprAttr] = QueryComposerUtil::splitWhereKey($exprAttr);
             $targetAttribute = trim($exprAttr);
+        }
+
+        if (QueryComposerUtil::isComplexExpression($targetAttribute)) {
+            foreach (QueryComposerUtil::getAllAttributesFromComplexExpression($targetAttribute) as $arg) {
+                if ($this->isBuiltInCustomWhereAttribute($arg)) {
+                    throw new BadRequest("Complex expressions are not supported for attribute '$arg' in where.");
+                }
+
+                $relName = null;
+                $attrPart = $arg;
+
+                if (strpos($arg, '.') && !str_starts_with($arg, '#')) {
+                    [$relName, $attrPart] = explode('.', $arg);
+
+                    if ($relName) {
+                        $relName = preg_replace('/[^A-Za-z0-9_]+/', '', $relName) ?? '';
+                    }
+                }
+
+                if (!$relName && !str_starts_with($attrPart, '#')) {
+                    $sanitizedArg = preg_replace('/[^A-Za-z0-9_]+/', '', $attrPart) ?? '';
+
+                    if ($sanitizedArg !== '' && $this->isBuiltInCustomWhereAttribute($sanitizedArg)) {
+                        throw new BadRequest("Complex expressions are not supported for attribute '$arg' in where.");
+                    }
+                }
+            }
+
+            return null;
         }
 
         $normalizedType = match ($type) {
@@ -2039,6 +2071,26 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
         return null;
     }
 
+    private function isBuiltInCustomWhereAttribute(string $attribute): bool
+    {
+        if (
+            $this->entityType === 'Contact' &&
+            in_array($attribute, ['accountAnyId', 'hasPortalUser', 'accountIsInactive', 'title'], true)
+        ) {
+            return true;
+        }
+
+        if ($this->entityType === User::ENTITY_TYPE && $attribute === 'position') {
+            return true;
+        }
+
+        if (($this->entityType === 'Meeting' || $this->entityType === 'Call') && $attribute === 'acceptanceStatus') {
+            return true;
+        }
+
+        return $this->resolveRelationshipRoleSpec($attribute) !== null;
+    }
+
     /**
      * @return array<string|int, mixed>
      * @throws BadRequest
@@ -2074,7 +2126,7 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
             }
 
             if ($allowed === false) {
-                return [Attribute::ID . '=' => []];
+                return ['false:' => null];
             }
 
             return ['accountId=s' => $allowed];
@@ -2092,7 +2144,7 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
         }
 
         if ($allowed === false) {
-            return $isPositive ? [Attribute::ID . '=' => []] : ['true:' => null];
+            return $isPositive ? ['false:' => null] : ['true:' => null];
         }
 
         $where = [
@@ -2253,7 +2305,7 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
 
         if ($isNullCheck || $isNotNullCheck) {
             if ($allowed === false) {
-                return $isNullCheck ? ['true:' => null] : [Attribute::ID . '=' => []];
+                return $isNullCheck ? ['true:' => null] : ['false:' => null];
             }
 
             $where = [
@@ -2328,34 +2380,52 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
                 break;
 
             case Type::LIKE:
+                if (!is_string($value)) {
+                    throw new BadRequest("Bad where item '$originalType'.");
+                }
                 $isPositive = true;
                 $isLike = true;
                 break;
 
             case Type::NOT_LIKE:
+                if (!is_string($value)) {
+                    throw new BadRequest("Bad where item '$originalType'.");
+                }
                 $isPositive = false;
                 $isLike = true;
                 break;
 
             case Type::STARTS_WITH:
+                if (!is_string($value)) {
+                    throw new BadRequest("Bad where item '$originalType'.");
+                }
                 $isPositive = true;
                 $isLike = true;
                 $matchValue = $value . '%';
                 break;
 
             case Type::ENDS_WITH:
+                if (!is_string($value)) {
+                    throw new BadRequest("Bad where item '$originalType'.");
+                }
                 $isPositive = true;
                 $isLike = true;
                 $matchValue = '%' . $value;
                 break;
 
             case Type::CONTAINS:
+                if (!is_string($value)) {
+                    throw new BadRequest("Bad where item '$originalType'.");
+                }
                 $isPositive = true;
                 $isLike = true;
                 $matchValue = '%' . $value . '%';
                 break;
 
             case Type::NOT_CONTAINS:
+                if (!is_string($value)) {
+                    throw new BadRequest("Bad where item '$originalType'.");
+                }
                 $isPositive = false;
                 $isLike = true;
                 $matchValue = '%' . $value . '%';
@@ -2366,7 +2436,7 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
         }
 
         if ($allowed === false) {
-            return $isPositive ? [Attribute::ID . '=' => []] : ['true:' => null];
+            return $isPositive ? ['false:' => null] : ['true:' => null];
         }
 
         $where = [
@@ -2421,7 +2491,7 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
         $provider = $this->getForeignAccessControlProvider();
 
         if ($provider === null) {
-            return $isPositive ? [Attribute::ID . '=' => []] : ['true:' => null];
+            return $isPositive ? ['false:' => null] : ['true:' => null];
         }
 
         $nearKey = $this->entityType === 'Meeting' ? 'meetingId' : 'callId';
@@ -2473,7 +2543,7 @@ class ItemGeneralConverter implements ItemConverter, InjectableFactoryAware
         }
 
         if ($branches === []) {
-            return $isPositive ? [Attribute::ID . '=' => []] : ['true:' => null];
+            return $isPositive ? ['false:' => null] : ['true:' => null];
         }
 
         return [

@@ -1088,4 +1088,113 @@ class Bug45ForeignJoinAclTest extends BaseTestCase
             ->build();
         $this->assertSame([$noteParent->getId()], $this->fetchIds(Note::ENTITY_TYPE, $qNoteStreamParentOk));
     }
+
+    public function testWave227dFailClosedAndNestingComplexExprWrapAndDocumentFileCrossRecordAcl(): void
+    {
+        $em = $this->getEntityManager();
+        $otherUser = $this->createUser('bug45_227d_other', []);
+
+        // User with 0 teams and Account read=team (OnlyTeam emits fail-closed false), Contact read=all, Document read=all!
+        $noTeamUser = $this->authenticateRegularUser('bug45_227d_noteam', [
+            'Contact' => ['read' => 'all'],
+            'Account' => ['read' => 'team'],
+            'Document' => ['read' => 'all'],
+            'Email' => false,
+        ]);
+
+        $secretAcc = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'SecretAcc227d', 'assignedUserId' => $otherUser->getId()]);
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, ['lastName' => 'Contact227d', 'accountId' => $secretAcc->getId()]);
+        $em->getRDBRepository(Contact::ENTITY_TYPE)->getRelation($contact, 'accounts')->updateColumns($secretAcc, ['role' => 'SecretCEO227d']);
+
+        $factory = $this->createSelectBuilderFactory();
+
+        // 1. Finding #1 [CRITICAL]: Nested AND([title='SecretCEO227d']) for 0-team Account read=team user
+        //    MUST return 0 rows (never fail open returning all contacts!), and NOT([title='SecretCEO227d']) must return contact!
+        $qNestedAnd = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->forUser($noTeamUser)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    ['type' => Type::EQUALS, 'attribute' => 'title', 'value' => 'SecretCEO227d'],
+                ],
+            ]))
+            ->build();
+        $this->assertSame([], $this->fetchIds(Contact::ENTITY_TYPE, $qNestedAnd), 'Wave #227d #1: Nested AND fail-closed must return 0 rows.');
+
+        $qNestedNot = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->forUser($noTeamUser)
+            ->withAccessControlFilter()
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::NOT,
+                'value' => [
+                    ['type' => Type::EQUALS, 'attribute' => 'title', 'value' => 'SecretCEO227d'],
+                ],
+            ]))
+            ->build();
+        $this->assertContains($contact->getId(), $this->fetchIds(Contact::ENTITY_TYPE, $qNestedNot), 'Wave #227d #1: NOT([fail-closed]) must not silently drop all rows.');
+
+        // 2. Finding #2 [HIGH]: LOWER:(title) complex expression under withAccessControlFilter()->withWherePermissionCheck() MUST throw BadRequest!
+        $complexBlocked = false;
+        try {
+            $factory->create()
+                ->from(Contact::ENTITY_TYPE)
+                ->forUser($noTeamUser)
+                ->withAccessControlFilter()
+                ->withWherePermissionCheck()
+                ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'LOWER:(title)', 'value' => 'secretceo227d']))
+                ->build();
+        } catch (BadRequest) {
+            $complexBlocked = true;
+        }
+        $this->assertTrue($complexBlocked, 'Wave #227d #2: LOWER:(title) must throw BadRequest.');
+
+        // 3. Finding #3 [HIGH]: Document.fileName MUST block cross-record Attachment (bound to forbidden Email)
+        //    while preserving legitimate own Document.file Attachment!
+        $secretEmail = $em->createEntity(Email::ENTITY_TYPE, ['name' => 'SecretEmail227d', 'status' => Email::STATUS_ARCHIVED]);
+        $forbiddenEmailAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'forbidden-email-file-227d.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $secretEmail->getId(),
+        ], [SaveOption::CREATED_BY_ID => $otherUser->getId()]);
+
+        $docCross = $em->createEntity(Document::ENTITY_TYPE, ['name' => 'DocCross227d']);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()->update()->in(Document::ENTITY_TYPE)->set(['fileId' => $forbiddenEmailAtt->getId()])->where(['id' => $docCross->getId()])->build()
+        );
+
+        $docOwn = $em->createEntity(Document::ENTITY_TYPE, ['name' => 'DocOwn227d']);
+        $ownDocAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'legit-doc-file-227d.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'field' => 'file',
+            'relatedType' => Document::ENTITY_TYPE,
+            'relatedId' => $docOwn->getId(),
+        ], [SaveOption::CREATED_BY_ID => $otherUser->getId()]);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()->update()->in(Document::ENTITY_TYPE)->set(['fileId' => $ownDocAtt->getId()])->where(['id' => $docOwn->getId()])->build()
+        );
+
+        $qCrossFile = $factory->create()
+            ->from(Document::ENTITY_TYPE)
+            ->forUser($noTeamUser)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'fileName', 'value' => 'forbidden-email-file-227d.pdf']))
+            ->build();
+        $this->assertSame([], $this->fetchIds(Document::ENTITY_TYPE, $qCrossFile), 'Wave #227d #3: Document.fileName must NOT leak Attachment bound to forbidden Email.');
+
+        $qOwnFile = $factory->create()
+            ->from(Document::ENTITY_TYPE)
+            ->forUser($noTeamUser)
+            ->withStrictAccessControl()
+            ->withWhere(WhereItem::fromRaw(['type' => Type::EQUALS, 'attribute' => 'fileName', 'value' => 'legit-doc-file-227d.pdf']))
+            ->build();
+        $this->assertSame([$docOwn->getId()], $this->fetchIds(Document::ENTITY_TYPE, $qOwnFile), 'Wave #227d #3 BC: Legitimate Document.fileName must still match.');
+    }
 }

@@ -392,6 +392,128 @@ class ForeignAccessControlProvider
             $andParts[] = [
                 'OR' => $relatedOrBranches,
             ];
+        } elseif ($relationType === RelationType::BELONGS_TO || $relationType === RelationType::HAS_ONE) {
+            // Single-file / image BELONGS_TO / HAS_ONE links (e.g. Document.file, User.avatar):
+            // enforce parent + related + orphan-creator ownership matching Attachment\AccessChecker
+            // so a readable record cannot act as an oracle for attachments bound to forbidden records.
+            $unboundParent = [
+                'AND' => [
+                    ['OR' => [['parentId=' => null], ['parentId=' => '']]],
+                    ['OR' => [['parentType=' => null], ['parentType=' => '']]],
+                ],
+            ];
+            $boundParent = [
+                'AND' => [
+                    ['parentType=' => $entityType],
+                    ['parentId:' => Attribute::ID],
+                ],
+            ];
+            $unboundRelated = [
+                'AND' => [
+                    ['OR' => [['relatedId=' => null], ['relatedId=' => '']]],
+                    ['OR' => [['relatedType=' => null], ['relatedType=' => '']]],
+                ],
+            ];
+            $boundRelated = [
+                'AND' => [
+                    ['relatedType=' => $entityType],
+                    ['relatedId:' => Attribute::ID],
+                ],
+            ];
+
+            $andParts[] = ['OR' => [$unboundParent, $boundParent]];
+            $andParts[] = ['OR' => [$unboundRelated, $boundRelated]];
+
+            if (!$user->isEffectiveAdmin() || $user->isPortal()) {
+                $andParts[] = [
+                    'OR' => [
+                        $boundParent,
+                        $boundRelated,
+                        ['createdById=' => $user->getId()],
+                    ],
+                ];
+            } else {
+                $andParts[] = [
+                    'OR' => array_merge(
+                        [$boundParent, $boundRelated],
+                        $this->buildEffectiveAdminOrphanCreatorBranches($user),
+                    ),
+                ];
+            }
+        } elseif ($relationType === RelationType::MANY_MANY) {
+            // MANY_MANY Attachment joins are evaluated inside an uncorrelated Attachment subquery:
+            // reject cross-entity, soft-deleted, unreadable same-entity, and half-bound
+            // parent/related links, and enforce creator ownership on unbound orphans.
+            $allowedOwner = $this->getAllowedIdSubQuery($entityType, $user, Attribute::ID);
+            $ownerIdConstraint = match (true) {
+                $allowedOwner instanceof Select => $allowedOwner,
+                $allowedOwner === null => SelectBuilder::create()
+                    ->from($entityType)
+                    ->select([Attribute::ID])
+                    ->build(),
+                default => false,
+            };
+
+            $unboundParent = [
+                'AND' => [
+                    ['OR' => [['parentId=' => null], ['parentId=' => '']]],
+                    ['OR' => [['parentType=' => null], ['parentType=' => '']]],
+                ],
+            ];
+            $unboundRelated = [
+                'AND' => [
+                    ['OR' => [['relatedId=' => null], ['relatedId=' => '']]],
+                    ['OR' => [['relatedType=' => null], ['relatedType=' => '']]],
+                ],
+            ];
+
+            if ($ownerIdConstraint === false) {
+                // User has no read access to `$entityType`: bound attachments cannot match;
+                // only unbound orphans that pass creator ownership below may match.
+                $andParts[] = $unboundParent;
+                $andParts[] = $unboundRelated;
+
+                if (!$user->isEffectiveAdmin() || $user->isPortal()) {
+                    $andParts[] = ['createdById=' => $user->getId()];
+                } else {
+                    $andParts[] = [
+                        'OR' => $this->buildEffectiveAdminOrphanCreatorBranches($user),
+                    ];
+                }
+            } else {
+                $boundParent = [
+                    'AND' => [
+                        ['parentType=' => $entityType],
+                        ['parentId=s' => $ownerIdConstraint],
+                    ],
+                ];
+                $boundRelated = [
+                    'AND' => [
+                        ['relatedType=' => $entityType],
+                        ['relatedId=s' => $ownerIdConstraint],
+                    ],
+                ];
+
+                $andParts[] = ['OR' => [$unboundParent, $boundParent]];
+                $andParts[] = ['OR' => [$unboundRelated, $boundRelated]];
+
+                if (!$user->isEffectiveAdmin() || $user->isPortal()) {
+                    $andParts[] = [
+                        'OR' => [
+                            $boundParent,
+                            $boundRelated,
+                            ['createdById=' => $user->getId()],
+                        ],
+                    ];
+                } else {
+                    $andParts[] = [
+                        'OR' => array_merge(
+                            [$boundParent, $boundRelated],
+                            $this->buildEffectiveAdminOrphanCreatorBranches($user),
+                        ),
+                    ];
+                }
+            }
         }
 
         if ($andParts === []) {
@@ -399,6 +521,56 @@ class ForeignAccessControlProvider
         }
 
         return $andParts;
+    }
+
+    /**
+     * Builds orphan-attachment creator branches for effective admins (non-portal),
+     * matching `Attachment\AccessChecker::checkEntityRead()`: allows unset creator,
+     * self-created, `system` creator, or an existing readable creator.
+     *
+     * @return list<array<string|int, mixed>>
+     */
+    private function buildEffectiveAdminOrphanCreatorBranches(User $user): array
+    {
+        $branches = [
+            ['createdById=' => null],
+            ['createdById=' => ''],
+            ['createdById=' => $user->getId()],
+        ];
+
+        if ($user->isSuperAdmin()) {
+            $branches[] = [
+                'createdById=s' => SelectBuilder::create()
+                    ->from(User::ENTITY_TYPE)
+                    ->select([Attribute::ID])
+                    ->build(),
+            ];
+
+            return $branches;
+        }
+
+        $allowedCreator = $this->getAllowedIdSubQuery(User::ENTITY_TYPE, $user, Attribute::ID, true);
+
+        if ($allowedCreator instanceof Select) {
+            $branches[] = ['createdById=s' => $allowedCreator];
+        } elseif ($allowedCreator === null) {
+            $branches[] = [
+                'createdById=s' => SelectBuilder::create()
+                    ->from(User::ENTITY_TYPE)
+                    ->select([Attribute::ID])
+                    ->build(),
+            ];
+        } else {
+            $branches[] = [
+                'createdById=s' => SelectBuilder::create()
+                    ->from(User::ENTITY_TYPE)
+                    ->select([Attribute::ID])
+                    ->where(['type' => User::TYPE_SYSTEM])
+                    ->build(),
+            ];
+        }
+
+        return $branches;
     }
 
     private function createVerifiedUserAcl(User $user): ?Acl
