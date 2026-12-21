@@ -82,6 +82,7 @@ class BaseEntity implements Entity
     private array $clearedMap = [];
 
     private bool $isPartiallyLoaded = false;
+    private bool $suppressPartialLoad = false;
 
     /**
      * An ID.
@@ -274,7 +275,7 @@ class BaseEntity implements Entity
         $method = '_get' . ucfirst($attribute);
 
         if (method_exists($this, $method)) {
-            if ($this->isPartiallyLoaded) {
+            if ($this->isPartiallyLoaded && !$this->suppressPartialLoad) {
                 $this->loadPartiallyLoaded();
             }
 
@@ -412,7 +413,7 @@ class BaseEntity implements Entity
         $method = '_has' . ucfirst($attribute);
 
         if (method_exists($this, $method)) {
-            if ($this->isPartiallyLoaded) {
+            if ($this->isPartiallyLoaded && !$this->suppressPartialLoad) {
                 $this->loadPartiallyLoaded();
             }
 
@@ -797,18 +798,32 @@ class BaseEntity implements Entity
             $map[Attribute::ID] = $this->id;
         }
 
-        foreach ($this->getAttributeList() as $attribute) {
-            if ($attribute === Attribute::ID) {
-                continue;
-            }
+        $wasPartiallyLoaded = $this->isPartiallyLoaded;
+        $initialLoadedMap = $wasPartiallyLoaded ?
+            array_fill_keys(array_keys($this->valuesContainer), true) :
+            null;
+        $previousSuppress = $this->suppressPartialLoad;
 
-            if ($this->isPartiallyLoaded && !$this->hasInContainer($attribute)) {
-                continue;
-            }
+        if ($wasPartiallyLoaded) {
+            $this->suppressPartialLoad = true;
+        }
 
-            if ($this->has($attribute)) {
-                $map[$attribute] = $this->get($attribute);
+        try {
+            foreach ($this->getAttributeList() as $attribute) {
+                if ($attribute === Attribute::ID) {
+                    continue;
+                }
+
+                if ($wasPartiallyLoaded && !isset($initialLoadedMap[$attribute])) {
+                    continue;
+                }
+
+                if ($this->has($attribute)) {
+                    $map[$attribute] = $this->get($attribute);
+                }
             }
+        } finally {
+            $this->suppressPartialLoad = $previousSuppress;
         }
 
         return (object) $map;
@@ -1184,7 +1199,7 @@ class BaseEntity implements Entity
      */
     public function ensureFullyLoaded(): void
     {
-        if (!$this->isPartiallyLoaded) {
+        if (!$this->isPartiallyLoaded || $this->suppressPartialLoad) {
             return;
         }
 
@@ -1502,6 +1517,10 @@ class BaseEntity implements Entity
 
     private function checkAttributeToFullyLoad(string $attribute): bool
     {
+        if ($this->suppressPartialLoad) {
+            return false;
+        }
+
         if (
             $this->getAttributeType($attribute) !== self::FOREIGN &&
             $this->getAttributeParam($attribute, AttributeParam::NOT_STORABLE) &&
@@ -1520,6 +1539,10 @@ class BaseEntity implements Entity
 
     private function checkAttributeFetchedToFullyLoad(string $attribute): bool
     {
+        if ($this->suppressPartialLoad) {
+            return false;
+        }
+
         if (
             $this->getAttributeType($attribute) !== self::FOREIGN &&
             $this->getAttributeParam($attribute, AttributeParam::NOT_STORABLE) &&

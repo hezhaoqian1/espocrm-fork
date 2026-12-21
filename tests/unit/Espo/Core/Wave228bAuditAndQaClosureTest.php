@@ -1226,7 +1226,7 @@ class Wave228bAuditAndQaClosureTest extends TestCase
             $this->createMock(DateTimeUtil::class),
         );
         $invitations->setMetadata($metadata);
-        $ics = (new \ReflectionMethod(Invitations::class, 'getIcsContents'))
+        $ics = (new \ReflectionMethod(Invitations::class, 'buildIcsContents'))
             ->invoke($invitations, $meeting, 'invitation', $inviteeUser, $aclNoAccName, true);
         $this->assertIsString($ics);
         $this->assertStringNotContainsString('Secret Company Name', $ics, 'W228-02: Invitations .ics must redact Lead accountName fallback when read=no.');
@@ -1323,7 +1323,7 @@ class Wave228bAuditAndQaClosureTest extends TestCase
             $this->createMock(DateTimeUtil::class),
         );
         $invEdge->setMetadata($metadata);
-        $icsEdge = (new \ReflectionMethod(Invitations::class, 'getIcsContents'))
+        $icsEdge = (new \ReflectionMethod(Invitations::class, 'buildIcsContents'))
             ->invoke($invEdge, $meeting, 'invitation', $inviteeUser, $aclNoAccOrUserName, true);
         $this->assertIsString($icsEdge);
         $this->assertStringNotContainsString('Secret Middle Corp', $icsEdge, 'R1 #2: .ics must redact middleName-only Lead accountName fallback.');

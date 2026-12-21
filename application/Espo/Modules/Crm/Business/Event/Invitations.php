@@ -213,8 +213,11 @@ class Invitations implements InjectableFactoryAware, MetadataAware, LogAware
             ->addToAddress($emailAddress)
             ->setSubject($subject)
             ->setBody($body)
-            ->setIsHtml()
-            ->setParent(LinkParent::fromEntity($entity));
+            ->setIsHtml();
+
+        if ($canReadEvent) {
+            $email->setParent(LinkParent::fromEntity($entity));
+        }
 
         $attachmentName = ucwords($this->language->translateLabel($entity->getEntityType(), 'scopeNames')) . '.ics';
 
@@ -223,7 +226,7 @@ class Invitations implements InjectableFactoryAware, MetadataAware, LogAware
         $attachment
             ->setName($attachmentName)
             ->setType('text/calendar')
-            ->setContents($this->getIcsContents($entity, $type, $invitee, $inviteeAcl, $canReadEvent));
+            ->setContents($this->buildIcsContents($entity, $type, $invitee, $inviteeAcl, $canReadEvent));
 
         $sender = $this->emailSender->create()->withoutInlineAttachments();
 
@@ -285,7 +288,12 @@ class Invitations implements InjectableFactoryAware, MetadataAware, LogAware
         return $uid;
     }
 
-    protected function getIcsContents(
+    protected function getIcsContents(Entity $entity, string $type): string
+    {
+        return $this->buildIcsContents($entity, $type);
+    }
+
+    private function buildIcsContents(
         Entity $entity,
         string $type,
         ?Entity $invitee = null,

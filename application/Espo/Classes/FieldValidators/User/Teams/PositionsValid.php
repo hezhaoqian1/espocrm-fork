@@ -36,6 +36,7 @@ use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use stdClass;
 
 /**
@@ -71,6 +72,10 @@ class PositionsValid implements Validator
             ? $entity->getFetched($columnsAttribute)
             : null;
 
+        /** @var ?array<string, ?string> $existingTeamRoleMap */
+        $existingTeamRoleMap = null;
+        $hasFetchedTeamData = is_array($fetchedIds) && $fetchedColumns instanceof stdClass;
+
         /** @var array<string, string> $rolesToValidate */
         $rolesToValidate = [];
 
@@ -92,17 +97,27 @@ class PositionsValid implements Validator
             }
 
             // Preserve backward compatibility for unchanged legacy team positions on existing users.
-            if (
-                !$entity->isNew() &&
-                is_array($fetchedIds) &&
-                in_array($teamIdStr, $fetchedIds, true) &&
-                $fetchedColumns instanceof stdClass &&
-                property_exists($fetchedColumns, $teamIdStr) &&
-                $fetchedColumns->$teamIdStr instanceof stdClass &&
-                property_exists($fetchedColumns->$teamIdStr, 'role') &&
-                $fetchedColumns->$teamIdStr->role === $role
-            ) {
-                continue;
+            if (!$entity->isNew()) {
+                if ($hasFetchedTeamData) {
+                    if (
+                        in_array($teamIdStr, $fetchedIds, true) &&
+                        property_exists($fetchedColumns, $teamIdStr) &&
+                        $fetchedColumns->$teamIdStr instanceof stdClass &&
+                        property_exists($fetchedColumns->$teamIdStr, 'role') &&
+                        $fetchedColumns->$teamIdStr->role === $role
+                    ) {
+                        continue;
+                    }
+                } elseif ($entity->hasId()) {
+                    $existingTeamRoleMap ??= $this->loadExistingTeamRoleMap($entity, $field);
+
+                    if (
+                        array_key_exists($teamIdStr, $existingTeamRoleMap) &&
+                        $existingTeamRoleMap[$teamIdStr] === $role
+                    ) {
+                        continue;
+                    }
+                }
             }
 
             $rolesToValidate[$teamIdStr] = $role;
@@ -144,5 +159,30 @@ class PositionsValid implements Validator
         }
 
         return null;
+    }
+
+    /**
+     * Fetch existing linked teams and their persisted `role` column read-only
+     * without mutating `$entity` (`teamsIds`/`teamsColumns`).
+     *
+     * @return array<string, ?string>
+     */
+    private function loadExistingTeamRoleMap(User $entity, string $field): array
+    {
+        $collection = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->getRelation($entity, $field)
+            ->select([Attribute::ID, 'userRole'])
+            ->find();
+
+        /** @var array<string, ?string> $map */
+        $map = [];
+
+        foreach ($collection as $team) {
+            $role = $team->get('userRole');
+            $map[$team->getId()] = is_string($role) ? $role : null;
+        }
+
+        return $map;
     }
 }

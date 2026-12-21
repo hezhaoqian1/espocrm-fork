@@ -82,7 +82,12 @@ class Helper
 
         $first = $entity->get('first' . ucfirst($field));
         $last = $entity->get('last' . ucfirst($field));
-        $middle = $entity->get('middle' . ucfirst($field));
+        $middle = (
+            $format === self::FORMAT_LAST_FIRST_MIDDLE ||
+            $format === self::FORMAT_FIRST_MIDDLE_LAST
+        ) ?
+            $entity->get('middle' . ucfirst($field)) :
+            null;
 
         switch ($format) {
             case self::FORMAT_LAST_FIRST:

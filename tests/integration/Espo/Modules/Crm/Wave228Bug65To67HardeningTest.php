@@ -949,5 +949,107 @@ class Wave228Bug65To67HardeningTest extends BaseTestCase
         $partialBlankLead->clear('lastName');
         $this->assertSame('lead228b@example.com', $partialBlankLead->getName(), 'R3 #2: Cleared accountName on blank Lead must not leak via RDBLoader.');
         $this->assertNull($partialBlankLead->getFetched('name'));
+
+        // 6. Wave #228c Post-228b Audit #1-#3 real-DB end-to-end verification:
+        //    #1: Partial-select nameless User & company-only Lead getValueMap() must NOT expand via RDBLoader
+        //        or leak unselected columns (password/apiKey/description); formatPersonName under firstLast skips middleName.
+        $namelessUser = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'w228c_nameless_api',
+            'type' => User::TYPE_API,
+            'apiKey' => 'secret-w228c-apikey',
+            'secretKey' => 'secret-w228c-secretkey',
+        ]);
+        /** @var ?User $partialNamelessUser */
+        $partialNamelessUser = $em->getRDBRepositoryByClass(User::class)
+            ->select(['id', 'firstName', 'lastName'])
+            ->where(['id' => $namelessUser->getId()])
+            ->findOne();
+        $this->assertNotNull($partialNamelessUser);
+        $this->assertTrue($partialNamelessUser->isPartiallyLoaded());
+        $partialUserMap = $partialNamelessUser->getValueMap();
+        $this->assertTrue($partialNamelessUser->isPartiallyLoaded(), 'Audit #1: getValueMap() must keep partially-loaded User partial.');
+        $this->assertFalse(property_exists($partialUserMap, 'apiKey'), 'Audit #1: getValueMap() must not leak apiKey on partial User.');
+        $this->assertFalse(property_exists($partialUserMap, 'secretKey'), 'Audit #1: getValueMap() must not leak secretKey on partial User.');
+        $this->assertFalse(property_exists($partialUserMap, 'password'), 'Audit #1: getValueMap() must not leak password on partial User.');
+
+        $companyOnlyLead = $em->createEntity(Lead::ENTITY_TYPE, [
+            'accountName' => 'Audit228c Corp',
+            'description' => 'Audit228c Confidential Description',
+        ]);
+        /** @var ?Lead $partialCompanyLead */
+        $partialCompanyLead = $em->getRDBRepositoryByClass(Lead::class)
+            ->select(['id', 'firstName', 'lastName'])
+            ->where(['id' => $companyOnlyLead->getId()])
+            ->findOne();
+        $this->assertNotNull($partialCompanyLead);
+        $partialLeadMap = $partialCompanyLead->getValueMap();
+        $this->assertTrue($partialCompanyLead->isPartiallyLoaded(), 'Audit #1: getValueMap() must keep partially-loaded Lead partial.');
+        $this->assertFalse(property_exists($partialLeadMap, 'description'), 'Audit #1: getValueMap() must not leak unselected Lead.description.');
+
+        // Positive control: select(['id', 'firstName', 'lastName', 'accountName']) still computes fallback name without expanding description.
+        /** @var ?Lead $partialLeadWithAcc */
+        $partialLeadWithAcc = $em->getRDBRepositoryByClass(Lead::class)
+            ->select(['id', 'firstName', 'lastName', 'accountName'])
+            ->where(['id' => $companyOnlyLead->getId()])
+            ->findOne();
+        $this->assertNotNull($partialLeadWithAcc);
+        $partialLeadWithAccMap = $partialLeadWithAcc->getValueMap();
+        $this->assertSame('Audit228c Corp', $partialLeadWithAccMap->name ?? null);
+        $this->assertFalse(property_exists($partialLeadWithAccMap, 'description'));
+
+        // Helper::formatPersonName() under default firstLast must NOT trigger RDBLoader when setting firstName on (id, firstName, lastName).
+        /** @var ?Lead $partialNamedLead */
+        $partialNamedLead = $em->getRDBRepositoryByClass(Lead::class)
+            ->select(['id', 'firstName', 'lastName'])
+            ->where(['id' => $namedLead->getId()])
+            ->findOne();
+        $this->assertNotNull($partialNamedLead);
+        $partialNamedLead->set('firstName', 'Janet');
+        $this->assertTrue($partialNamedLead->isPartiallyLoaded(), 'Audit #1: Setting firstName on partial Lead(firstName,lastName) must not trigger RDBLoader via middleName.');
+
+        //    #2: Invitations omits Email.parent when invitee cannot read event (prevents Message-ID ID disclosure).
+        $this->auth('admin');
+        $capturedEmails228c = [];
+        $mockSender228c = $this->createMock(MailSender::class);
+        $mockSender228c->method('withoutInlineAttachments')->willReturnSelf();
+        $mockSender228c->method('withAttachments')->willReturnSelf();
+        $mockSender228c->method('withSmtpParams')->willReturnSelf();
+        $mockSender228c->method('send')->willReturnCallback(
+            static function (Email $email) use (&$capturedEmails228c): void {
+                $capturedEmails228c[] = [
+                    'parentType' => $email->getParentType(),
+                    'parentId' => $email->getParentId(),
+                ];
+            }
+        );
+        $mockEmailSender228c = $this->createMock(EmailSender::class);
+        $mockEmailSender228c->method('create')->willReturn($mockSender228c);
+        $invBinding228c = BindingContainerBuilder::create()
+            ->bindInstance(EmailSender::class, $mockEmailSender228c)
+            ->build();
+        $inv228c = $realFactory->createWithBinding(Invitations::class, $invBinding228c);
+        $inv228c->sendInvitation($meeting, $noReadUser, Meeting::LINK_USERS);
+        $this->assertCount(1, $capturedEmails228c);
+        $this->assertNull($capturedEmails228c[0]['parentId'], 'Audit #2: Unreadable invitee outbound email must not set parentId (leaks event ID in Message-ID).');
+        $this->assertNull($capturedEmails228c[0]['parentType']);
+        $inv228c->sendInvitation($meeting, $fieldRestrictedUser, Meeting::LINK_USERS);
+        $this->assertCount(2, $capturedEmails228c);
+        $this->assertSame($meeting->getId(), $capturedEmails228c[1]['parentId'], 'Audit #2 BC: Readable invitee outbound email must still set parentId.');
+        $this->assertSame(Meeting::ENTITY_TYPE, $capturedEmails228c[1]['parentType']);
+
+        //    #3: PositionsValid preserves unchanged legacy role on freshly fetched User (no preloaded teamsIds/teamsColumns) via FieldValidationManager.
+        $em->getRelation($appendUser, 'teams')->updateColumnsById($teamA->getId(), ['role' => 'LegacyDirector228c']);
+        $freshLegacyUser = $em->getRDBRepositoryByClass(User::class)->getById($appendUser->getId());
+        $this->assertNotNull($freshLegacyUser);
+        $legacyPreservePayload = (object) [
+            'defaultTeamId' => $teamA->getId(),
+            'teamsColumns' => (object) [
+                $teamA->getId() => (object) ['role' => 'LegacyDirector228c'],
+                $teamB->getId() => (object) ['role' => 'Sales'],
+            ],
+        ];
+        $freshLegacyUser->setMultiple($legacyPreservePayload);
+        $fieldValidationManager->process($freshLegacyUser, $legacyPreservePayload);
+        $this->assertFalse($freshLegacyUser->has('teamsIds'), 'Audit #3: PositionsValid must inspect DB teams read-only without mutating teamsIds.');
     }
 }
