@@ -700,11 +700,18 @@ function Invoke-QaComposer {
 function Test-QaRootHtmlReadyBody {
     param(
         [AllowEmptyString()][AllowNull()][string]$Body = '',
-        [AllowEmptyString()][AllowNull()][string]$ContentType = ''
+        [AllowEmptyString()][AllowNull()][string]$ContentType = '',
+        [switch]$RequireContentType
     )
 
-    if (-not [string]::IsNullOrWhiteSpace($ContentType) -and ($ContentType -notmatch '(?i)(?:^|[\s;,])text/html(?:[\s;]|$)')) {
-        return "Unexpected Content-Type '$ContentType' on / (expected text/html)."
+    $enforceCt = $RequireContentType -or $PSBoundParameters.ContainsKey('ContentType')
+    if ($enforceCt) {
+        if ([string]::IsNullOrWhiteSpace($ContentType)) {
+            return 'Missing Content-Type header on / (expected text/html).'
+        }
+        if ($ContentType -notmatch '(?i)(?:^|[\s;,])text/html(?:[\s;]|$)') {
+            return "Unexpected Content-Type '$ContentType' on / (expected text/html)."
+        }
     }
     if ([string]::IsNullOrWhiteSpace($Body)) {
         return 'Empty HTML body on /.'
@@ -712,7 +719,7 @@ function Test-QaRootHtmlReadyBody {
     if ($Body -match '(?i)\b(Fatal error|Parse error|Uncaught\s+\w*Error|Uncaught\s+\w*Exception)\b') {
         return 'PHP fatal/error output detected in / response body.'
     }
-    if ($Body -match '(?i)\b(Warning|Notice|Deprecated)\s*:') {
+    if ($Body -match '(?i)\b(?:Warning|Notice|Deprecated|Recoverable fatal error|Strict Standards)(?:\s*</(?:b|strong)>)?\s*:') {
         return 'PHP Warning/Notice/Deprecated output detected in / response body.'
     }
     if ($Body -match '(?i)You need to configure your webserver') {
@@ -724,7 +731,7 @@ function Test-QaRootHtmlReadyBody {
     if ($Body -notmatch '(?i)(?:<!doctype\s+html|<html\b)') {
         return 'HTML document shell (<!doctype html>/<html) missing from / response body.'
     }
-    if ($Body -notmatch '(?i)espo') {
+    if ($Body -notmatch '(?i)(?:\bespo(?:crm)?\b|client/css/espo|data-name\s*=\s*[''"]loader-params[''"])') {
         return 'EspoCRM HTML shell marker missing from / response body.'
     }
     if ($Body -match '(?i)window\.location\.href\s*=\s*[''"]install/') {
@@ -737,6 +744,7 @@ function Wait-QaHttpRootReady {
     param(
         [Parameter(Mandatory = $true)][scriptblock]$ProbeScript,
         [scriptblock]$IsProcessExited = $null,
+        [scriptblock]$BodyValidator = $null,
         [int]$TimeoutSeconds = 15,
         [int]$PollIntervalMs = 200
     )
@@ -765,7 +773,12 @@ function Wait-QaHttpRootReady {
                 $respBody = if ($resp.PSObject.Properties['Body']) { [string]$resp.Body } else { '' }
                 $respCt = if ($resp.PSObject.Properties['ContentType']) { [string]$resp.ContentType } elseif ($resp.PSObject.Properties['contentType']) { [string]$resp.contentType } else { '' }
                 if ($statusCode -eq 200) {
-                    $bodyErr = Test-QaRootHtmlReadyBody -Body $respBody -ContentType $respCt
+                    $bodyErr = if ($null -ne $BodyValidator) {
+                        [string](& $BodyValidator $resp)
+                    }
+                    else {
+                        Test-QaRootHtmlReadyBody -Body $respBody -ContentType $respCt -RequireContentType
+                    }
                     if ([string]::IsNullOrWhiteSpace($bodyErr)) {
                         return [PSCustomObject]@{
                             Ready         = $true
@@ -2436,6 +2449,47 @@ function Format-QaOverlayExportedFile {
     }
 }
 
+function Assert-QaPathConfinedNoReparsePoint {
+    param(
+        [Parameter(Mandatory = $true)][string]$RootPath,
+        [Parameter(Mandatory = $true)][string]$TargetPath,
+        [string]$Context = 'export git blob',
+        [string]$RootLabel = 'PackageRoot'
+    )
+
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    $normRoot = [System.IO.Path]::GetFullPath($RootPath).TrimEnd('\', '/')
+    $normTarget = [System.IO.Path]::GetFullPath($TargetPath).TrimEnd('\', '/')
+    if (-not $normTarget.StartsWith($normRoot + $sep, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to $Context outside ${RootLabel}: destination '$TargetPath' is outside '$RootPath'."
+    }
+
+    $cursor = $normTarget
+    while (
+        -not [string]::IsNullOrWhiteSpace($cursor) -and (
+            $cursor.StartsWith($normRoot + $sep, [System.StringComparison]::OrdinalIgnoreCase) -or
+            [string]::Equals($cursor, $normRoot, [System.StringComparison]::OrdinalIgnoreCase)
+        )
+    ) {
+        try {
+            $segAttrs = [System.IO.File]::GetAttributes($cursor)
+            if (($segAttrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Refusing to $Context through reparse point / symlink '$cursor' inside ${RootLabel} '$RootPath' (destination '$TargetPath')."
+            }
+        }
+        catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] {
+            # Segment does not exist yet (will be created fresh inside $normRoot).
+        }
+        $nextCursor = Split-Path -Parent $cursor
+        if ([string]::IsNullOrWhiteSpace($nextCursor) -or $nextCursor -eq $cursor) {
+            break
+        }
+        $cursor = $nextCursor.TrimEnd('\', '/')
+    }
+
+    return $normRoot
+}
+
 function Remove-QaOverlayFileAndPruneEmptyParents {
     param(
         [Parameter(Mandatory = $true)][string]$PackageDir,
@@ -2457,6 +2511,7 @@ function Remove-QaOverlayFileAndPruneEmptyParents {
     if (-not $fileFull.StartsWith($pkgPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "Refusing to remove overlay path outside package root '$pkgFull': $FilePath"
     }
+    $null = Assert-QaPathConfinedNoReparsePoint -RootPath $pkgFull -TargetPath $fileFull -Context 'remove overlay path' -RootLabel 'PackageDir'
 
     $removed = $false
     if (Test-Path -LiteralPath $fileFull -PathType Leaf) {
@@ -2513,6 +2568,15 @@ function Remove-QaOverlayFileAndPruneEmptyParents {
             continue
         }
         try {
+            $dirAttrs = [System.IO.File]::GetAttributes($curFull)
+            if (($dirAttrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                break
+            }
+        }
+        catch {
+            break
+        }
+        try {
             $children = @(Get-ChildItem -LiteralPath $curFull -Force -ErrorAction Stop)
         }
         catch {
@@ -2522,6 +2586,10 @@ function Remove-QaOverlayFileAndPruneEmptyParents {
             break
         }
         try {
+            $rohsDirMask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System
+            if (($dirAttrs -band $rohsDirMask) -ne 0) {
+                [System.IO.File]::SetAttributes($curFull, ($dirAttrs -band (-bnot $rohsDirMask)))
+            }
             [System.IO.Directory]::Delete($curFull, $false)
         }
         catch {
@@ -3982,7 +4050,7 @@ function Save-QaFailureArtifacts {
         }
 
         try {
-            Copy-Item -LiteralPath $SourcePath -Destination $DestPath -Force
+            Copy-Item -LiteralPath $SourcePath -Destination $DestPath -Force -ErrorAction Stop
             & $normalizeCopiedArtifactAttrs $DestPath
             $redactedOk = [bool](& $redactCopiedArtifactFile $DestPath $srcExt)
             if ($redactedOk -and (Test-Path -LiteralPath $DestPath -PathType Leaf)) {

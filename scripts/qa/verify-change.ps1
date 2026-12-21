@@ -471,11 +471,7 @@ function Export-VcGitBlob {
     )
     $normPkgRoot = ''
     if (-not [string]::IsNullOrWhiteSpace($PackageRoot)) {
-        $normPkgRoot = [System.IO.Path]::GetFullPath($PackageRoot).TrimEnd('\', '/')
-        $normDest = [System.IO.Path]::GetFullPath($DestinationPath).TrimEnd('\', '/')
-        if (-not $normDest.StartsWith($normPkgRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
-            throw "Refusing to export git blob outside PackageRoot: destination '$DestinationPath' is outside '$PackageRoot'."
-        }
+        $normPkgRoot = Assert-QaPathConfinedNoReparsePoint -RootPath $PackageRoot -TargetPath $DestinationPath -Context 'export git blob' -RootLabel 'PackageRoot'
     }
     if (Test-Path -LiteralPath $DestinationPath -PathType Container) {
         Remove-QaDirectorySafe -Path $DestinationPath
@@ -1206,25 +1202,34 @@ function Select-VcCheck3IntegrationFiles {
     foreach ($p in @($AlreadyRunRelPaths)) {
         if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$alreadySet.Add($p.Replace('\', '/')) }
     }
-    $modSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $modMap = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($p in @($HeadToTargetModifiedRelPaths)) {
-        if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$modSet.Add($p.Replace('\', '/')) }
+        if (-not [string]::IsNullOrWhiteSpace($p)) {
+            $normP = $p.Replace('\', '/')
+            $modMap[$normP] = $normP
+        }
     }
     $delSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($p in @($HeadToTargetDeletedRelPaths)) {
         if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$delSet.Add($p.Replace('\', '/')) }
     }
-    $targetOnlySet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $targetOnlyMap = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($p in @($TargetOnlyRelPaths)) {
-        if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$targetOnlySet.Add($p.Replace('\', '/')) }
+        if (-not [string]::IsNullOrWhiteSpace($p)) {
+            $normP = $p.Replace('\', '/')
+            $targetOnlyMap[$normP] = $normP
+        }
     }
     $untrackedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($p in @($ExcludedUntrackedRelPaths)) {
         if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$untrackedSet.Add($p.Replace('\', '/')) }
     }
-    $headExportSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $headExportMap = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($p in @($HeadExportRelPaths)) {
-        if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$headExportSet.Add($p.Replace('\', '/')) }
+        if (-not [string]::IsNullOrWhiteSpace($p)) {
+            $normP = $p.Replace('\', '/')
+            $headExportMap[$normP] = $normP
+        }
     }
 
     $localFiles = [System.Collections.Generic.List[string]]::new()
@@ -1247,21 +1252,24 @@ function Select-VcCheck3IntegrationFiles {
             $skippedUntracked.Add($impRel)
             continue
         }
+        # Evaluate TargetRef-present paths (modified / added / case-only renamed) BEFORE $delSet
+        # so Windows NTFS case-only renames (fooTest.php -> FooTest.php) export using canonical TargetRef casing.
+        if ($NeedsTargetOverlay -and $modMap.ContainsKey($impRel)) {
+            $exportRelPaths.Add($modMap[$impRel])
+            continue
+        }
+        if ($targetOnlyMap.ContainsKey($impRel)) {
+            if ($NeedsTargetOverlay) {
+                $exportRelPaths.Add($targetOnlyMap[$impRel])
+            }
+            continue
+        }
         if ($NeedsTargetOverlay -and $delSet.Contains($impRel) -and ($impRel -notmatch '^tests/integration/Espo/QaRegression/')) {
             $skippedDeleted.Add($impRel)
             continue
         }
-        if ($targetOnlySet.Contains($impRel)) {
-            if ($NeedsTargetOverlay) {
-                $exportRelPaths.Add($impRel)
-            }
-            continue
-        }
-        if ($NeedsTargetOverlay -and $modSet.Contains($impRel)) {
-            $exportRelPaths.Add($impRel)
-        }
-        elseif ($NeedsTargetOverlay -and $headExportSet.Contains($impRel)) {
-            $exportFromHeadRelPaths.Add($impRel)
+        if ($NeedsTargetOverlay -and $headExportMap.ContainsKey($impRel)) {
+            $exportFromHeadRelPaths.Add($headExportMap[$impRel])
         }
         else {
             $localFiles.Add($impFile)
@@ -1314,16 +1322,18 @@ function Get-VcDirtyIntegrationOverlayAdjustments {
         [AllowEmptyCollection()][string[]]$HeadAllIntegrationRelPaths = @()
     )
 
-    $targetAllSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $targetAllMap = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($p in @($TargetAllIntegrationRelPaths)) {
         if (-not [string]::IsNullOrWhiteSpace($p)) {
-            [void]$targetAllSet.Add($p.Trim().Replace('\', '/'))
+            $normT = $p.Trim().Replace('\', '/')
+            $targetAllMap[$normT] = $normT
         }
     }
-    $headAllSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $headAllMap = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($p in @($HeadAllIntegrationRelPaths)) {
         if (-not [string]::IsNullOrWhiteSpace($p)) {
-            [void]$headAllSet.Add($p.Trim().Replace('\', '/'))
+            $normH = $p.Trim().Replace('\', '/')
+            $headAllMap[$normH] = $normH
         }
     }
 
@@ -1362,14 +1372,14 @@ function Get-VcDirtyIntegrationOverlayAdjustments {
             if ($dRel -notmatch '^tests/integration/') { continue }
             if ($dRel -ieq 'tests/integration/config.php') { continue }
 
-            if ($targetAllSet.Contains($dRel)) {
-                [void]$forceExport.Add($dRel)
+            if ($targetAllMap.ContainsKey($dRel)) {
+                [void]$forceExport.Add($targetAllMap[$dRel])
             }
             elseif ([bool]$item.IsNewDest) {
                 [void]$untracked.Add($dRel)
             }
-            elseif ($headAllSet.Contains($dRel) -and ($dRel -match '^tests/integration/(?:Espo/QaRegression|testClasses/Qa)/')) {
-                [void]$forceExportFromHead.Add($dRel)
+            elseif ($headAllMap.ContainsKey($dRel) -and ($dRel -match '^tests/integration/(?:Espo/QaRegression|testClasses/Qa)/')) {
+                [void]$forceExportFromHead.Add($headAllMap[$dRel])
             }
             elseif ($dRel -notmatch '^tests/integration/(?:Espo/QaRegression|testClasses/Qa)/') {
                 [void]$forceDeleted.Add($dRel)
@@ -1694,7 +1704,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Modules/Crm/Tools/Activities/(Api/GetComposeAddressList|ComposeEmailService)\.php$|Tools/Email/EmailAddressEntityPair\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-66-compose-address-list-parent-link-and-name-acl-bypass')
         }
-        if ($norm -match 'Tools/User/Api/PutTeamUserPosition\.php$|(Services|Repositories)/User\.php$|Classes/FieldValidators/User/|Classes/RecordHooks/User/(BeforeCreate|BeforeUpdate|AfterUpdate)\.php$|Classes/MassAction/User/MassUpdate\.php$|Classes/Record/User/InputFilter\.php$|Resources/metadata/(entityDefs|recordDefs)/User\.json$') {
+        if ($norm -match 'Tools/User/Api/PutTeamUserPosition\.php$|(Services|Repositories)/User\.php$|Repositories/Team\.php$|Classes/FieldValidators/User/|Classes/FieldSanitizers/User/|Classes/RecordHooks/User/|Hooks/User/|Classes/RecordHooks/Team/UnsetUserDefaultTeam\.php$|Classes/MassAction/User/MassUpdate\.php$|Classes/Record/User/InputFilter\.php$|Resources/metadata/(entityDefs|recordDefs)/User\.json$') {
             [void]$autoDetectedBugIds.Add('BUG-67-user-team-position-allowlist-and-dangling-default-team-bypass')
         }
 
@@ -3128,14 +3138,23 @@ function Get-VcTargetIntegrationSupportPaths {
 function Get-VcDeniedIntegrationSupportRelPaths {
     param(
         [AllowEmptyCollection()][string[]]$HeadToTargetDeletedRelPaths = @(),
-        [AllowEmptyCollection()][string[]]$UntrackedRelPaths = @()
+        [AllowEmptyCollection()][string[]]$UntrackedRelPaths = @(),
+        [AllowEmptyCollection()][string[]]$PresentInTargetRelPaths = @()
     )
 
+    $presentTargetSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @($PresentInTargetRelPaths)) {
+        if (-not [string]::IsNullOrWhiteSpace($p)) {
+            [void]$presentTargetSet.Add($p.Trim().Replace('\', '/'))
+        }
+    }
     $filteredDeleted = @(
         @($HeadToTargetDeletedRelPaths) |
         Where-Object {
-            -not [string]::IsNullOrWhiteSpace($_) -and
-            ($_.Trim().Replace('\', '/') -notmatch '^tests/integration/(?:testClasses/Qa|Espo/QaRegression)/')
+            if ([string]::IsNullOrWhiteSpace($_)) { return $false }
+            $normDel = $_.Trim().Replace('\', '/')
+            ($normDel -notmatch '^tests/integration/(?:testClasses/Qa|Espo/QaRegression)/') -and
+            (-not $presentTargetSet.Contains($normDel))
         }
     )
     return @(
@@ -3290,6 +3309,15 @@ function Invoke-VcPhpUnitSingle {
             $env:TEST_DATABASE_PASSWORD = $DbPassword
             $env:TEST_DATABASE_PLATFORM = 'Mysql'
             $env:TEST_DATABASE_CHARSET = 'utf8mb4'
+        }
+        else {
+            Remove-Item Env:TEST_DATABASE_HOST -ErrorAction SilentlyContinue
+            Remove-Item Env:TEST_DATABASE_PORT -ErrorAction SilentlyContinue
+            Remove-Item Env:TEST_DATABASE_NAME -ErrorAction SilentlyContinue
+            Remove-Item Env:TEST_DATABASE_USER -ErrorAction SilentlyContinue
+            Remove-Item Env:TEST_DATABASE_PASSWORD -ErrorAction SilentlyContinue
+            Remove-Item Env:TEST_DATABASE_PLATFORM -ErrorAction SilentlyContinue
+            Remove-Item Env:TEST_DATABASE_CHARSET -ErrorAction SilentlyContinue
         }
         if (-not [string]::IsNullOrWhiteSpace($InstallPathForRun)) {
             $installAbsForRun = if ([System.IO.Path]::IsPathRooted($InstallPathForRun)) {
@@ -4238,6 +4266,12 @@ try {
     $dirtyIntegUntrackedRelPaths = @()
     $dirtyIntegHeadExportRelPaths = @()
     if ($needsTargetOverlay) {
+        $targetAllIntegSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($tAll in @($targetAllIntegrationRelPaths)) {
+            if (-not [string]::IsNullOrWhiteSpace($tAll)) {
+                [void]$targetAllIntegSet.Add($tAll.Trim().Replace('\', '/'))
+            }
+        }
         $h2tLines = Invoke-VcGit -GitArgs @('diff', '--name-only', '--diff-filter=AM', '--no-renames', $headSha, $targetSha, '--', 'tests/integration/')
         foreach ($h2t in $h2tLines) {
             if (-not [string]::IsNullOrWhiteSpace($h2t)) {
@@ -4247,7 +4281,10 @@ try {
         $h2tDelLines = Invoke-VcGit -GitArgs @('diff', '--name-only', '--diff-filter=D', '--no-renames', $headSha, $targetSha, '--', 'tests/integration/')
         foreach ($h2tDel in $h2tDelLines) {
             if (-not [string]::IsNullOrWhiteSpace($h2tDel)) {
-                [void]$headToTargetIntegDeletedSet.Add($h2tDel.Trim().Replace('\', '/'))
+                $normDel = $h2tDel.Trim().Replace('\', '/')
+                if (-not $targetAllIntegSet.Contains($normDel)) {
+                    [void]$headToTargetIntegDeletedSet.Add($normDel)
+                }
             }
         }
 
@@ -4387,7 +4424,8 @@ try {
         $deniedSupportPaths = @(
             Get-VcDeniedIntegrationSupportRelPaths `
                 -HeadToTargetDeletedRelPaths @($headToTargetIntegDeletedSet) `
-                -UntrackedRelPaths @($dirtyIntegUntrackedRelPaths)
+                -UntrackedRelPaths @($dirtyIntegUntrackedRelPaths) `
+                -PresentInTargetRelPaths @($targetAllIntegrationRelPaths)
         )
         if ($deniedSupportPaths.Count -gt 0) {
             $activeIntegDenyRelPathsEnv = ConvertTo-Json -InputObject @($deniedSupportPaths) -Compress

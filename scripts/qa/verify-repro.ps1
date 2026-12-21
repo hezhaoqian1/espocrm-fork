@@ -76,11 +76,7 @@ function Export-GitBlobToFile {
 
     $normPkgRoot = ''
     if (-not [string]::IsNullOrWhiteSpace($PackageRoot)) {
-        $normPkgRoot = [System.IO.Path]::GetFullPath($PackageRoot).TrimEnd('\', '/')
-        $normDest = [System.IO.Path]::GetFullPath($DestinationPath).TrimEnd('\', '/')
-        if (-not $normDest.StartsWith($normPkgRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
-            throw "Refusing to export git blob outside PackageRoot: destination '$DestinationPath' is outside '$PackageRoot'."
-        }
+        $normPkgRoot = Assert-QaPathConfinedNoReparsePoint -RootPath $PackageRoot -TargetPath $DestinationPath -Context 'export git blob' -RootLabel 'PackageRoot'
     }
     if (Test-Path -LiteralPath $DestinationPath -PathType Container) {
         Remove-QaDirectorySafe -Path $DestinationPath
@@ -242,7 +238,7 @@ function Sync-QaReproOverlayDir {
         }
     }
 
-    # Entry-level TargetDir confinement check before any deletion or write in Pass 1 / Pass 2
+    # Entry-level TargetDir confinement + reparse-point check before any deletion or write in Pass 1 / Pass 2
     $normTargetRoot = [System.IO.Path]::GetFullPath($TargetDir).TrimEnd('\', '/')
     foreach ($checkRel in (@($nonBlobPaths) + @($blobPaths))) {
         $candDest = Join-Path $TargetDir ($checkRel.Replace('/', '\'))
@@ -250,6 +246,7 @@ function Sync-QaReproOverlayDir {
         if (-not $normCand.StartsWith($normTargetRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
             throw "Refusing to sync overlay path outside TargetDir '$TargetDir': $checkRel"
         }
+        $null = Assert-QaPathConfinedNoReparsePoint -RootPath $TargetDir -TargetPath $candDest -Context 'sync overlay path' -RootLabel 'TargetDir'
     }
 
     # Pass 1: Remove all non-blob dirty entries (incl. untracked files or dirty files colliding with HEAD tree dirs)
@@ -263,10 +260,7 @@ function Sync-QaReproOverlayDir {
     # Pass 2: Restore all HEAD blobs (clearing any obstructing container at dest or obstructing leaf file along parent segments first)
     foreach ($relPath in $blobPaths) {
         $destFile = Join-Path $TargetDir ($relPath.Replace('/', '\'))
-        $normDest = [System.IO.Path]::GetFullPath($destFile).TrimEnd('\', '/')
-        if (-not $normDest.StartsWith($normTargetRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
-            throw "Refusing to sync overlay path outside TargetDir '$TargetDir': $relPath"
-        }
+        $null = Assert-QaPathConfinedNoReparsePoint -RootPath $TargetDir -TargetPath $destFile -Context 'sync overlay path' -RootLabel 'TargetDir'
         if (Test-Path -LiteralPath $destFile -PathType Container) {
             Remove-QaDirectorySafe -Path $destFile
         }

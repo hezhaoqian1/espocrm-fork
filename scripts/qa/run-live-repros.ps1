@@ -610,11 +610,7 @@ function Export-LiveReproGitBlob {
 
     $normPkgRoot = ''
     if (-not [string]::IsNullOrWhiteSpace($PackageRoot)) {
-        $normPkgRoot = [System.IO.Path]::GetFullPath($PackageRoot).TrimEnd('\', '/')
-        $normDest = [System.IO.Path]::GetFullPath($DestinationPath).TrimEnd('\', '/')
-        if (-not $normDest.StartsWith($normPkgRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
-            throw "Refusing to export git blob outside PackageRoot: destination '$DestinationPath' is outside '$PackageRoot'."
-        }
+        $normPkgRoot = Assert-QaPathConfinedNoReparsePoint -RootPath $PackageRoot -TargetPath $DestinationPath -Context 'export git blob' -RootLabel 'PackageRoot'
     }
     if (Test-Path -LiteralPath $DestinationPath -PathType Container) {
         Remove-QaDirectorySafe -Path $DestinationPath

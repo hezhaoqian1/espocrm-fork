@@ -290,37 +290,18 @@ function Get-QaSafeBodySnippet {
 function Test-QaHttpSmokeRootReadyBody {
     param(
         [AllowEmptyString()][AllowNull()][string]$Body = '',
-        [AllowEmptyString()][AllowNull()][string]$ContentType = ''
+        [AllowEmptyString()][AllowNull()][string]$ContentType = '',
+        [switch]$RequireContentType
     )
 
-    if (-not [string]::IsNullOrWhiteSpace($ContentType) -and ($ContentType -notmatch '(?i)(?:^|[\s;,])text/html(?:[\s;]|$)')) {
-        return "Unexpected Content-Type '$ContentType' on / (expected text/html)."
+    $splat = @{ Body = $Body }
+    if ($PSBoundParameters.ContainsKey('ContentType')) {
+        $splat['ContentType'] = $ContentType
     }
-    if ([string]::IsNullOrWhiteSpace($Body)) {
-        return 'Empty HTML body on /.'
+    if ($RequireContentType) {
+        $splat['RequireContentType'] = $true
     }
-    if ($Body -match '(?i)\b(Fatal error|Parse error|Uncaught\s+\w*Error|Uncaught\s+\w*Exception)\b') {
-        return 'PHP fatal/error output detected in / response body.'
-    }
-    if ($Body -match '(?i)\b(Warning|Notice|Deprecated)\s*:') {
-        return 'PHP Warning/Notice/Deprecated output detected in / response body.'
-    }
-    if ($Body -match '(?i)You need to configure your webserver') {
-        return 'Unconfigured webserver root index.php served on /.'
-    }
-    if ($Body -match '\{\{loaderParams\}\}') {
-        return 'Unrendered HTML template placeholder ({{loaderParams}}) detected in / response body.'
-    }
-    if ($Body -notmatch '(?i)(?:<!doctype\s+html|<html\b)') {
-        return 'HTML document shell (<!doctype html>/<html) missing from / response body.'
-    }
-    if ($Body -notmatch '(?i)espo') {
-        return 'EspoCRM HTML shell marker missing from / response body.'
-    }
-    if ($Body -match '(?i)window\.location\.href\s*=\s*[''"]install/') {
-        return 'Root / redirected to installer instead of installed EspoCRM app.'
-    }
-    return ''
+    return (Test-QaRootHtmlReadyBody @splat)
 }
 
 function Invoke-QaApiRequest {
@@ -976,52 +957,28 @@ try {
             if ($null -eq $savedSrvTmpDir) { Remove-Item Env:TMPDIR -ErrorAction SilentlyContinue } else { $env:TMPDIR = $savedSrvTmpDir }
         }
 
-        $readyDeadline = [DateTime]::UtcNow.AddSeconds(15)
-        $serverReady = $false
-        $lastReadyError = 'server socket not yet listening'
-
-        while ([DateTime]::UtcNow -lt $readyDeadline) {
-            if ($phpServerProc.get_HasExited()) {
-                $phpServerProc.WaitForExit()
-                $errTail = Get-QaLogTailSafe -Path $srvStderr -TailLines 30
-                throw "PHP built-in server exited prematurely (exit $($phpServerProc.ExitCode)): $errTail"
-            }
-
-            if (-not (Test-TcpPortOpen -HostName '127.0.0.1' -Port $HttpPort -TimeoutMs 250)) {
-                Start-Sleep -Milliseconds 150
-                continue
-            }
-
-            $remainingSec = [int][Math]::Ceiling(($readyDeadline - [DateTime]::UtcNow).TotalSeconds)
-            $probeTimeout = [Math]::Max(3, [Math]::Min(10, $remainingSec))
-            try {
-                $readyResp = Invoke-QaApiRequest -Method 'GET' -Url "$effectiveBaseUrl/" -TimeoutSeconds $probeTimeout
-                if ($readyResp.StatusCode -eq 200) {
-                    $readyBodyErr = Test-QaHttpSmokeRootReadyBody -Body $readyResp.Body -ContentType $readyResp.ContentType
-                    if ([string]::IsNullOrWhiteSpace($readyBodyErr)) {
-                        $serverReady = $true
-                        break
-                    }
-                    $lastReadyError = "GET / returned HTTP 200 with invalid body: $readyBodyErr"
+        $smokeReadyWait = Wait-QaHttpRootReady -TimeoutSeconds 15 -PollIntervalMs 200 `
+            -IsProcessExited { return $phpServerProc.get_HasExited() } `
+            -BodyValidator {
+                param($readyResp)
+                return (Test-QaHttpSmokeRootReadyBody -Body $readyResp.Body -ContentType $readyResp.ContentType)
+            } `
+            -ProbeScript {
+                if (-not (Test-TcpPortOpen -HostName '127.0.0.1' -Port $HttpPort -TimeoutMs 250)) {
+                    return $null
                 }
-                else {
-                    $lastReadyError = "GET / returned HTTP $($readyResp.StatusCode)"
-                }
-            }
-            catch {
-                $readyEx = $_.Exception
-                while ($null -ne $readyEx.InnerException -and $readyEx -is [System.Management.Automation.MethodInvocationException]) {
-                    $readyEx = $readyEx.InnerException
-                }
-                $lastReadyError = $readyEx.Message
+                return (Invoke-QaApiRequest -Method 'GET' -Url "$effectiveBaseUrl/" -TimeoutSeconds 5)
             }
 
-            Start-Sleep -Milliseconds 200
+        if ($smokeReadyWait.ProcessExited) {
+            try { $null = $phpServerProc.WaitForExit(2000) } catch {}
+            $errTail = Get-QaLogTailSafe -Path $srvStderr -TailLines 30
+            throw "PHP built-in server exited prematurely (exit $($phpServerProc.ExitCode)): $errTail"
         }
 
-        if (-not $serverReady) {
+        if (-not $smokeReadyWait.Ready) {
             $errTail = Get-QaLogTailSafe -Path $srvStderr -TailLines 30
-            throw "Timed out after 15s waiting for PHP built-in server at $effectiveBaseUrl/ ($lastReadyError).`n$errTail"
+            throw "Timed out after 15s waiting for PHP built-in server at $effectiveBaseUrl/ ($($smokeReadyWait.LastError)).`n$errTail"
         }
 
         Write-QaSmokeLog "PHP smoke server ready at $effectiveBaseUrl (PID=$($phpServerProc.Id))." 'Green'

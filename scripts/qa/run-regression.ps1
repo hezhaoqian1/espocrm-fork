@@ -1146,7 +1146,7 @@ function Clear-QaSingleWorkerNonDbEnv {
 
             $probeRoot = Invoke-QaHttpProbe -Url "$siteUrl/" -ExpectedStatusCodes @(200) -Name 'root' -BodyValidator {
                 param($body, $ct)
-                return (Test-QaRootHtmlReadyBody -Body $body -ContentType $ct)
+                return (Test-QaRootHtmlReadyBody -Body $body -ContentType $ct -RequireContentType)
             }
             $httpProbes.Add($probeRoot)
             Write-QaLog "HTTP probe GET / -> $($probeRoot.statusCode) (expected 200$(if (-not [string]::IsNullOrWhiteSpace($probeRoot.bodyError)) { "; BODY ERROR: $($probeRoot.bodyError)" }))" $(if ($probeRoot.ok) { 'Green' } else { 'Red' })
